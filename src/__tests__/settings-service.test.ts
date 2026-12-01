@@ -283,6 +283,41 @@ describe('shutdown dev server setting', () => {
   })
 })
 
+describe('merged PR family setting', () => {
+  it('enables fresh installs, persists an explicit opt-out and exports it', () => {
+    expect(getGlobalSettings().cascadeOnPrMerged).toBe(true)
+    updateGlobalSettings({ cascadeOnPrMerged: false })
+    updateGlobalSettings({ cascadeOnPrMerged: 'true' } as unknown as Partial<GlobalSettings>)
+    _setSettingsPath(settingsPath)
+    expect(getGlobalSettings().cascadeOnPrMerged).toBe(false)
+    const bundle = exportConfigBundle([])
+    expect(bundle.settings.global.cascadeOnPrMerged).toBe(false)
+    updateGlobalSettings({ cascadeOnPrMerged: true })
+    expect(getGlobalSettings().cascadeOnPrMerged).toBe(true)
+    importConfigBundle(bundle)
+    expect(getGlobalSettings().cascadeOnPrMerged).toBe(false)
+    const malformed = {
+      ...bundle,
+      settings: { ...bundle.settings, global: { ...bundle.settings.global, cascadeOnPrMerged: 'false' } },
+    }
+    expect(() => importConfigBundle(malformed as unknown as typeof bundle)).toThrow('cascadeOnPrMerged')
+    expect(getGlobalSettings().cascadeOnPrMerged).toBe(false)
+  })
+
+  it.each([undefined, false, true])('migrates a v77 installation with value %s', (value) => {
+    fs.writeFileSync(
+      settingsPath,
+      JSON.stringify({
+        schemaVersion: 77,
+        global: { cascadeOnPrMerged: value, autoPurgeOnPrMerged: false },
+        projects: [],
+      }),
+    )
+    expect(getGlobalSettings()).toMatchObject({ cascadeOnPrMerged: value ?? true, autoPurgeOnPrMerged: false })
+    expect(JSON.parse(fs.readFileSync(settingsPath, 'utf8')).schemaVersion).toBe(78)
+  })
+})
+
 describe('keep .ai folder on purge setting', () => {
   it('defaults new installations to keeping the folder', () => {
     expect(getGlobalSettings().keepAiFolderOnPurge).toBe(true)
@@ -3440,7 +3475,6 @@ it('stores default review instructions as a string and migrates older settings t
 it('migrates v72 settings to v73 with Slack defaults', () => {
   const migrated = runSettingsMigrations({ schemaVersion: 72, global: { editorCommand: 'keep' }, projects: [] })
   expect(migrated.schemaVersion).toBe(SETTINGS_SCHEMA_VERSION)
-  expect(SETTINGS_SCHEMA_VERSION).toBe(77)
   expect(migrated.global.slackEnabled).toBe(false)
   expect(migrated.global.slackAllowedUserIds).toEqual([])
   expect(migrated.global.editorCommand).toBe('keep')

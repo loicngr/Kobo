@@ -1,5 +1,5 @@
 export type MessageSource =
-  | { kind: 'mcp'; clientName: string; transport: 'http' | 'stdio' }
+  | { kind: 'mcp'; clientName: string; transport: 'http' | 'stdio'; workspaceId?: string }
   | { kind: 'slack'; userName: string; userId: string; channelId: string; threadTs: string }
 
 function cleanLabel(value: unknown, fallback: string): string {
@@ -33,5 +33,13 @@ export function parseMessageSource(value: unknown): MessageSource | undefined {
     return { kind: 'slack', userName: cleanLabel(source.userName, 'Slack user'), userId, channelId, threadTs }
   }
   if (source.kind !== 'mcp' || (source.transport !== 'http' && source.transport !== 'stdio')) return undefined
-  return { kind: 'mcp', clientName: normalizeClientName(source.clientName), transport: source.transport }
+  const { workspaceId } = source
+  return {
+    kind: 'mcp',
+    clientName: normalizeClientName(source.clientName),
+    transport: source.transport,
+    ...(source.transport === 'stdio' && typeof workspaceId === 'string' && /^[A-Za-z0-9_-]{1,200}$/.test(workspaceId)
+      ? { workspaceId }
+      : {}),
+  }
 }

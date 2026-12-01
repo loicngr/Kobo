@@ -112,6 +112,7 @@ export interface Workspace {
    *  unpurge feature — read but never modified by V1. */
   worktreePurgeRestoreData: string | null
   sprintId: string | null
+  parentWorkspaceId: string | null
   slackChannelId: string | null
   slackQuestionMirror: SlackQuestionMirror
   notificationPrefs: WorkspaceNotificationPrefs
@@ -164,6 +165,7 @@ export interface CreateWorkspaceInput {
   worktreeOwned?: boolean
   worktreesPath?: string
   sprintId?: string | null
+  parentWorkspaceId?: string | null
 }
 
 /** Input payload for creating a new task. */
@@ -240,6 +242,7 @@ interface WorkspaceRow {
   worktree_purged_at: string | null
   worktree_purge_restore_data: string | null
   sprint_id: string | null
+  parent_workspace_id: string | null
   slack_channel_id: string | null
   slack_question_mirror?: string | null
   notification_prefs?: string | null
@@ -324,6 +327,7 @@ function mapWorkspace(row: WorkspaceRow): Workspace {
     worktreePurgedAt: row.worktree_purged_at,
     worktreePurgeRestoreData: row.worktree_purge_restore_data,
     sprintId: row.sprint_id ?? null,
+    parentWorkspaceId: row.parent_workspace_id ?? null,
     slackChannelId: row.slack_channel_id ?? null,
     slackQuestionMirror: isSlackQuestionMirror(row.slack_question_mirror) ? row.slack_question_mirror : 'never',
     notificationPrefs: parseNotificationPrefs(row.notification_prefs),
@@ -389,8 +393,8 @@ export function createWorkspace(data: CreateWorkspaceInput): Workspace {
     INSERT INTO workspaces (
       id, name, project_path, source_branch, working_branch, status,
       notion_url, notion_page_id, sentry_url, pr_url, worktree_path, worktree_owned,
-      model, brainstorm_model, reasoning_effort, permission_mode, permission_profile, agent_permission_mode, engine, sprint_id, created_at, updated_at, workflow_policy
-    ) VALUES (?, ?, ?, ?, ?, 'created', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      model, brainstorm_model, reasoning_effort, permission_mode, permission_profile, agent_permission_mode, engine, sprint_id, parent_workspace_id, created_at, updated_at, workflow_policy
+    ) VALUES (?, ?, ?, ?, ?, 'created', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     id,
     data.name,
@@ -411,6 +415,7 @@ export function createWorkspace(data: CreateWorkspaceInput): Workspace {
     unifiedMode,
     data.engine ?? 'claude-code',
     data.sprintId ?? null,
+    data.parentWorkspaceId ?? null,
     now,
     now,
     JSON.stringify(workflowPolicy),

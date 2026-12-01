@@ -8,6 +8,10 @@ import { useSettingsStore } from '../stores/settings'
 import { ALL_SPRINTS, useSprintStore } from '../stores/sprints'
 import { useWorkspaceStore, type Workspace } from '../stores/workspace'
 
+const { handleFamilyAction } = vi.hoisted(() => ({ handleFamilyAction: vi.fn() }))
+vi.mock('../composables/use-workspace-family-actions', () => ({
+  useWorkspaceFamilyActions: () => ({ handleFamilyAction }),
+}))
 vi.mock('quasar', async (importOriginal) => ({
   ...(await importOriginal<typeof import('quasar')>()),
   useQuasar: () => ({ screen: { lt: { sm: false, md: false } }, platform: { has: { touch: false } }, notify: vi.fn() }),
@@ -64,6 +68,7 @@ const makeWorkspace = (over: Partial<Workspace> = {}): Workspace => ({
 let wrapper: VueWrapper | undefined
 beforeEach(() => {
   setActivePinia(createPinia())
+  handleFamilyAction.mockReset().mockResolvedValue({ handled: false, completedIds: [] })
   push.mockReset().mockResolvedValue(undefined)
   replace.mockReset().mockResolvedValue(undefined)
   currentRoute.value = { name: 'workspace', params: {}, query: {} }
@@ -98,6 +103,7 @@ function mountOptions() {
       plugins: [createI18n({ legacy: false, locale: 'en', messages: { en } })],
       renderStubDefaultSlot: true,
       stubs: {
+        WorkspaceTreeBranch: false,
         'q-tabs': { name: 'QTabs', template: '<div><slot /></div>' },
         'q-tab': { name: 'QTab', template: '<div />' },
         'q-badge': { name: 'QBadge', template: '<div><slot /></div>' },
@@ -127,7 +133,7 @@ it.each(['enter', 'click'])(
     await flushPromises()
     const card = wrapper.findComponent({ name: 'WorkspaceCard' })
     card.vm.$emit('delete', workspace, new Event('click'))
-    await wrapper.vm.$nextTick()
+    await flushPromises()
     const dialog = wrapper.findComponent({ name: 'QDialog' })
     const input = dialog.findComponent({ name: 'QInput' })
     const button = dialog.findAllComponents({ name: 'QBtn' }).at(-1)!
@@ -147,12 +153,245 @@ it.each(['enter', 'click'])(
     if (action === 'enter') await input.trigger('keyup.enter')
     else await button.trigger('click')
     await flushPromises()
-    expect(remove).toHaveBeenCalledExactlyOnceWith(workspace.id, { deleteLocalBranch: true, deleteRemoteBranch: false })
+    expect(remove).toHaveBeenCalledExactlyOnceWith(workspace.id, {
+      deleteLocalBranch: true,
+      deleteRemoteBranch: false,
+      confirmationBranch: workspace.workingBranch,
+      expectedArchivedAt: null,
+      expectedSprintId: null,
+    })
     card.vm.$emit('delete', makeWorkspace({ id: 'ws-2', workingBranch: 'feature/second' }), new Event('click'))
-    await wrapper.vm.$nextTick()
+    await flushPromises()
     expect(button.attributes('disable')).toBe('true')
   },
 )
+
+describe('workspace hierarchy', () => {
+  it.each(['archive', 'delete'] as const)('leaves a parent intact after cancelling %s', async (action) => {
+    const store = useWorkspaceStore()
+    const parent = makeWorkspace()
+    store.workspaces = [parent, makeWorkspace({ id: 'child', parentWorkspaceId: parent.id })]
+    const archive = vi.spyOn(store, 'archiveWorkspace').mockResolvedValue(parent)
+    const remove = vi.spyOn(store, 'deleteWorkspace').mockResolvedValue({ warnings: [] })
+    handleFamilyAction.mockResolvedValue({ handled: true, completedIds: [] })
+    wrapper = mountList()
+    await flushPromises()
+    wrapper.findComponent({ name: 'WorkspaceCard' }).vm.$emit(action, parent, new Event('click'))
+    await flushPromises()
+    expect(handleFamilyAction.mock.calls[0]?.slice(0, 2)).toEqual([action, [parent]])
+    expect(archive).not.toHaveBeenCalled()
+    expect(remove).not.toHaveBeenCalled()
+    expect(wrapper.findComponent({ name: 'QDialog' }).attributes('modelvalue')).toBe('false')
+  })
+
+  it('previews the archived selection before opening the cleanup confirmation', async () => {
+    const store = useWorkspaceStore()
+    const archived = makeWorkspace({ archivedAt: '2026-09-10' })
+    store.archivedWorkspaces = [archived]
+    store.archivedLoaded = true
+    store.workspaces = [makeWorkspace({ id: 'child', parentWorkspaceId: archived.id })]
+    handleFamilyAction.mockResolvedValue({ handled: true, completedIds: [] })
+    wrapper = mountList()
+    await flushPromises()
+    await wrapper.find('[icon="delete_sweep"]').trigger('click')
+    await flushPromises()
+    expect(handleFamilyAction).toHaveBeenCalledExactlyOnceWith('delete', [archived], { archivedOnly: true })
+    expect(wrapper.findAllComponents({ name: 'QDialog' })[1]?.attributes('modelvalue')).toBe('false')
+  })
+
+  function cardIds() {
+    return wrapper!
+      .findAllComponents({ name: 'WorkspaceCard' })
+      .filter((card) => card.isVisible())
+      .map((card) => card.props('workspace').id)
+  }
+  it('keeps the dashboard context-menu targets mounted while arrow navigation skips folded cards', async () => {
+    useWorkspaceStore().workspaces = [
+      makeWorkspace({ id: 'manager', status: 'executing' }),
+      makeWorkspace({ id: 'child', parentWorkspaceId: 'manager' }),
+      makeWorkspace({ id: 'idle' }),
+    ]
+    const { global } = mountOptions()
+    wrapper = shallowMount(WorkspaceList, {
+      attachTo: document.body,
+      global: { ...global, stubs: { ...global.stubs, WorkspaceCard: false } },
+    })
+    await flushPromises()
+    const toggle = wrapper.get<HTMLButtonElement>('.wl-children-toggle')
+    await toggle.trigger('click')
+    await wrapper.get('[data-section="idle"] .wl-group-header').trigger('click')
+    for (const id of ['child', 'idle']) {
+      const card = wrapper.get(`[data-workspace-id="${id}"]`)
+      expect(document.contains(card.element)).toBe(true)
+      expect(card.isVisible()).toBe(false)
+    }
+    toggle.element.focus()
+    await toggle.trigger('keydown.down')
+    expect(document.activeElement).toBe(wrapper.get('[data-workspace-id="manager"]').element)
+    await wrapper.get('[data-workspace-id="manager"]').trigger('keydown.up')
+    expect(document.activeElement).toBe(toggle.element)
+  })
+  it.each([false, true])('nests each run once and keeps its own alerts (flat list %s)', async (flatten) => {
+    useSettingsStore().global.flattenWorkspaceList = flatten
+    const store = useWorkspaceStore()
+    store.workspaces = [
+      makeWorkspace({ id: 'manager', name: 'Workflow' }),
+      makeWorkspace({ id: 'second', parentWorkspaceId: 'manager' }),
+      makeWorkspace({ id: 'run', parentWorkspaceId: 'manager', projectPath: '/another' }),
+      makeWorkspace({ id: 'nested', parentWorkspaceId: 'run', status: 'awaiting-user' }),
+    ]
+    store.selectedWorkspaceId = 'manager'
+    wrapper = mountList()
+    await flushPromises()
+    expect(cardIds()).toEqual(['manager', 'run', 'nested', 'second'])
+    const family = wrapper.get('.wl-group')
+    expect(family.get('.wl-group-header').text()).toContain(en['workspaceList.needsAttention'])
+    expect(wrapper.findAllComponents({ name: 'WorkspaceCard' }).map((card) => card.props('variant'))).toEqual([
+      'idle',
+      'idle',
+      'attention',
+      'idle',
+    ])
+    const toggle = family.get('button[aria-expanded]')
+    expect(toggle.attributes('aria-label')).toBe('Workflow · 2 child workspaces')
+    await toggle.trigger('click')
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    expect(cardIds()).toEqual(['manager'])
+    expect(push).not.toHaveBeenCalled()
+    store.selectedWorkspaceId = 'nested'
+    await flushPromises()
+    expect(cardIds()).toEqual(['manager', 'run', 'nested', 'second'])
+    expect(toggle.attributes('aria-expanded')).toBe('true')
+  })
+
+  it('groups all activity by project, keeps cross-project children with their parent and folds each section independently', async () => {
+    const store = useWorkspaceStore()
+    store.workspaces = [
+      makeWorkspace({ id: 'manager', projectPath: '/Propret' }),
+      makeWorkspace({ id: 'child', projectPath: '/Sekur', parentWorkspaceId: 'manager', status: 'awaiting-user' }),
+      makeWorkspace({ id: 'working', projectPath: '/Propret', status: 'executing' }),
+      makeWorkspace({ id: 'idle', projectPath: '/Propret' }),
+      makeWorkspace({ id: 'second-alert', projectPath: '/Sekur', status: 'error' }),
+    ]
+    wrapper = mountList()
+    await flushPromises()
+    const groups = wrapper.findAll('.wl-project-group')
+    expect(groups.map((group) => group.get('.wl-project-label').text())).toEqual(['Propret', 'Sekur'])
+    const [propret, sekur] = groups
+    expect(propret!.findAll('.wl-group-header').map((header) => header.text())).toEqual([
+      en['workspaceList.needsAttention'],
+      en['workspaceList.running'],
+      en['workspaceList.idle'],
+    ])
+    const alerts = propret!.get('[data-section="attention"]')
+    const familyCards = wrapper
+      .findAllComponents({ name: 'WorkspaceCard' })
+      .filter((card) => alerts.element.contains(card.element))
+    expect(familyCards.map((card) => card.props('workspace').id)).toEqual(['manager', 'child'])
+    expect(alerts.get('.wl-children').getComponent({ name: 'WorkspaceCard' }).props('showProjectChip')).toBe(true)
+    await alerts.get('.wl-group-header').trigger('click')
+    expect(cardIds()).toEqual(['working', 'idle', 'second-alert'])
+    expect(sekur!.get('.wl-group-header').attributes('aria-expanded')).toBe('true')
+
+    useSettingsStore().global.flattenWorkspaceList = true
+    await flushPromises()
+    expect(wrapper.find('.wl-project-label').exists()).toBe(false)
+    expect(wrapper.findAll('[data-section="attention"]')).toHaveLength(1)
+    expect(wrapper.get('[data-section="attention"]').findAllComponents({ name: 'WorkspaceCard' })).toHaveLength(3)
+  })
+
+  it('limits each archive cleanup to its displayed project family', async () => {
+    const archived = (id: string, projectPath: string, parentWorkspaceId?: string) =>
+      makeWorkspace({ id, projectPath, parentWorkspaceId, archivedAt: '2026-09-10' })
+    const store = useWorkspaceStore()
+    const manager = archived('manager', '/Propret')
+    const child = archived('child', '/Sekur', manager.id)
+    const unrelated = archived('unrelated', '/Sekur')
+    store.archivedWorkspaces = [manager, child, unrelated]
+    store.archivedLoaded = true
+    handleFamilyAction.mockResolvedValue({ handled: true, completedIds: [] })
+    wrapper = mountList()
+    await flushPromises()
+    const groups = wrapper.findAll('.wl-project-group')
+    expect(groups).toHaveLength(2)
+    await groups[0]!.get('[icon="delete_sweep"]').trigger('click')
+    await flushPromises()
+    expect(handleFamilyAction).toHaveBeenLastCalledWith('delete', [child, manager], { archivedOnly: true })
+    await groups[1]!.get('[icon="delete_sweep"]').trigger('click')
+    await flushPromises()
+    expect(handleFamilyAction).toHaveBeenLastCalledWith('delete', [unrelated], { archivedOnly: true })
+  })
+
+  it('preserves the fold when a running child moves its family between sections', async () => {
+    const store = useWorkspaceStore()
+    store.workspaces = [
+      makeWorkspace({ id: 'manager' }),
+      makeWorkspace({ id: 'run', parentWorkspaceId: 'manager', status: 'executing' }),
+    ]
+    wrapper = mountList()
+    await flushPromises()
+    await wrapper.get('button[aria-expanded]').trigger('click')
+    store.workspaces[1]!.status = 'awaiting-user'
+    await flushPromises()
+    expect(wrapper.get('.wl-group-header').text()).toContain(en['workspaceList.needsAttention'])
+    expect(wrapper.get('button[aria-expanded]').attributes('aria-expanded')).toBe('false')
+    expect(cardIds()).toEqual(['manager'])
+  })
+
+  it('keeps a matching run visible on its own when a filter excludes its manager', async () => {
+    const store = useWorkspaceStore()
+    store.workspaces = [
+      makeWorkspace({ id: 'manager', name: 'Orchestrator', projectPath: '/Propret' }),
+      makeWorkspace({ id: 'middle', name: 'Executor', parentWorkspaceId: 'manager', projectPath: '/Middle' }),
+      makeWorkspace({ id: 'run', name: 'Validation', parentWorkspaceId: 'middle', projectPath: '/Sekur' }),
+    ]
+    wrapper = mountList()
+    await flushPromises()
+    wrapper.getComponent({ name: 'QInput' }).vm.$emit('update:modelValue', 'Validation')
+    await flushPromises()
+    expect(cardIds()).toEqual(['run'])
+    expect(wrapper.get('.wl-project-label').text()).toBe('Propret')
+    expect(wrapper.getComponent({ name: 'WorkspaceCard' }).props('showProjectChip')).toBe(true)
+    wrapper.getComponent({ name: 'QInput' }).vm.$emit('update:modelValue', '')
+    await flushPromises()
+    expect(cardIds()).toEqual(['manager', 'middle', 'run'])
+  })
+
+  it('keeps live children reachable when their manager is archived or removed', async () => {
+    const store = useWorkspaceStore()
+    const manager = makeWorkspace({ id: 'manager', projectPath: '/Propret' })
+    store.workspaces = [makeWorkspace({ id: 'run', parentWorkspaceId: 'manager', projectPath: '/Sekur' })]
+    store.archivedWorkspaces = [{ ...manager, archivedAt: '2026-01-02T00:00:00Z' }]
+    wrapper = mountList()
+    await flushPromises()
+    expect(cardIds()).toEqual(['run'])
+    expect(wrapper.findAll('.wl-project-label').map((heading) => heading.text())).toEqual(['Propret'])
+    expect(wrapper.get('[data-section="idle"]').getComponent({ name: 'WorkspaceCard' }).props('showProjectChip')).toBe(
+      true,
+    )
+    expect(wrapper.get('.wl-group .wl-group-header').text()).toContain(en['workspaceList.idle'])
+    store.archivedWorkspaces = []
+    await flushPromises()
+    expect(cardIds()).toEqual(['run'])
+    expect(wrapper.get('.wl-project-label').text()).toBe('Sekur')
+  })
+
+  it('keeps an archived child in its live parent’s project while preserving access to its archive section', async () => {
+    const store = useWorkspaceStore()
+    store.workspaces = [makeWorkspace({ id: 'manager', projectPath: '/Propret' })]
+    store.archivedWorkspaces = [
+      makeWorkspace({ id: 'run', parentWorkspaceId: 'manager', projectPath: '/Sekur', archivedAt: '2026-01-02' }),
+    ]
+    wrapper = mountList()
+    await flushPromises()
+    expect(wrapper.findAll('.wl-project-label').map((heading) => heading.text())).toEqual(['Propret'])
+    expect(cardIds()).toEqual(['manager'])
+    const section = wrapper.get('[data-section="archived"]')
+    await section.get('.wl-group-header').trigger('click')
+    expect(cardIds()).toEqual(['manager', 'run'])
+    expect(section.getComponent({ name: 'WorkspaceCard' }).props('showProjectChip')).toBe(true)
+  })
+})
 
 it('filters live workspaces by the stored tag selection (OR)', async () => {
   localStorage.setItem('kobo:tag-filter', JSON.stringify(['docs', 'back']))

@@ -208,6 +208,7 @@ settings exports.
 | `branchPrefixes` | `string[]` | Git branch prefixes offered on the workspace creation page (stored without the trailing `/`). The first entry is the default selection. |
 | `worktreesPath` | `string` | Root directory where new worktrees are created. Defaults to `.worktrees` (resolved relative to the project). Absolute, `$HOME`, `~`, and `%USERPROFILE%` are accepted; `..` and drive-relative Windows paths (`C:foo`) are rejected. |
 | `worktreesPrefixByProject` | `boolean` | Nest each worktree under a project-named subfolder, preventing collisions when multiple projects share the same `worktreesPath`. |
+| `cascadeOnPrMerged` | `boolean` | Apply an automatically archived parent’s PR merge to its descendants. Each runs its configured merge hook and is archived. Worktree removal follows `autoPurgeOnPrMerged`. Default `true`. |
 | `autoPurgeOnPrMerged` | `boolean` | When a PR transitions to MERGED, also remove the worktree from disk (in addition to archiving). Chat history and PR metadata are preserved. Default `false`. See [Auto-purge worktree on PR merged](#auto-purge-worktree-on-pr-merged). |
 | `keepAiFolderOnPurge` | `boolean` | Global, default `true`. When a worktree is purged, keep its `.ai` folder next to the worktrees instead of deleting it. See [Keeping the `.ai` folder of a purged worktree](#keeping-the-ai-folder-of-a-purged-worktree). |
 | `voiceEnabled` | `boolean` | Enable local push-to-talk transcription. |
@@ -868,6 +869,10 @@ A confirmation dialog warns you before any destructive action.
 merged**. When enabled, the pr-watcher fires `purgeWorktree(id)` on the
 OPEN → MERGED transition, in addition to the existing auto-archive. Disabled by
 default; opt in once you trust the restore flow on your machine.
+
+**Child workspaces.** Settings → Worktrees → **Archive child workspaces when the parent PR merges** is enabled by default. Propagation starts only after the watcher automatically archives the parent on an open-to-merged transition. If the parent's agent is working, its own merge hook still runs and the descendants continue working. Closing a PR without merging it does not trigger propagation.
+
+For each descendant, Kōbō waits for its agents, dev server and terminal to stop before archiving an active workspace. It runs the descendant's effective `prMergedScript` in that workspace's checkout. The script receives the descendant's workspace and branch variables and the **triggering parent's** `KOBO_PR_NUMBER` and `KOBO_PR_URL`, even when the descendant has no PR. Already archived descendants with an intact checkout can also run their hook. A previously purged checkout is skipped. When auto-purge is enabled, Kōbō waits for the hook before removing an owned worktree. Workspace history and parent links are retained. The watcher continues checking other projects while hooks run. If it cannot stop a descendant, Kōbō shows a warning and retries on a later check while the server is running. When the child’s own PR also merges in the same check, both distinct merge hooks finish before its worktree is purged.
 
 ### Keeping the `.ai` folder of a purged worktree
 

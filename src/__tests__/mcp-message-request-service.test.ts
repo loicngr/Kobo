@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -97,4 +98,17 @@ it('deletes receipts with their workspace', () => {
   reserveMessageRequest(db, 'a', 'key', 'hello')
   db.prepare('DELETE FROM workspaces WHERE id=?').run('a')
   expect(db.prepare('SELECT COUNT(*) AS n FROM mcp_message_requests').get()).toEqual({ n: 0 })
+})
+
+it('binds identical keyed deliveries to the originating workspace and recognizes historical receipts', () => {
+  const request = (sender?: string) => reserveMessageRequest(db, 'a', 'key', 'hi', undefined, undefined, sender)
+  expect(request('first').fresh).toBe(true)
+  expect(request('first')).toMatchObject({ result: { code: 'in_progress' } })
+  expect(request('second')).toMatchObject({ result: { code: 'idempotency_conflict' } })
+  expect(request()).toMatchObject({ result: { code: 'idempotency_conflict' } })
+  const historical = createHash('sha256')
+    .update(JSON.stringify(['hi', null]))
+    .digest('hex')
+  db.prepare('UPDATE mcp_message_requests SET fingerprint = ?').run(historical)
+  expect(request('first')).toMatchObject({ result: { code: 'in_progress' } })
 })

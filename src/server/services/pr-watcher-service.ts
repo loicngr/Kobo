@@ -1,8 +1,10 @@
 import fs from 'node:fs'
+import type { WorkspaceFamilyMember } from '../../shared/workspace-family.js'
+import { assertAgentStopped } from '../utils/agent-stop-result.js'
 import { fetchSourceBranchAsync } from '../utils/git-ops.js'
 import { withGitRepoLock } from '../utils/git-repo-lock.js'
 import { isWorkspaceLifecycleBusy, withWorkspaceLifecycleGuard } from '../utils/workspace-lifecycle-guard.js'
-import { hasController } from './agent/orchestrator.js'
+import { hasController, hasParallelReviewController, stopAgentAndWait } from './agent/orchestrator.js'
 import { stopDevServer } from './dev-server-service.js'
 import { getForgeProvider } from './forge/registry.js'
 import { resolveForge } from './forge/resolve.js'
@@ -13,6 +15,7 @@ import * as lifecycleHookService from './lifecycle-hook-service.js'
 import { getGlobalSettings } from './settings-service.js'
 import { destroyTerminal } from './terminal-service.js'
 import { broadcastAll, emitEphemeral } from './websocket-service.js'
+import { getWorkspaceFamily, isWorkspaceDescendantOf } from './workspace-family-service.js'
 import {
   archiveWorkspace,
   getWorkspace,
@@ -21,6 +24,7 @@ import {
   markWorkspaceUnread,
   restoreWorktreeFromDisk,
   updateWorkspaceSourceBranch,
+  type Workspace,
 } from './workspace-service.js'
 import { purgeWorktree } from './worktree-purge-service.js'
 import { isMatchingWorkspaceWorktree } from './worktree-service.js'
@@ -129,6 +133,8 @@ export function _resetForTest(): void {
   lastKnownPr.clear()
   lastProcessedPr.clear()
   lastKnownGitStats.clear()
+  pendingMerges.clear()
+  mergeReceipts.clear()
 }
 
 /**
@@ -144,8 +150,8 @@ function markUnread(workspaceId: string): void {
   }
 }
 
-async function autoRestoreManuallyRecreatedWorktrees(): Promise<void> {
-  for (const ws of listArchivedWorkspaces()) {
+async function autoRestoreManuallyRecreatedWorktrees(archived: Workspace[]): Promise<void> {
+  for (const ws of archived) {
     if (!ws.worktreePurgedAt || !ws.worktreeOwned || isWorkspaceLifecycleBusy(ws.id)) continue
     if (!fs.existsSync(ws.worktreePath)) continue
     try {
@@ -180,9 +186,228 @@ async function autoRestoreManuallyRecreatedWorktrees(): Promise<void> {
   }
 }
 
-export async function checkPrStatuses(): Promise<void> {
-  await autoRestoreManuallyRecreatedWorktrees()
+type MergedPr = Pick<PrSnapshot, 'number' | 'url'>
+interface MergeReceipts {
+  hooks: Map<string, Promise<void>>
+  lastHook?: Promise<void>
+  nativeUrl?: string
+}
+const mergeReceipts = new Map<string, MergeReceipts>()
+
+/** The same forge merge can be observed several polls apart by a workspace and its ancestors. */
+function startMergeHook(id: string, pr: MergedPr, native = false): Promise<void> {
+  const receipts: MergeReceipts = mergeReceipts.get(id) ?? { hooks: new Map() }
+  mergeReceipts.set(id, receipts)
+  if (native && receipts.nativeUrl !== pr.url) {
+    emitEphemeral(id, 'pr:merged', { prNumber: pr.number, prUrl: pr.url })
+    receipts.nativeUrl = pr.url
+  }
+  const existing = receipts.hooks.get(pr.url)
+  if (existing) return existing
+  const run = () => lifecycleHookService.onPrMerged(id, { prNumber: pr.number, prUrl: pr.url })
+  const hook = (receipts.lastHook ? receipts.lastHook.then(run) : run()).catch((error) =>
+    console.error(`[pr-watcher] merge hook failed for '${id}':`, error),
+  )
+  receipts.hooks.set(pr.url, hook)
+  receipts.lastHook = hook
+  return hook
+}
+
+function busyForAutoArchive(workspace: Workspace): boolean {
+  return (
+    ['extracting', 'brainstorming', 'executing', 'compacting'].includes(workspace.status) ||
+    hasController(workspace.id) ||
+    hasParallelReviewController(workspace.id)
+  )
+}
+
+interface MergeFamily {
+  root: WorkspaceFamilyMember
+  pr: MergedPr
+  cascade: boolean
+  purge: boolean
+  isCurrent: () => boolean
+  purges: Map<string, string>
+  members: Map<string, WorkspaceFamilyMember>
+  completed: Set<string>
+  warned: Set<string>
+}
+
+const pendingMerges = new Set<MergeFamily>()
+let mergeWork: Promise<void> | null = null
+let anotherPoll = false
+
+function inMergeScope(family: MergeFamily, id: string): boolean {
+  return (
+    family.isCurrent() &&
+    (id === family.root.id || (getGlobalSettings().cascadeOnPrMerged && isWorkspaceDescendantOf(id, family.root.id)))
+  )
+}
+
+function reportCascadeFailure(family: MergeFamily, id: string, name: string, error: unknown): void {
+  if (family.warned.has(id)) return
+  family.warned.add(id)
+  console.error(`[pr-watcher] merge cascade from '${family.root.id}' failed for '${id}':`, error)
+  broadcastAll('workspace:merge-cascade-failed', {
+    workspaceId: id,
+    workspaceName: name,
+    parentId: family.root.id,
+    prUrl: family.pr.url,
+  })
+}
+
+async function applyMergedPrs(id: string, families: MergeFamily[]): Promise<void> {
+  if (isWorkspaceLifecycleBusy(id) || activeChecks.has(id)) return // Retry on a subsequent poll under the original snapshot.
+  return withWorkspaceLifecycleGuard(id, async () => {
+    const current = getWorkspace(id)
+    const valid = families.filter((family) => {
+      const expected = family.members.get(id)!
+      if (
+        current &&
+        !current.worktreePurgedAt &&
+        current.archivedAt === expected.archivedAt &&
+        current.parentWorkspaceId === expected.parentWorkspaceId &&
+        current.workingBranch === expected.workingBranch &&
+        inMergeScope(family, id)
+      )
+        return true
+      family.completed.add(id)
+      return false
+    })
+    if (!current || !valid.length) return
+    if (!current.archivedAt) {
+      assertAgentStopped(await stopAgentAndWait(id, undefined, 'archive'))
+      await stopDevServer(id)
+      await destroyTerminal(id)
+    }
+    const applicable = valid.filter((family) => inMergeScope(family, id))
+    let archivedAt = current.archivedAt
+    if (applicable.length) {
+      const hooks = Promise.all(applicable.map((family) => startMergeHook(id, family.pr)))
+      try {
+        if (!archivedAt) {
+          const archived = archiveWorkspace(id)
+          archivedAt = archived.archivedAt
+          invalidateWorkspacePrCaches(id)
+          emitEphemeral(id, 'workspace:archived', {
+            workspace: archived,
+            reason: 'Ancestor PR merged',
+            prUrl: applicable[0].pr.url,
+          })
+        }
+      } finally {
+        // Keep the checkout guarded until both the native and inherited merge scripts finish.
+        await hooks
+      }
+      for (const family of applicable) {
+        if (archivedAt && family.purge) family.purges.set(id, archivedAt)
+      }
+    }
+    for (const family of valid) family.completed.add(id)
+  })
+}
+
+/** Rediscover after each batch: a still-active descendant can create another workspace during teardown. */
+async function drainMergedPrs(): Promise<void> {
+  const tried = new Map<MergeFamily, Set<string>>()
+  const lookupFailures = new Set<MergeFamily>()
+  while (pendingMerges.size) {
+    const targets = new Map<string, MergeFamily[]>()
+    for (const family of pendingMerges) {
+      const { root } = family
+      if (!family.isCurrent()) {
+        pendingMerges.delete(family)
+        continue
+      }
+      if (family.cascade && getGlobalSettings().cascadeOnPrMerged && !lookupFailures.has(family)) {
+        try {
+          for (const member of getWorkspaceFamily([root.id]) ?? []) {
+            if (member.id !== root.id && !family.members.has(member.id)) family.members.set(member.id, member)
+          }
+        } catch (error) {
+          lookupFailures.add(family)
+          reportCascadeFailure(family, root.id, root.name, error)
+        }
+      }
+      const attempts = tried.get(family) ?? new Set<string>()
+      tried.set(family, attempts)
+      for (const id of family.members.keys()) {
+        if (family.completed.has(id) || attempts.has(id)) continue
+        attempts.add(id)
+        const list = targets.get(id) ?? []
+        list.push(family)
+        targets.set(id, list)
+      }
+    }
+    if (!targets.size) break
+    await runBounded([...targets], WORKSPACE_CHECK_CONCURRENCY, async ([id, families]) => {
+      try {
+        await applyMergedPrs(id, families)
+      } catch (error) {
+        for (const family of families) reportCascadeFailure(family, id, family.members.get(id)!.name, error)
+      }
+    })
+  }
+  // If two families target the same worktree, wait for both sets of hooks and purge only once.
+  const purgeIds = new Set([...pendingMerges].flatMap((family) => [...family.purges.keys()]))
+  await runBounded([...purgeIds], WORKSPACE_CHECK_CONCURRENCY, async (id) => {
+    const families = [...pendingMerges].filter((family) => family.purges.has(id))
+    const currentArchive = getWorkspace(id)?.archivedAt
+    const eligible = families.filter((family) => family.purges.get(id) === currentArchive && inMergeScope(family, id))
+    if (currentArchive && eligible.length && getGlobalSettings().autoPurgeOnPrMerged) {
+      if (
+        isWorkspaceLifecycleBusy(id) ||
+        [...pendingMerges].some((family) => family.members.has(id) && !family.completed.has(id))
+      )
+        return
+      try {
+        const result = await purgeWorktree(id, currentArchive)
+        if (!['purged', 'already-purged', 'cancelled'].includes(result.outcome))
+          console.warn(`[pr-watcher] auto-purge for '${id}' ended as '${result.outcome}':`, result.warnings.join('; '))
+      } catch (error) {
+        for (const family of eligible) reportCascadeFailure(family, id, family.members.get(id)!.name, error)
+        return
+      }
+    }
+    for (const family of families) family.purges.delete(id)
+  })
+  for (const family of tried.keys()) {
+    if (!lookupFailures.has(family) && !family.purges.size && family.completed.size === family.members.size)
+      pendingMerges.delete(family)
+  }
+}
+
+/** The next poll can check the forge while scripts and stops from this batch are still running. */
+function processMergedPrs(): Promise<void> {
+  if (mergeWork) {
+    anotherPoll = true
+    return mergeWork
+  }
+  if (!pendingMerges.size) return Promise.resolve()
+  mergeWork = (async () => {
+    do {
+      anotherPoll = false
+      await drainMergedPrs()
+    } while (anotherPoll && pendingMerges.size)
+  })()
+    .catch((error) => console.error('[pr-watcher] merge processing failed:', error))
+    .finally(() => {
+      mergeWork = null
+    })
+  return mergeWork
+}
+
+export async function checkPrStatuses(waitForMergeWork = true): Promise<void> {
+  const merged: MergeFamily[] = []
+  const archived = listArchivedWorkspaces()
+  await autoRestoreManuallyRecreatedWorktrees(archived)
   const workspaces = listWorkspaces(false) // non-archived only
+
+  // An archived checkout can still receive an ancestor merge. Release receipts once it is removed.
+  const intact = new Set([...workspaces, ...archived].filter((ws) => !ws.worktreePurgedAt).map((ws) => ws.id))
+  for (const id of mergeReceipts.keys()) {
+    if (!intact.has(id)) mergeReceipts.delete(id)
+  }
 
   // Clean up entries for workspaces that no longer exist
   for (const id of new Set([...lastKnownPr.keys(), ...lastProcessedPr.keys()])) {
@@ -290,28 +515,15 @@ export async function checkPrStatuses(): Promise<void> {
         // Started here, awaited just before the purge below: the worktree is
         // still on disk at this point, and a hook that deploys or tags from it
         // must not have the ground removed under it by auto-purge.
-        let prMergedHook: Promise<void> = Promise.resolve()
-        if (pr.state === 'MERGED') {
-          emitEphemeral(ws.id, 'pr:merged', {
-            prNumber: pr.number,
-            prUrl: pr.url,
-          })
-          prMergedHook = lifecycleHookService.onPrMerged(ws.id, { prNumber: pr.number, prUrl: pr.url })
-        }
-        if (['extracting', 'brainstorming', 'executing', 'compacting'].includes(ws.status) || hasController(ws.id)) {
-          // Agent is working — update the cache but skip auto-archive.
-          // (The defensive base preservation from the no-base branch doesn't apply here
-          // because we ARE in the OPEN→MERGED/CLOSED branch which always has a base.)
-          //
-          // The status list alone is not enough: `awaiting-user` is a live
-          // session parked on a tool approval, and a controller can still be
-          // draining while the status already reads idle or error. Unlike the
-          // manual archive route and purge-worktree, this path never stops the
-          // agent, so archiving under one orphans its pending question and
-          // leaves it writing into a workspace the UI now shows as archived.
+        if (pr.state === 'MERGED') void startMergeHook(ws.id, pr, true)
+        // A live controller (including an agent awaiting input) must keep its workspace and descendants.
+        // Consume the transition even if it becomes busy while stopping the dev server or terminal.
+        const keepBusyWorkspace = (current: Workspace) => {
+          if (!busyForAutoArchive(current)) return false
           recordProcessedPr(ws.id, pr, displayedAtStart)
-          return
+          return true
         }
+        if (keepBusyWorkspace(ws)) return
         console.log(`[pr-watcher] PR ${pr.state.toLowerCase()} for workspace '${ws.name}' — archiving`)
 
         // Best-effort cleanup (same as manual archive): stop dev server + terminal.
@@ -323,23 +535,11 @@ export async function checkPrStatuses(): Promise<void> {
         }
         if (stale()) return
         const current = getWorkspace(ws.id)
-        if (
-          !current ||
-          ['extracting', 'brainstorming', 'executing', 'compacting'].includes(current.status) ||
-          hasController(ws.id)
-        )
-          return
+        if (!current || keepBusyWorkspace(current)) return
         const archived = await withWorkspaceLifecycleGuard(ws.id, async () => {
           await destroyTerminal(ws.id)
           const latest = getWorkspace(ws.id)
-          if (
-            !latest ||
-            check.invalidated ||
-            latest.archivedAt ||
-            hasController(ws.id) ||
-            ['extracting', 'brainstorming', 'executing', 'compacting'].includes(latest.status)
-          )
-            return null
+          if (!latest || check.invalidated || latest.archivedAt || keepBusyWorkspace(latest)) return null
           return archiveWorkspace(ws.id)
         })
         if (!archived) return
@@ -353,37 +553,20 @@ export async function checkPrStatuses(): Promise<void> {
         // Only MERGED — closed-without-merge keeps the worktree so the user
         // can inspect / push fixes.
         if (pr.state === 'MERGED') {
-          try {
-            const { autoPurgeOnPrMerged } = getGlobalSettings()
-            if (autoPurgeOnPrMerged) {
-              // `onPrMerged` never rejects and is capped by the script-runner's
-              // own timeout, so this cannot hang the watcher indefinitely.
-              await prMergedHook
-              const current = getWorkspace(ws.id)
-              if (check.invalidated || !archived.archivedAt || current?.archivedAt !== archived.archivedAt) return
-              void purgeWorktree(ws.id, archived.archivedAt)
-                .then((result) => {
-                  // Auto-purge runs with nobody watching: without this trace an
-                  // outcome of 'removal-failed' left no record anywhere.
-                  if (result.outcome !== 'purged') {
-                    console.warn(
-                      `[pr-watcher] auto-purge for '${ws.name}' ended as '${result.outcome}':`,
-                      result.warnings.join('\n') || '(no warning)',
-                    )
-                  }
-                })
-                .catch((err) => {
-                  console.error(
-                    `[pr-watcher] auto-purge failed for '${ws.name}':`,
-                    err instanceof Error ? err.message : err,
-                  )
-                })
-            }
-          } catch (err) {
-            console.error(
-              `[pr-watcher] auto-purge guard failed for '${ws.name}':`,
-              err instanceof Error ? err.message : err,
-            )
+          const { autoPurgeOnPrMerged, cascadeOnPrMerged } = getGlobalSettings()
+          const archivedAt = archived.archivedAt
+          if (archivedAt && (cascadeOnPrMerged || autoPurgeOnPrMerged)) {
+            merged.push({
+              root: archived,
+              pr,
+              cascade: cascadeOnPrMerged,
+              purge: autoPurgeOnPrMerged,
+              isCurrent: () => !check.invalidated && getWorkspace(ws.id)?.archivedAt === archivedAt,
+              purges: new Map(),
+              members: new Map(autoPurgeOnPrMerged ? [[ws.id, archived]] : []),
+              completed: new Set(),
+              warned: new Set(),
+            })
           }
         }
         return // do not run base-change detection on a workspace we just archived
@@ -451,6 +634,10 @@ export async function checkPrStatuses(): Promise<void> {
       if (!checks.size) activeChecks.delete(ws.id)
     }
   })
+  // Native PR notifications and hooks take precedence over a cascade archiving the same workspace.
+  for (const family of merged) pendingMerges.add(family)
+  const completion = processMergedPrs()
+  if (waitForMergeWork) await completion
 }
 
 /**
@@ -528,7 +715,7 @@ async function runOneCheck(): Promise<void> {
   if (checking) return
   checking = true
   try {
-    await checkPrStatuses()
+    await checkPrStatuses(false)
   } catch (err) {
     console.error('[pr-watcher] Unexpected error in checkPrStatuses:', err)
   } finally {

@@ -116,6 +116,7 @@ interface GlobalSettings {
    */
   fileManagerCommand: string
   terminalCommand: string
+  cascadeOnPrMerged: boolean
   /** Opt-in: pr-watcher auto-purges the worktree on PR-merged transition. */
   autoPurgeOnPrMerged: boolean
   maxConcurrentAgents: number
@@ -278,6 +279,7 @@ export const useSettingsStore = defineStore('settings', {
       editorCommand: '',
       fileManagerCommand: '',
       terminalCommand: '',
+      cascadeOnPrMerged: true,
       autoPurgeOnPrMerged: false,
       maxConcurrentAgents: 2,
       autoLoopMaxRetries: 5,

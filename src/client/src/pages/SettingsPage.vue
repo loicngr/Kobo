@@ -1868,12 +1868,22 @@ where ffmpeg</pre>
 
               <div data-tour="settings-card-worktrees-purge">
                 <q-toggle
+                  v-model="globalCascadeOnPrMerged"
+                  :label="$t('settings.cascadeOnPrMerged')"
+                  aria-describedby="settings-cascade-on-pr-merged-hint"
+                  dark
+                  dense
+                  color="primary"
+                  class="text-kobo-2 text-caption"
+                />
+                <div id="settings-cascade-on-pr-merged-hint" class="text-caption text-kobo-3 q-mt-xs">{{ $t('settings.cascadeOnPrMergedHint') }}</div>
+                <q-toggle
                   v-model="globalAutoPurgeOnPrMerged"
                   :label="$t('settings.autoPurgeOnPrMerged')"
                   dark
                   dense
                   color="primary"
-                  class="text-kobo-2 text-caption"
+                  class="text-kobo-2 text-caption q-mt-md"
                 />
                 <div class="text-caption text-kobo-3 q-mt-xs">{{ $t('settings.autoPurgeOnPrMergedHint') }}</div>
                 <q-toggle
@@ -3070,6 +3080,7 @@ const globalGitConventions = ref('')
 const globalEditorCommand = ref('')
 const globalFileManagerCommand = ref('')
 const globalTerminalCommand = ref('')
+const globalCascadeOnPrMerged = ref(true)
 const globalAutoPurgeOnPrMerged = ref(false)
 const globalMaxConcurrentAgents = ref<number | string | null>(2)
 const maxConcurrentAgentsValid = computed(
@@ -4186,6 +4197,7 @@ function readGlobalForm(): Record<string, unknown> {
     editorCommand: globalEditorCommand.value,
     fileManagerCommand: globalFileManagerCommand.value,
     terminalCommand: globalTerminalCommand.value,
+    cascadeOnPrMerged: globalCascadeOnPrMerged.value,
     autoPurgeOnPrMerged: globalAutoPurgeOnPrMerged.value,
     maxConcurrentAgents: globalMaxConcurrentAgents.value,
     autoLoopMaxRetries: globalAutoLoopMaxRetries.value,
@@ -4335,6 +4347,7 @@ function syncGlobalForm() {
   globalEditorCommand.value = store.global.editorCommand ?? ''
   globalFileManagerCommand.value = store.global.fileManagerCommand ?? ''
   globalTerminalCommand.value = store.global.terminalCommand ?? ''
+  globalCascadeOnPrMerged.value = store.global.cascadeOnPrMerged !== false
   globalAutoPurgeOnPrMerged.value = store.global.autoPurgeOnPrMerged ?? false
   globalMaxConcurrentAgents.value = store.global.maxConcurrentAgents ?? 2
   globalAutoLoopMaxRetries.value = store.global.autoLoopMaxRetries ?? 5
@@ -4741,6 +4754,7 @@ async function saveGlobal() {
       editorCommand: globalEditorCommand.value,
       fileManagerCommand: globalFileManagerCommand.value,
       terminalCommand: globalTerminalCommand.value,
+      cascadeOnPrMerged: globalCascadeOnPrMerged.value,
       autoPurgeOnPrMerged: globalAutoPurgeOnPrMerged.value,
       maxConcurrentAgents: globalMaxConcurrentAgents.value as number,
       autoLoopMaxRetries: globalAutoLoopMaxRetries.value,

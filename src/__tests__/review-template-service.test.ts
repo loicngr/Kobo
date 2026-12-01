@@ -37,6 +37,7 @@ function makeWorkspace(overrides: Partial<Workspace> = {}): Workspace {
     worktreePurgedAt: null,
     worktreePurgeRestoreData: null,
     sprintId: null,
+    parentWorkspaceId: null,
     slackChannelId: null,
     slackQuestionMirror: 'never',
     notificationPrefs: { ...DEFAULT_WORKSPACE_NOTIFICATION_PREFS },

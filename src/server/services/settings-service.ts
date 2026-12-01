@@ -321,6 +321,7 @@ export interface GlobalSettings {
    */
   terminalCommand: string
   autoPurgeOnPrMerged: boolean
+  cascadeOnPrMerged: boolean
   autoLoopMaxRetries: number
   /** Opt-in agent inactivity watchdogs, captured at each launch/resume. */
   agentWatchdogEnabled: boolean
@@ -1457,6 +1458,13 @@ const settingsMigrations: SettingsMigration[] = [
       global.defaultModelByEngine = models
     },
   },
+  {
+    version: 78,
+    name: 'cascade-on-pr-merged',
+    migrate: ({ global }) => {
+      if (typeof global.cascadeOnPrMerged !== 'boolean') global.cascadeOnPrMerged = true
+    },
+  },
 ]
 
 const SLACK_MEMBER_ID = /^[UW][A-Z0-9]{2,}$/
@@ -1577,6 +1585,7 @@ function defaultSettings(): Settings {
       fileManagerCommand: '',
       terminalCommand: '',
       autoPurgeOnPrMerged: false,
+      cascadeOnPrMerged: true,
       autoLoopMaxRetries: 5,
       agentWatchdogEnabled: false,
       forceImmediateMessages: false,
@@ -1759,6 +1768,7 @@ export function runSettingsMigrations(raw: Record<string, unknown>): Settings {
   if (typeof current.global.forceImmediateMessages !== 'boolean') current.global.forceImmediateMessages = false
   if (typeof current.global.showProgressBars !== 'boolean') current.global.showProgressBars = true
   if (typeof current.global.stopDevServersOnShutdown !== 'boolean') current.global.stopDevServersOnShutdown = true
+  if (typeof current.global.cascadeOnPrMerged !== 'boolean') current.global.cascadeOnPrMerged = true
   if (typeof current.global.keepAiFolderOnPurge !== 'boolean') current.global.keepAiFolderOnPurge = true
   if (typeof current.global.serializeDevServerStarts !== 'boolean') current.global.serializeDevServerStarts = true
   if (!Number.isSafeInteger(current.global.maxRunningDevServers) || (current.global.maxRunningDevServers as number) < 0)
@@ -2018,6 +2028,9 @@ export function importConfigBundle(bundle: ConfigBundle): void {
   }
   const incomingGlobal = incomingSettings.global as Record<string, unknown>
   if (incomingGlobal.memoryLimits !== undefined) resolveMemoryLimits(incomingGlobal.memoryLimits)
+  if ('cascadeOnPrMerged' in incomingGlobal && typeof incomingGlobal.cascadeOnPrMerged !== 'boolean') {
+    throw new Error('Invalid bundle: settings.global.cascadeOnPrMerged must be a boolean')
+  }
   if (incomingGlobal.memoryMode !== undefined && !isMemoryMode(incomingGlobal.memoryMode)) {
     throw new Error('Invalid bundle: settings.global.memoryMode must be manual, automatic, or hybrid')
   }
@@ -2181,6 +2194,7 @@ export function updateGlobalSettings(input: Partial<GlobalSettings>): GlobalSett
   if ('stopDevServersOnShutdown' in data && typeof data.stopDevServersOnShutdown !== 'boolean') {
     delete (data as Record<string, unknown>).stopDevServersOnShutdown
   }
+  if ('cascadeOnPrMerged' in data && typeof data.cascadeOnPrMerged !== 'boolean') delete data.cascadeOnPrMerged
   if ('keepAiFolderOnPurge' in data && typeof data.keepAiFolderOnPurge !== 'boolean') {
     delete (data as Record<string, unknown>).keepAiFolderOnPurge
   }
@@ -2281,6 +2295,7 @@ export function updateGlobalSettings(input: Partial<GlobalSettings>): GlobalSett
     'fileManagerCommand',
     'terminalCommand',
     'autoPurgeOnPrMerged',
+    'cascadeOnPrMerged',
     'autoLoopMaxRetries',
     'agentWatchdogEnabled',
     'forceImmediateMessages',

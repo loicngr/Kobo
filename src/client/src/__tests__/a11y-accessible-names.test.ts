@@ -33,8 +33,8 @@ describe('accessible names', () => {
 
   it('makes the collapsible group headers operable and self-describing', () => {
     const source = read('src/components/WorkspaceList.vue')
-    const headers = source.match(/class="wl-group-header[\s\S]{0,400}?>/g) ?? []
-    expect(headers).toHaveLength(4)
+    const headers = source.match(/class="wl-group-header[\s\S]*?>/g) ?? []
+    expect(headers).toHaveLength(1) // All four sections render the same header.
     for (const header of headers) {
       // `role="group"` (not `role="button"`) — the header sits directly inside
       // a `role="listbox"` container, and ARIA only allows `option`/`group`

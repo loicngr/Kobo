@@ -570,6 +570,31 @@ describe('getClientCount()', () => {
 // ── Gap 5: emitEphemeral ──────────────────────────────────────────────────────
 
 describe('emitEphemeral()', () => {
+  it('sends the same workspace deletion envelope to subscribed and unsubscribed clients', async () => {
+    const { handleConnection, emitEphemeral } = await import('../server/services/websocket-service.js')
+    const subscriber = new MockWebSocket()
+    const other = new MockWebSocket()
+    for (const ws of [subscriber, other]) handleConnection(ws as unknown as import('ws').WebSocket)
+    const workspaceId = 'deleted-parent'
+    subscriber.simulateMessage({ type: 'subscribe', payload: { workspaceId } })
+    for (const ws of [subscriber, other]) ws.sentMessages = []
+
+    emitEphemeral(workspaceId, 'workspace:deleted', { workspaceId }, undefined, 'all')
+
+    expect(subscriber.sentMessages).toHaveLength(1)
+    expect(other.sentMessages).toEqual(subscriber.sentMessages)
+    expect(JSON.parse(subscriber.sentMessages[0])).toEqual({
+      type: 'workspace:deleted',
+      workspaceId,
+      payload: { workspaceId },
+      id: expect.any(String),
+      createdAt: expect.any(String),
+      replayable: false,
+    })
+    subscriber.close()
+    other.close()
+  })
+
   it('broadcast aux clients abonnes', async () => {
     const { handleConnection, emitEphemeral } = await import('../server/services/websocket-service.js')
 
@@ -769,6 +794,10 @@ describe('audit transport regressions', () => {
     { type: 2 },
     { type: 'subscribe', payload: { workspaceId: 5 } },
     { type: 'workspace:start', payload: { workspaceId: 'ws', prompt: 5 } },
+    {
+      type: 'chat:message',
+      payload: { workspaceId: 'ws', content: 'hello', source: { kind: 'mcp', workspaceId: 'fake' } },
+    },
     { type: 'chat:message', payload: { workspaceId: 'ws', content: 'hello', agentPermissionModeOverride: ['plan'] } },
     { type: 'sync:request', payload: { workspaceIds: 'invalid' } },
   ])('rejects malformed frames without throwing: %j', async (frame) => {

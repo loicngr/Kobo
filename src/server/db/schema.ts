@@ -20,6 +20,15 @@ import {
 import { initWorkspaceMessageBatchSchema } from './workspace-message-batch-schema.js'
 import { initWorkspaceNotificationPrefsSchema } from './workspace-notification-schema.js'
 
+export function initWorkspaceParentSchema(db: Database.Database): void {
+  const columns = db.pragma('table_info(workspaces)') as { name: string }[]
+  if (!columns.length) return
+  if (!columns.some((column) => column.name === 'parent_workspace_id')) {
+    db.exec('ALTER TABLE workspaces ADD COLUMN parent_workspace_id TEXT REFERENCES workspaces(id) ON DELETE SET NULL')
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_workspaces_parent_workspace_id ON workspaces(parent_workspace_id)')
+}
+
 /** Create all tables and indexes for a fresh install. Not used for upgrades -- see migrations.ts. */
 export function initSchema(db: Database.Database): void {
   db.exec(`
@@ -277,4 +286,5 @@ export function initSchema(db: Database.Database): void {
   initSlackButtonsSchema(db)
   initSlackQuestionsSchema(db)
   initWorkspaceNotificationPrefsSchema(db)
+  initWorkspaceParentSchema(db)
 }

@@ -470,6 +470,7 @@ export default {
   'handoff.loadFailed': 'Der Übergabestatus konnte nicht geladen werden.',
   'handoff.status': 'Sitzungsübergabe',
   'chat.externalLlm': 'Externes LLM · {name}',
+  'chat.workspaceSender': 'Arbeitsbereich · {id}',
   'chat.slackUser': '{name} (Slack)',
   'search.indexing': 'Verlauf wird indexiert: {processed}/{total}. Ergebnisse sind unvollständig.',
   'search.indexUnavailable': 'Suchindex nicht verfügbar. Bitte später erneut versuchen.',
@@ -690,6 +691,24 @@ export default {
   'workspaceList.needsAttention': 'Aufmerksamkeit erforderlich',
   'workspaceList.running': 'Aktiv',
   'workspaceList.idle': 'Inaktiv',
+  'workspaceFamily.archiveTitle': 'Arbeitsbereiche archivieren',
+  'workspaceFamily.archiveHint': 'Unterhaltungen bleiben im Archiv lesbar.',
+  'workspaceFamily.deleteTitle': 'Arbeitsbereiche löschen',
+  'workspaceFamily.includeChildren':
+    'Untergeordneten Arbeitsbereich einbeziehen | Alle {count} untergeordneten Arbeitsbereiche einbeziehen',
+  'workspaceFamily.archiveCount': '{count} Arbeitsbereich archivieren | {count} Arbeitsbereiche archivieren',
+  'workspaceFamily.deleteCount': '{count} Arbeitsbereich löschen | {count} Arbeitsbereiche löschen',
+  'workspaceFamily.kept': 'Bleibt erhalten',
+  'workspaceFamily.detached': 'Wird losgelöst',
+  'workspaceFamily.alreadyArchived': 'Bereits archiviert',
+  'workspaceFamily.childOf': 'Untergeordnet zu {name}',
+  'workspaceFamily.activeCleanup': 'Diese Auswahl löscht auch aktive Arbeitsbereiche.',
+  'workspaceFamily.deleteWarning':
+    'Jeder bestätigte Arbeitsbereich wird mit seinem Verlauf und seinem von Kōbō verwalteten Worktree endgültig gelöscht.',
+  'workspaceFamily.active': 'Aktiv',
+  'workspaceFamily.childFailed':
+    'Übersprungen, weil die Aktion für einen untergeordneten Arbeitsbereich fehlgeschlagen ist.',
+  'workspaceList.children': '{count} untergeordneter Workspace | {count} untergeordnete Workspaces',
   'workspaceList.archived': 'Archiviert',
   'workspaceList.archivedToast': '„{name}“ archiviert',
   'workspaceList.archivedUndo': 'Rückgängig',
@@ -703,8 +722,8 @@ export default {
   'workspaceList.deleteDialog.deleteLocal': 'Lokalen Branch löschen',
   'workspaceList.deleteDialog.deleteRemote': 'Remote-Branch löschen',
   'workspaceList.deleteDialog.warning': 'Achtung: Diese Aktion ist auf dem Remote unwiderruflich.',
-  'workspaceList.deleteArchivedDialog.tooltip': 'Alle archivierten Arbeitsbereiche löschen',
-  'workspaceList.deleteArchivedDialog.title': 'Alle archivierten Arbeitsbereiche löschen?',
+  'workspaceList.deleteArchivedDialog.tooltip': 'Archivierte Arbeitsbereiche in diesem Abschnitt löschen',
+  'workspaceList.deleteArchivedDialog.title': 'Diese archivierten Arbeitsbereiche löschen?',
   'workspaceList.deleteArchivedDialog.message':
     'Dadurch werden die {count} archivierten Arbeitsbereiche endgültig gelöscht. Diese Aktion kann nicht rückgängig gemacht werden.',
   'workspaceList.deleteArchivedDialog.typeCount': 'Geben Sie {count} zur Bestätigung ein',
@@ -1065,7 +1084,7 @@ export default {
   'settings.workspaceListSection': 'Workspace-Liste',
   'settings.flattenWorkspaceList': 'Workspace-Liste flach anzeigen',
   'settings.flattenWorkspaceListHint':
-    'Zeigt alle Workspaces in einer flachen Liste mit Projekt-Badge, anstatt nach Projekt gruppiert.',
+    'Arbeitsbereiche nach Status gruppieren und auf jeder Karte das Projekt anzeigen. Bei deaktivierter Option hat jedes Projekt eigene Statusbereiche.',
   'workflow.title': 'Git-Arbeitsablauf',
   'workflow.hint':
     'Diese Einstellungen steuern Agenten, ersetzen aber keine Systemberechtigungen. Strengere Nutzeranweisungen haben Vorrang. Veröffentlichen erlaubt kein Zusammenführen. Neue Arbeitsbereiche speichern diese Auswahl.',
@@ -1929,6 +1948,7 @@ export default {
   'toast.prCiFailed': 'CI für PR #{n} ist fehlgeschlagen',
   'toast.prCiRecovered': 'CI für PR #{n} ist wieder erfolgreich',
   'toast.prMergeConflict': 'PR #{n} hat Merge-Konflikte',
+  'toast.mergeCascadeFailed': 'Die Verarbeitung von „{name}“ nach dem Merge steht noch aus. Kōbō versucht es erneut.',
   'toast.prMerged': 'PR #{n} wurde gemergt',
 
   // Dev Server Panel
@@ -2224,6 +2244,9 @@ export default {
     'Der Worktree-Ordner von „{name}" wird von der Festplatte gelöscht. Chat- und Sitzungsverlauf bleiben erhalten, ebenso der .ai-Ordner (Notizen, Bilder, Anhänge), wenn „Den .ai-Ordner beim Löschen eines Worktrees behalten“ aktiviert ist. Der Workspace wird automatisch archiviert. In der aktuellen Version nicht rückgängig zu machen.',
   'contextMenu.purgeWorktreeDialogConfirm': 'Worktree löschen',
   'contextMenu.purgeWorktreeSuccess': 'Worktree gelöscht — Speicherplatz zurückgewonnen.',
+  'settings.cascadeOnPrMerged': 'Untergeordnete Arbeitsbereiche beim Merge der übergeordneten PR archivieren',
+  'settings.cascadeOnPrMergedHint':
+    'Wenn Kōbō den übergeordneten Arbeitsbereich automatisch archiviert, stoppt es die Agenten aller untergeordneten Arbeitsbereiche. Jeder konfigurierte Merge-Hook erhält die Nummer und URL der übergeordneten PR. Die automatische Bereinigung erfasst auch ihre Worktrees, wenn sie aktiviert ist.',
   'settings.autoPurgeOnPrMerged': 'Worktree automatisch löschen, wenn PR gemerged',
   'settings.autoPurgeOnPrMergedHint':
     'Wenn aktiviert, wird der Worktree von der Festplatte gelöscht, sobald die PR gemerged wird (zusätzlich zur automatischen Archivierung). Chat-Verlauf bleibt erhalten, ebenso der .ai-Ordner, wenn „Den .ai-Ordner beim Löschen eines Worktrees behalten“ aktiviert ist.',

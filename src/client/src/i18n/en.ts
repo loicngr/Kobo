@@ -462,6 +462,7 @@ export default {
   'handoff.loadFailed': 'Could not load the handoff status.',
   'handoff.status': 'Session handoff',
   'chat.externalLlm': 'External LLM · {name}',
+  'chat.workspaceSender': 'Workspace · {id}',
   'chat.slackUser': '{name} (Slack)',
   'search.indexing': 'Indexing history: {processed}/{total}. Results are partial.',
   'search.indexUnavailable': 'Search index unavailable. Try again later.',
@@ -681,6 +682,22 @@ export default {
   'workspaceList.needsAttention': 'Needs Attention',
   'workspaceList.running': 'Running',
   'workspaceList.idle': 'Idle',
+  'workspaceFamily.archiveTitle': 'Archive workspaces',
+  'workspaceFamily.archiveHint': 'Conversations remain available in the archive.',
+  'workspaceFamily.deleteTitle': 'Delete workspaces',
+  'workspaceFamily.includeChildren': 'Include the child workspace | Include all {count} child workspaces',
+  'workspaceFamily.archiveCount': 'Archive {count} workspace | Archive {count} workspaces',
+  'workspaceFamily.deleteCount': 'Delete {count} workspace | Delete {count} workspaces',
+  'workspaceFamily.kept': 'Kept',
+  'workspaceFamily.detached': 'Detached',
+  'workspaceFamily.alreadyArchived': 'Already archived',
+  'workspaceFamily.childOf': 'Child of {name}',
+  'workspaceFamily.activeCleanup': 'This selection also deletes active workspaces.',
+  'workspaceFamily.deleteWarning':
+    'Deletion permanently removes each confirmed workspace, its history and its Kōbō-managed worktree.',
+  'workspaceFamily.active': 'Active',
+  'workspaceFamily.childFailed': 'Skipped because a descendant operation failed.',
+  'workspaceList.children': '{count} child workspace | {count} child workspaces',
   'workspaceList.archived': 'Archived',
   'workspaceList.archivedToast': '“{name}” archived',
   'workspaceList.archivedUndo': 'Undo',
@@ -694,8 +711,8 @@ export default {
   'workspaceList.deleteDialog.deleteLocal': 'Delete local branch',
   'workspaceList.deleteDialog.deleteRemote': 'Delete remote branch',
   'workspaceList.deleteDialog.warning': 'Warning: this action is irreversible on the remote.',
-  'workspaceList.deleteArchivedDialog.tooltip': 'Delete all archived workspaces',
-  'workspaceList.deleteArchivedDialog.title': 'Delete all archived workspaces?',
+  'workspaceList.deleteArchivedDialog.tooltip': 'Delete archived workspaces in this section',
+  'workspaceList.deleteArchivedDialog.title': 'Delete these archived workspaces?',
   'workspaceList.deleteArchivedDialog.message':
     'This will permanently delete the {count} archived workspaces. This action cannot be undone.',
   'workspaceList.deleteArchivedDialog.typeCount': 'Type {count} to confirm',
@@ -1052,7 +1069,7 @@ export default {
   'settings.workspaceListSection': 'Workspace list',
   'settings.flattenWorkspaceList': 'Flatten workspace list',
   'settings.flattenWorkspaceListHint':
-    'Show all workspaces in a single flat list with a project badge, instead of grouping by project.',
+    'Group workspaces by status and show a project badge on every card. When disabled, each project has its own status sections.',
   'workflow.title': 'Git workflow',
   'workflow.hint':
     'These preferences guide agents; they do not replace sandbox permissions. More restrictive user instructions take priority. Publication never authorizes merging. New workspaces keep a snapshot of these choices.',
@@ -1895,6 +1912,7 @@ export default {
   'toast.prCiFailed': 'CI failed for PR #{n}',
   'toast.prCiRecovered': 'CI recovered for PR #{n}',
   'toast.prMergeConflict': 'PR #{n} has merge conflicts',
+  'toast.mergeCascadeFailed': 'Post-merge processing for “{name}” is pending. Kōbō will retry.',
   'toast.prMerged': 'PR #{n} has been merged',
 
   // Dev Server Panel
@@ -2186,6 +2204,9 @@ export default {
     'The worktree folder for «{name}» will be deleted from disk. Chat and session history are kept, and so is the .ai folder (notes, images, attachments) when «Keep the .ai folder when purging a worktree» is on. The workspace is auto-archived. This cannot be undone in the current version.',
   'contextMenu.purgeWorktreeDialogConfirm': 'Delete the worktree',
   'contextMenu.purgeWorktreeSuccess': 'Worktree deleted — disk space reclaimed.',
+  'settings.cascadeOnPrMerged': 'Archive child workspaces when the parent PR merges',
+  'settings.cascadeOnPrMergedHint':
+    'When Kōbō automatically archives the parent, it stops agents in all descendants and runs each configured merge hook with the parent PR’s number and URL. Automatic purging also applies to their worktrees when enabled.',
   'settings.autoPurgeOnPrMerged': 'Auto-purge worktree on PR merged',
   'settings.autoPurgeOnPrMergedHint':
     'When ON, the worktree is deleted from disk as soon as the PR is merged (in addition to the auto-archive). Chat history is kept, and so is the .ai folder when «Keep the .ai folder when purging a worktree» is on.',

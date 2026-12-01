@@ -237,6 +237,16 @@ describe('malformed JSON bodies', () => {
 })
 
 describe('PUT /api/settings/global', () => {
+  it('rejects a non-boolean merged PR family setting before saving', async () => {
+    const res = await app.request('/api/settings/global', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ cascadeOnPrMerged: 'false' }),
+    })
+    expect(res.status).toBe(400)
+    expect(settingsService.updateGlobalSettings).not.toHaveBeenCalled()
+  })
+
   it.each(['', null, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, '4'])(
     'rejects invalid concurrency %s before saving any settings',
     async (maxConcurrentAgents) => {

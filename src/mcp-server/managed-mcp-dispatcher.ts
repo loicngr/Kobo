@@ -7,7 +7,7 @@ import { INTERNAL_PROGRESS_BAR_TOOLS, isProgressBarTool, PROGRESS_BAR_TOOLS } fr
 import { isSlackTool, SLACK_TOOLS } from '../shared/slack-tools.js'
 import { isSprintTool, MANAGED_SPRINT_TOOLS, SPRINT_TOOLS } from '../shared/sprint-tools.js'
 import { isWorkspaceCreationTool, WORKSPACE_CREATION_TOOLS } from '../shared/workspace-creation-tools.js'
-import { WORKSPACE_DIALOGUE_TOOLS } from '../shared/workspace-dialogue-tools.js'
+import { PARENT_WORKSPACE_FILTER, WORKSPACE_DIALOGUE_TOOLS } from '../shared/workspace-dialogue-tools.js'
 import { isWorkspaceGroupMessageTool, WORKSPACE_GROUP_MESSAGE_TOOLS } from '../shared/workspace-group-message-tools.js'
 import {
   INTERNAL_RUN_SETUP_SCRIPT_TOOL,
@@ -312,7 +312,7 @@ export function createManagedMcpDispatcher(context: ManagedMcpContext) {
     {
       name: 'get_workspace_info',
       description:
-        'CALL EARLY in a session to confirm project path, working/source branch, worktree path, configured engine/model/reasoningEffort, runningLlms for live sessions, and notion link. Cheap read — useful when the user refers to "this workspace" or when you need the worktree path to locate files.',
+        'CALL EARLY in a session to confirm parentWorkspaceId, project path, working/source branch, worktree path, configured engine/model/reasoningEffort, runningLlms for live sessions, and notion link. Cheap read — useful when the user refers to "this workspace" or when you need the worktree path to locate files.',
       inputSchema: { type: 'object', properties: {}, required: [] },
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
@@ -640,10 +640,11 @@ export function createManagedMcpDispatcher(context: ManagedMcpContext) {
     {
       name: 'list_workspaces',
       description:
-        'List Kōbō workspaces with their id, title, status, tags, and creation date. Set tag to return only workspaces carrying that exact tag. Requires the Kōbō backend server to be running. Use this to discover existing workspaces before targeting one with stop_workspace or send_workspace_message.',
+        'List Kōbō workspaces with their id, title, parentWorkspaceId, status, tags, and creation date. Filter by parent_workspace_id to find direct children. Pass your own parentWorkspaceId from get_workspace_info to find siblings, excluding your own ID when selecting a recipient. Set tag to return only workspaces carrying that exact tag. Use this to discover existing workspaces before targeting one with stop_workspace or send_workspace_message.',
       inputSchema: {
         type: 'object',
         properties: {
+          parent_workspace_id: PARENT_WORKSPACE_FILTER,
           include_archived: {
             type: 'boolean',
             description: 'Include archived workspaces (default false).',
@@ -1150,11 +1151,20 @@ export function createManagedMcpDispatcher(context: ManagedMcpContext) {
       }
 
       if (name === 'list_workspaces') {
+        const parentWorkspaceId = a.parent_workspace_id
+        if (
+          parentWorkspaceId !== undefined &&
+          (typeof parentWorkspaceId !== 'string' ||
+            parentWorkspaceId.length < 1 ||
+            parentWorkspaceId.length > PARENT_WORKSPACE_FILTER.maxLength)
+        )
+          return fail('parent_workspace_id must be a non-empty workspace ID of at most 200 characters')
         const includeArchived = a.include_archived === true
         const tag = typeof a.tag === 'string' ? a.tag : undefined
         return ok(
           listWorkspacesHandler(db, {
             includeArchived,
+            parentWorkspaceId,
             tag,
             sprintId: typeof a.sprint_id === 'string' ? a.sprint_id : undefined,
           }),

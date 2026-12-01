@@ -143,8 +143,12 @@ export async function deliverWorkspaceMessage(
       // Binary data never belongs in the chat receipt or agent prompt.
       delete message.attachments
     }
+    const agentContent =
+      message.source?.kind === 'mcp' && message.source.workspaceId
+        ? `[Kōbō sender workspace: ${message.source.workspaceId}]\n\n${message.content}`
+        : message.content
     if (reviewTarget) {
-      await sendMessage(workspaceId, message.content, message.sessionId, beforeDispatch)
+      await sendMessage(workspaceId, agentContent, message.sessionId, beforeDispatch)
       receipt.accept(message.sessionId)
       return { sessionId: message.sessionId }
     }
@@ -152,8 +156,8 @@ export async function deliverWorkspaceMessage(
     const loop = autoLoop.getStatus(workspaceId)
     let sessionId = message.sessionId ?? getActiveSession(workspaceId)?.id
     try {
-      if (trackDispatch) await sendMessage(workspaceId, message.content, message.sessionId, beforeDispatch)
-      else await sendMessage(workspaceId, message.content, message.sessionId)
+      if (trackDispatch) await sendMessage(workspaceId, agentContent, message.sessionId, beforeDispatch)
+      else await sendMessage(workspaceId, agentContent, message.sessionId)
     } catch (error) {
       if (!isAgentUnavailableError(error instanceof Error ? error.message : String(error))) throw error
       // Re-read after asynchronous delivery: metadata may have changed meanwhile.
@@ -165,7 +169,7 @@ export async function deliverWorkspaceMessage(
       const started = startAgent(
         workspaceId,
         current.worktreePath,
-        message.content,
+        agentContent,
         resumeConfiguration.model,
         true,
         message.agentPermissionModeOverride ?? resumeConfiguration.agentPermissionMode,

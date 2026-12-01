@@ -42,6 +42,28 @@ describe('global workspace:restore-warnings event', () => {
     )
   })
 
+  it('reports the unavailable child by name when a merge cascade needs to retry', () => {
+    const event = {
+      type: 'workspace:merge-cascade-failed',
+      payload: {
+        workspaceId: 'w1',
+        workspaceName: 'Build QA',
+        parentId: 'parent',
+        prUrl: 'https://example.test/pr/123',
+      },
+    }
+    useWebSocketStore()._routeMessage(event)
+    expect(vi.mocked(Notify.create).mock.calls[0]?.[0]).toMatchObject({
+      type: 'warning',
+      message: expect.stringContaining('Build QA'),
+      timeout: 0,
+      closeBtn: true,
+    })
+    pane.value = true
+    useWebSocketStore()._routeMessage(event)
+    expect(Notify.create).toHaveBeenCalledTimes(1)
+  })
+
   it('shows one sticky toast per warning, prefixed with the workspace name', () => {
     warningsEvent(ev(['First problem.', 'Second problem.']))
     expect(Notify.create).toHaveBeenCalledTimes(2)

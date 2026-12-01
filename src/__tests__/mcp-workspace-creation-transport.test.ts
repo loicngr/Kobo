@@ -36,7 +36,7 @@ const captured = vi.hoisted(() => ({
 vi.mock('../server/routes/workspaces.js', async () => {
   const { Hono } = await import('hono')
   return {
-    default: new Hono()
+    default: new Hono<{ Bindings: { managedWorkspaceId?: string } }>()
       .get('/:id', (c) =>
         c.json({
           id: c.req.param('id'),
@@ -49,7 +49,7 @@ vi.mock('../server/routes/workspaces.js', async () => {
       .patch('/:id', async (c) => {
         const body = await c.req.json()
         captured.lifecycleCalls.push({ path: c.req.path, body })
-        return c.json({ id: c.req.param('id'), ...body })
+        return c.json({ id: c.req.param('id'), parentWorkspaceId: 'private-workflow', ...body })
       })
       .post('/:id/archive', (c) => {
         captured.lifecycleCalls.push({ path: c.req.path })
@@ -90,7 +90,7 @@ vi.mock('../server/routes/workspaces.js', async () => {
         } else body = await c.req.json()
         captured.requests.push({ body, files })
         return captured.status === 200
-          ? c.json({ id: 'created', ...body }, 201)
+          ? c.json({ id: 'created', ...body, parentWorkspaceId: c.env?.managedWorkspaceId ?? null }, 201)
           : c.json({ error: 'Unavailable engine', step: 'validate' }, 400)
       }),
   }
@@ -213,6 +213,44 @@ async function httpClient() {
   )
   return client
 }
+it.each(['archive_workspace', 'delete_workspace'])(
+  'requires the operator’s family choice for %s within the caller’s grant',
+  async (name) => {
+    getDb().exec(`INSERT INTO workspaces(id,name,parent_workspace_id,project_path,source_branch,working_branch,created_at,updated_at)
+    VALUES ('parent','Parent',NULL,'/repo','main','feature/work','now','now'),
+           ('child','Child','parent','/repo','main','feature/child','now','now')`)
+    const args =
+      name === 'archive_workspace'
+        ? { workspace_id: 'parent' }
+        : { workspace_id: 'parent', confirm_delete: true, confirmation_branch: 'feature/work' }
+    const client = await httpClient()
+    try {
+      const attempt = await client.callTool({ name, arguments: args })
+      expect(attempt.structuredContent).toMatchObject({ status: 409, stage: 'confirm-family' })
+      expect(captured.lifecycleCalls).toEqual([])
+      expect((await client.callTool({ name, arguments: { ...args, confirm_parent_only: true } })).isError).not.toBe(
+        true,
+      )
+      const target = name === 'archive_workspace' ? '/parent/archive' : '/parent'
+      expect(captured.lifecycleCalls.map((x) => x.path)).toEqual([target])
+      externalToken = createExternalMcpCredential({
+        name: 'parent only',
+        workspaceIds: ['parent'],
+        tools: [name],
+      }).token
+      const limited = await httpClient()
+      try {
+        // The confirmation challenge cannot disclose an out-of-grant child.
+        expect((await limited.callTool({ name, arguments: args })).isError).not.toBe(true)
+        expect(captured.lifecycleCalls.map((x) => x.path)).toEqual([target, target])
+      } finally {
+        await limited.close()
+      }
+    } finally {
+      await client.close()
+    }
+  },
+)
 it('advertises creation and PR diagnosis and forwards every option and attachment through HTTP', async () => {
   const client = await httpClient()
   try {
@@ -221,7 +259,7 @@ it('advertises creation and PR diagnosis and forwards every option and attachmen
     expect(names).toContain('diagnose_workspace_pr')
     const result = await client.callTool({ name: 'create_workspace', arguments: args })
     expect(result.isError).not.toBe(true)
-    expect(content(result)).toMatchObject({ id: 'created' })
+    expect(content(result)).toMatchObject({ id: 'created', parentWorkspaceId: null })
     expect(captured.requests).toEqual([
       {
         body: {
@@ -298,10 +336,17 @@ it.each(['', 'internal-workspace'])(
       )
       const schema = (await client.listTools()).tools.find((tool) => tool.name === 'create_workspace')?.inputSchema
       expect(schema?.properties).toHaveProperty('auto_loop_final_review')
+      const forged = await client.callTool({
+        name: 'create_workspace',
+        arguments: { ...args, parent_workspace_id: 'other' },
+      })
+      expect(forged.isError).toBe(true)
+      expect(captured.requests).toHaveLength(0)
       const result = await client.callTool({ name: 'create_workspace', arguments: args })
       expect(result.isError).not.toBe(true)
       expect(content(result)).toMatchObject({
         id: 'created',
+        parentWorkspaceId: workspaceId || null,
         brainstormModel: 'brainstorm-model',
         workflowPolicy: args.workflow_policy,
       })
@@ -325,6 +370,11 @@ it.each(['', 'internal-workspace'])(
       )
       expect(large.isError).not.toBe(true)
       expect(captured.requests[1]?.files[0]?.length).toBe('large.txt:'.length + 8 * 1024 * 1024)
+      const pr = await client.callTool({
+        name: 'create_workspace',
+        arguments: { name: 'PR', project_path: args.project_path, pr_url: 'https://github.com/team/repo/pull/12' },
+      })
+      expect(content(pr)).toMatchObject({ worktreePath: '/tmp/pr-tree', parentWorkspaceId: workspaceId || null })
       const native = await client.callTool({
         name: 'create_workspace',
         arguments: {
@@ -546,14 +596,13 @@ it('enforces status tool and workspace grants before any status dispatch', async
       ).isError,
     ).toBe(true)
     expect(captured.lifecycleCalls).toEqual([])
-    expect(
-      (
-        await client.callTool({
-          name: 'set_workspace_status',
-          arguments: { workspace_id: 'target', status: 'executing' },
-        })
-      ).isError,
-    ).not.toBe(true)
+    const updated = await client.callTool({
+      name: 'set_workspace_status',
+      arguments: { workspace_id: 'target', status: 'executing' },
+    })
+    expect(updated.isError).not.toBe(true)
+    expect(updated.structuredContent).toMatchObject({ parentWorkspaceId: null })
+    expect(JSON.stringify(updated)).not.toContain('private-workflow')
     expect(captured.lifecycleCalls).toEqual([{ path: '/target', body: { status: 'executing' } }])
   } finally {
     await client.close()

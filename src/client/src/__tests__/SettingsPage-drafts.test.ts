@@ -230,11 +230,10 @@ describe('settings drafts', () => {
     expect(store.global.agentWatchdogEnabled).toBe(false)
   })
 
-  it('loads keepAiFolderOnPurge with a default of true, saves it and restores the persisted draft', async () => {
+  it.each(['keepAiFolderOnPurge', 'cascadeOnPrMerged'] as const)('persists %s, defaulting to true', async (key) => {
     const { wrapper, store, tab, vm } = await setup()
     await tab('worktrees')
-    const control = () =>
-      wrapper.getComponent<typeof Field>(`input[aria-label="${en['settings.keepAiFolderOnPurge']}"]`)
+    const control = () => wrapper.getComponent<typeof Field>(`input[aria-label="${en[`settings.${key}`]}"]`)
     expect(control().props('modelValue')).toBe(true)
     control().vm.$emit('update:modelValue', false)
     await flushPromises()
@@ -245,14 +244,14 @@ describe('settings drafts', () => {
     await flushPromises()
     expect(api).toHaveBeenCalledWith(
       '/api/settings/global',
-      expect.objectContaining({ body: expect.objectContaining({ keepAiFolderOnPurge: false }) }),
+      expect.objectContaining({ body: expect.objectContaining({ [key]: false }) }),
     )
-    expect(store.global.keepAiFolderOnPurge).toBe(false)
+    expect(store.global[key]).toBe(false)
     vm.syncGlobalForm()
     await tab('worktrees')
     expect(control().props('modelValue')).toBe(false)
     // An older server omits the setting: the toggle reads as on.
-    store.global = { ...store.global, keepAiFolderOnPurge: undefined as unknown as boolean }
+    store.global = { ...store.global, [key]: undefined as unknown as boolean }
     vm.syncGlobalForm()
     await flushPromises()
     expect(control().props('modelValue')).toBe(true)

@@ -39,6 +39,22 @@ afterEach(async () => {
 })
 
 describe('createWorkspace()', () => {
+  it('keeps children linked across reads and archive, and detaches them when the parent is deleted', async () => {
+    const { archiveWorkspace, createWorkspace, deleteWorkspace, getWorkspace, listWorkspaces } = await import(
+      '../server/services/workspace-service.js'
+    )
+    const input = { name: 'Workflow', projectPath: '/project', sourceBranch: 'main', workingBranch: 'workflow' }
+    const parent = createWorkspace(input)
+    const child = createWorkspace({ ...input, workingBranch: 'run', parentWorkspaceId: parent.id })
+    expect(parent.parentWorkspaceId).toBeNull()
+    expect(child.parentWorkspaceId).toBe(parent.id)
+    archiveWorkspace(parent.id)
+    expect(listWorkspaces()).toEqual([expect.objectContaining({ id: child.id, parentWorkspaceId: parent.id })])
+    deleteWorkspace(parent.id)
+    expect(getWorkspace(child.id)).toMatchObject({ workingBranch: 'run', parentWorkspaceId: null })
+    expect(() => createWorkspace({ ...input, parentWorkspaceId: parent.id })).toThrow()
+  })
+
   it('crée un workspace et retourne un objet avec les bons champs', async () => {
     const { createWorkspace } = await import('../server/services/workspace-service.js')
     const ws = createWorkspace({

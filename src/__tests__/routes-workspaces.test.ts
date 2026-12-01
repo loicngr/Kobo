@@ -817,8 +817,42 @@ describe('POST /api/workspaces', () => {
     expect(touched.some((target) => target.endsWith('.gitignore'))).toBe(false)
   })
 
-  it('creates workspace without Notion URL', async () => {
-    vi.mocked(workspaceService.createWorkspace).mockReturnValue(fakeWorkspace)
+  it.each(['archived', 'deleted', 'busy'] as const)(
+    'rejects managed creation when its parent is %s before insertion',
+    async (state) => {
+      const parent = { ...fakeWorkspace, id: 'manager', archivedAt: state === 'archived' ? 'today' : null }
+      vi.mocked(workspaceService.getWorkspace).mockReturnValue(state === 'deleted' ? null : parent)
+      const reservation = state === 'busy' ? reserveWorkspaceLifecycle(parent.id) : undefined
+      try {
+        const response = await app.request(
+          '/api/workspaces',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              name: 'Late child',
+              projectPath: '/tmp/project',
+              sourceBranch: 'main',
+              workingBranch: 'late',
+            }),
+          },
+          { managedWorkspaceId: parent.id },
+        )
+        expect(response.status).toBe(409)
+        expect(workspaceService.createWorkspace).not.toHaveBeenCalled()
+        expect(worktreeService.createWorktreeUnlocked).not.toHaveBeenCalled()
+      } finally {
+        reservation?.release()
+      }
+    },
+  )
+
+  it.each([undefined, 'manager'])('records the trusted parent (%s)', async (managedWorkspaceId) => {
+    vi.mocked(workspaceService.getWorkspace).mockReturnValue({ ...fakeWorkspace, id: 'manager' })
+    vi.mocked(workspaceService.createWorkspace).mockReturnValue({
+      ...fakeWorkspace,
+      parentWorkspaceId: managedWorkspaceId ?? null,
+    })
     vi.mocked(worktreeService.createWorktreeUnlocked).mockResolvedValue({
       worktreePath: '/tmp/worktree',
       base: 'origin',
@@ -827,21 +861,31 @@ describe('POST /api/workspaces', () => {
     vi.mocked(workspaceService.listTasks).mockReturnValue([])
     vi.mocked(workspaceService.getWorkspaceWithTasks).mockReturnValue(fakeWorkspaceWithTasks)
 
-    const res = await app.request('/api/workspaces', {
+    const request = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         name: 'Test Workspace',
+        parentWorkspaceId: 'untrusted',
         projectPath: '/tmp/project',
         sourceBranch: 'main',
         workingBranch: 'feature/test',
       }),
-    })
+    }
+    const env = managedWorkspaceId ? { managedWorkspaceId } : undefined
+    const res = await app.request('/api/workspaces', request, env)
 
     expect(res.status).toBe(201)
     const data = await res.json()
     expect(data.id).toBe('ws-1')
-    expect(workspaceService.createWorkspace).toHaveBeenCalledWith(expect.objectContaining({ model: 'claude-opus-5-5' }))
+    expect(workspaceService.createWorkspace).toHaveBeenCalledWith(
+      expect.objectContaining({ model: 'claude-opus-5-5', parentWorkspaceId: managedWorkspaceId }),
+    )
+    const prompt = vi.mocked(workspaceService.setInitialPrompt).mock.calls[0]?.[1]
+    if (managedWorkspaceId) {
+      expect(prompt).toContain('Use get_workspace_info to identify the parent')
+      expect(prompt).toContain('list_workspaces')
+    } else expect(prompt).not.toContain('Use get_workspace_info to identify the parent')
     expect(worktreeService.createWorktreeUnlocked).toHaveBeenCalledWith(
       '/tmp/project',
       'feature/test',
@@ -980,6 +1024,7 @@ describe('POST /api/workspaces', () => {
     expect(steps).toContain('build-prompt')
     expect(steps).toContain('start-agent')
     expect(steps.at(-1)).toBe('done')
+    expect(wsService.broadcastAll).toHaveBeenCalledWith('workspace:created', { workspaceId: 'ws-1' })
   })
 
   it('stays silent when the caller sends no creationId', async () => {
@@ -1030,6 +1075,7 @@ describe('POST /api/workspaces', () => {
     expect(res.status).toBe(500)
     const data = await res.json()
     expect(data.step).toBe('create-worktree')
+    expect(wsService.broadcastAll).not.toHaveBeenCalledWith('workspace:created', expect.anything())
 
     expect(wsService.emitEphemeral).toHaveBeenCalledWith(
       'create-def',
@@ -3847,7 +3893,13 @@ describe('DELETE /api/workspaces/:id', () => {
     expect(gitOps.deleteLocalBranchAsync).toHaveBeenCalledWith('/tmp/project', 'feature/test')
     expect(gitOps.deleteRemoteBranchAsync).toHaveBeenCalledWith('/tmp/project', 'feature/test')
     expect(workspaceService.deleteWorkspace).toHaveBeenCalledWith('ws-1')
-    expect(wsService.emitEphemeral).toHaveBeenCalledWith('ws-1', 'workspace:deleted', { workspaceId: 'ws-1' })
+    expect(wsService.emitEphemeral).toHaveBeenCalledWith(
+      'ws-1',
+      'workspace:deleted',
+      { workspaceId: 'ws-1' },
+      undefined,
+      'all',
+    )
     expect(wsService.broadcastAll).toHaveBeenCalledWith('pins:changed', { workspaceId: 'ws-1' })
   })
 

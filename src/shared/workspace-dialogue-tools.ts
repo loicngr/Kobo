@@ -24,11 +24,17 @@ function tool(
   }
 }
 
+export const PARENT_WORKSPACE_FILTER = {
+  ...workspace,
+  description: 'Return only direct children of this workspace ID.',
+}
+
 export const WORKSPACE_DISCOVERY_TOOL = tool(
   'list_workspaces',
-  'Discover Kōbō workspaces and their current status.',
+  'Discover Kōbō workspaces, their current status and parentWorkspaceId. Filter by parent_workspace_id to find its direct children.',
   {
     include_archived: { type: 'boolean' },
+    parent_workspace_id: PARENT_WORKSPACE_FILTER,
     sprint_id: { type: 'string', minLength: 1, maxLength: 64 },
   },
   [],
@@ -49,7 +55,7 @@ export const WORKSPACE_DIALOGUE_TOOLS: Tool[] = [
   ),
   tool(
     'read_workspace_messages',
-    'Read a bounded chronological page of conversation fragments. Start without after_cursor; continue with nextCursor. Reuse the final cursor to poll for new replies. Concatenate assistant fragments with the same messageId and sessionId.',
+    'Read a bounded chronological page of conversation fragments. Start without after_cursor; continue with nextCursor. Reuse the final cursor to poll for new replies. For a managed message, source.workspaceId identifies the sender to reply to with send_workspace_message. Concatenate assistant fragments with the same messageId and sessionId.',
     {
       workspace_id: workspace,
       session_id: session,
@@ -71,7 +77,7 @@ export const WORKSPACE_DIALOGUE_TOOLS: Tool[] = [
         minLength: 1,
         maxLength: 200,
         description:
-          'Generate once per intended message; reuse on retries to prevent duplicate dispatch, including after restart. Reuse with different content/session/attachments is rejected.',
+          'Generate once per intended message; reuse on retries to prevent duplicate dispatch, including after restart. Reuse with a different managed sender, content, session or attachments is rejected.',
       },
     },
     ['workspace_id'],

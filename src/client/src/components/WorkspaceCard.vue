@@ -138,8 +138,7 @@ const props = defineProps<{
   selected: boolean
   multiSelected?: boolean
   selectionMode?: boolean
-  /** Render the project chip — only the flattened groups do, the grouped ones
-   *  already carry a project label above the rows. */
+  /** Show the project in flat view and for a child displayed under another project. */
   showProjectChip: boolean
   /** Only the attention variant computes its border from the PR snapshot. */
   borderColor: string

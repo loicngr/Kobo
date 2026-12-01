@@ -558,7 +558,10 @@ it.each(['http', 'stdio-global', 'stdio-workspace'] as const)(
 )
 
 it('enforces a dedicated workspace-scoped key against real persisted workspaces and memory', async () => {
-  const issued = createExternalMcpCredential({ name: 'workspace a only', workspaceIds: ['a'] })
+  getDb().exec(`UPDATE workspaces SET parent_workspace_id = 'b' WHERE id = 'a';
+    INSERT INTO workspaces(id,name,project_path,source_branch,working_branch,parent_workspace_id,created_at,updated_at)
+    VALUES ('run','Run','/tmp','main','run','a',datetime('now'),datetime('now'))`)
+  const issued = createExternalMcpCredential({ name: 'workspace a and run', workspaceIds: ['a', 'run'] })
   const client = new Client({ name: 'scoped', version: '1' })
   const transport = new StreamableHTTPClientTransport(new URL('http://localhost/api/mcp'), {
     fetch: async (input, init) => app.fetch(new Request(input, init)),
@@ -572,13 +575,46 @@ it('enforces a dedicated workspace-scoped key against real persisted workspaces 
   try {
     await client.connect(transport)
     const list = await client.callTool({ name: 'list_workspaces', arguments: {} })
-    expect(JSON.parse((list.content as { text: string }[])[0].text)).toEqual([expect.objectContaining({ id: 'a' })])
+    const summaries = JSON.parse((list.content as { text: string }[])[0].text)
+    expect(summaries).toHaveLength(2)
+    expect(summaries).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: 'a', parentWorkspaceId: null }),
+        expect.objectContaining({ id: 'run', parentWorkspaceId: 'a' }),
+      ]),
+    )
+    const family = await client.callTool({ name: 'list_workspaces', arguments: { parent_workspace_id: 'a' } })
+    expect(JSON.parse((family.content as { text: string }[])[0].text)).toEqual([expect.objectContaining({ id: 'run' })])
+    for (const parent of ['b', 'missing']) {
+      const result = await client.callTool({ name: 'list_workspaces', arguments: { parent_workspace_id: parent } })
+      expect(result.isError).toBe(true)
+    }
+    const addReceipt = getDb().prepare(
+      `INSERT INTO ws_events(id,workspace_id,type,payload,created_at) VALUES (?,'run','user:message',?,datetime('now'))`,
+    )
+    for (const sender of ['a', 'b'])
+      addReceipt.run(
+        sender,
+        JSON.stringify({
+          content: 'hello',
+          source: { kind: 'mcp', transport: 'stdio', clientName: 'agent', workspaceId: sender },
+        }),
+      )
+    const history = await client.callTool({ name: 'read_workspace_messages', arguments: { workspace_id: 'run' } })
+    const messages = JSON.parse((history.content as { text: string }[])[0].text).messages
+    expect(messages.map((message: { source: { workspaceId?: string } }) => message.source.workspaceId)).toEqual([
+      'a',
+      undefined,
+    ])
     const allowed = await client.callTool({ name: 'get_workspace', arguments: { workspace_id: 'a' } })
     expect(allowed.isError).not.toBe(true)
     expect(JSON.parse((allowed.content as { text: string }[])[0].text)).toMatchObject({
-      workspace: { model: expect.any(String), reasoningEffort: expect.any(String) },
+      workspace: { parentWorkspaceId: null, model: expect.any(String), reasoningEffort: expect.any(String) },
       runningLlms: [],
     })
+    expect(allowed.structuredContent).toMatchObject({ workspace: { parentWorkspaceId: null } })
+    const run = await client.callTool({ name: 'get_workspace', arguments: { workspace_id: 'run' } })
+    expect(run.structuredContent).toMatchObject({ workspace: { parentWorkspaceId: 'a' } })
     const denied = await client.callTool({ name: 'get_workspace', arguments: { workspace_id: 'b' } })
     const absent = await client.callTool({ name: 'get_workspace', arguments: { workspace_id: 'does-not-exist' } })
     expect(denied.isError).toBe(true)

@@ -71,13 +71,14 @@ export function listTasksHandler(db: Database.Database, workspaceId: string): Ta
   return rows.map(rowToDto)
 }
 
-/** Public-facing representation of a workspace exposed via the global list_workspaces MCP tool. */
+/** Workspace summary exposed via the managed list_workspaces MCP tool. */
 export interface WorkspaceListItemDto {
   id: string
   title: string
   status: string
   tags: string[]
   sprintId: string | null
+  parentWorkspaceId: string | null
   createdAt: string
 }
 
@@ -87,6 +88,7 @@ interface WorkspaceListRow {
   status: string
   tags: string
   sprint_id: string | null
+  parent_workspace_id: string | null
   created_at: string
 }
 
@@ -99,20 +101,23 @@ function parseWorkspaceTags(raw: string): string[] {
   }
 }
 
-/**
- * List workspaces for the global `list_workspaces` MCP tool. Reads SQLite
- * directly (no backend HTTP dependency) so it works even when the Kōbō
- * server isn't running — the same DB file the backend uses.
- */
 export function listWorkspacesHandler(
   db: Database.Database,
-  opts: { includeArchived?: boolean; tag?: string; sprintId?: string },
+  opts: { includeArchived?: boolean; tag?: string; sprintId?: string; parentWorkspaceId?: string },
 ): WorkspaceListItemDto[] {
   // updated_at can collide at second resolution (e.g. bulk-seeded test data); rowid DESC breaks ties, most-recently-inserted first.
-  const sql = opts.includeArchived
-    ? 'SELECT id, name, status, tags, sprint_id, created_at FROM workspaces ORDER BY updated_at DESC, rowid DESC'
-    : 'SELECT id, name, status, tags, sprint_id, created_at FROM workspaces WHERE archived_at IS NULL ORDER BY updated_at DESC, rowid DESC'
-  const rows = db.prepare(sql).all() as WorkspaceListRow[]
+  const conditions = []
+  const params = []
+  if (!opts.includeArchived) conditions.push('archived_at IS NULL')
+  if (opts.parentWorkspaceId !== undefined) {
+    conditions.push('parent_workspace_id = ?')
+    params.push(opts.parentWorkspaceId)
+  }
+  const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : ''
+  const rows = db
+    .prepare(`SELECT id, name, status, tags, sprint_id, parent_workspace_id, created_at
+    FROM workspaces ${where} ORDER BY updated_at DESC, rowid DESC`)
+    .all(...params) as WorkspaceListRow[]
   const tag = opts.tag?.trim()
   return rows
     .map((row) => ({
@@ -121,6 +126,7 @@ export function listWorkspacesHandler(
       status: row.status,
       tags: parseWorkspaceTags(row.tags),
       sprintId: row.sprint_id ?? null,
+      parentWorkspaceId: row.parent_workspace_id,
       createdAt: row.created_at,
     }))
     .filter(
@@ -321,6 +327,7 @@ export interface WorkspaceInfoDto {
   autoLoop: boolean
   autoLoopReady: boolean
   sprintId: string | null
+  parentWorkspaceId: string | null
   createdAt: string
   updatedAt: string
 }
@@ -345,6 +352,7 @@ interface WorkspaceRow {
   auto_loop: number
   auto_loop_ready: number
   sprint_id: string | null
+  parent_workspace_id: string | null
   created_at: string
   updated_at: string
 }
@@ -353,7 +361,7 @@ interface WorkspaceRow {
 export function getWorkspaceInfoHandler(db: Database.Database, workspaceId: string): WorkspaceInfoDto {
   const row = db
     .prepare(
-      'SELECT id, name, project_path, source_branch, working_branch, worktree_path, status, notion_url, notion_page_id, description, agent_description, engine, model, reasoning_effort, dev_server_status, has_unread, auto_loop, auto_loop_ready, sprint_id, created_at, updated_at FROM workspaces WHERE id = ?',
+      'SELECT id, name, project_path, source_branch, working_branch, worktree_path, status, notion_url, notion_page_id, description, agent_description, engine, model, reasoning_effort, dev_server_status, has_unread, auto_loop, auto_loop_ready, sprint_id, parent_workspace_id, created_at, updated_at FROM workspaces WHERE id = ?',
     )
     .get(workspaceId) as WorkspaceRow | undefined
 
@@ -388,6 +396,7 @@ export function getWorkspaceInfoHandler(db: Database.Database, workspaceId: stri
     autoLoop: row.auto_loop === 1,
     autoLoopReady: row.auto_loop_ready === 1,
     sprintId: row.sprint_id ?? null,
+    parentWorkspaceId: row.parent_workspace_id,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   }

@@ -84,6 +84,7 @@ function validMessage(value: unknown): value is WsMessage {
   if (value.type === 'workspace:start' && p.prompt !== undefined && typeof p.prompt !== 'string') return false
   if (value.type === 'chat:message') {
     return (
+      p.source === undefined &&
       typeof p.content === 'string' &&
       p.content.length > 0 &&
       (p.sessionId === undefined || typeof p.sessionId === 'string') &&
@@ -374,10 +375,16 @@ export function broadcastPersistedEvent(event: WsEvent): void {
 }
 
 /**
- * Broadcast an event to subscribed clients WITHOUT persisting to the database.
+ * Broadcast an event without persisting it. Workspace subscribers are the default audience.
  * Used for ephemeral status updates (e.g., dev-server status) that don't need replay.
  */
-export function emitEphemeral(workspaceId: string, type: string, payload: unknown, sessionId?: string): void {
+export function emitEphemeral(
+  workspaceId: string,
+  type: string,
+  payload: unknown,
+  sessionId?: string,
+  audience: 'subscribers' | 'all' = 'subscribers',
+): void {
   recordActivity(workspaceId, type, payload)
   const id = nanoid()
   const createdAt = new Date().toISOString()
@@ -394,7 +401,7 @@ export function emitEphemeral(workspaceId: string, type: string, payload: unknow
 
   let sendErrorLogged = false
   for (const [ws, subs] of clients) {
-    if (subs.has(workspaceId) && ws.readyState === 1 /* WebSocket.OPEN */) {
+    if ((audience === 'all' || subs.has(workspaceId)) && ws.readyState === 1 /* WebSocket.OPEN */) {
       try {
         sendFrame(ws, message)
       } catch (err) {

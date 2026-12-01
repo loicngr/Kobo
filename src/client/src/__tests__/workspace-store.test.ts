@@ -60,6 +60,102 @@ describe('workspace store', () => {
     setActivePinia(createPinia())
   })
 
+  it('keeps one copy per workspace when archive or undo races a refresh', async () => {
+    const store = useWorkspaceStore()
+    const active = makeWorkspace()
+    const archived = { ...active, archivedAt: '2026-01-02T10:00:00Z' }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValueOnce(Response.json(archived)).mockResolvedValueOnce(Response.json(active)),
+    )
+    store.archivedLoaded = true
+    store.archivedWorkspaces = [archived]
+    await store.archiveWorkspace(active.id)
+    expect(store.archivedWorkspaces).toEqual([archived])
+    store.workspaces = [active]
+    await store.unarchiveWorkspace(active.id)
+    expect(store.workspaces).toEqual([active])
+    expect(store.archivedWorkspaces).toEqual([])
+  })
+
+  it('discovers a child created by another client and discards a poll started before its creation', async () => {
+    const store = useWorkspaceStore()
+    const parent = makeWorkspace()
+    const child = makeWorkspace({ id: 'child', parentWorkspaceId: parent.id })
+    const archived = makeWorkspace({ id: 'archived', archivedAt: '2026-01-02' })
+    store.workspaces = [parent]
+    let finish!: (response: Response) => void
+    let finishArchive!: (response: Response) => void
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string) => {
+        if (url.endsWith('/info'))
+          return new Promise<Response>((resolve) => {
+            finish = resolve
+          })
+        if (url.endsWith('/archived'))
+          return new Promise<Response>((resolve) => {
+            finishArchive = resolve
+          })
+        return Promise.resolve(Response.json([parent, child]))
+      }),
+    )
+    const previousPoll = store.fetchWorkspacesInfo()
+    const firstArchiveLoad = store.fetchArchivedWorkspaces()
+    useWebSocketStore()._routeMessage({ type: 'workspace:created', payload: { workspaceId: child.id } })
+    await vi.waitFor(() => expect(store.workspaces).toEqual([parent, child]))
+    finish(Response.json({ workspaces: [parent], prSnapshots: {}, gitStats: {} }))
+    finishArchive(Response.json([archived]))
+    await Promise.all([previousPoll, firstArchiveLoad])
+    expect(store.workspaces).toEqual([parent, child])
+    expect(store.archivedWorkspaces).toEqual([archived])
+  })
+
+  it.each(['socket', 'http'])(
+    'finishes loading archives if a parent is deleted over %s during the first read',
+    async (origin) => {
+      const store = useWorkspaceStore()
+      const parent = makeWorkspace()
+      const archived = makeWorkspace({ id: 'archived', archivedAt: '2026-01-02', parentWorkspaceId: parent.id })
+      const fresh = { ...archived, parentWorkspaceId: null }
+      const first = Promise.withResolvers<Response>()
+      const readArchives = vi
+        .fn()
+        .mockReturnValueOnce(first.promise)
+        .mockImplementation(() => Promise.resolve(Response.json([fresh])))
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((url: string, init?: RequestInit) => {
+          if (init?.method === 'DELETE') return Promise.resolve(new Response(null, { status: 204 }))
+          if (url === '/api/workspaces/archived') return readArchives()
+          return Promise.resolve(Response.json([]))
+        }),
+      )
+      const loading = store.fetchArchivedWorkspaces()
+      if (origin === 'socket')
+        useWebSocketStore()._routeMessage({ type: 'workspace:deleted', payload: { workspaceId: parent.id } })
+      else await store.deleteWorkspace(parent.id)
+      first.resolve(Response.json([archived]))
+      await loading
+      await vi.waitFor(() => expect(store.archivedLoaded).toBe(true))
+      expect(store.archivedWorkspaces).toEqual([fresh])
+    },
+  )
+
+  it('detaches children when deleting their parent even if the websocket is offline', async () => {
+    const store = useWorkspaceStore()
+    const parent = makeWorkspace()
+    const child = makeWorkspace({ id: 'child', parentWorkspaceId: parent.id })
+    const archived = makeWorkspace({ id: 'archived', archivedAt: '2026-01-02', parentWorkspaceId: parent.id })
+    const grandchild = makeWorkspace({ id: 'grandchild', parentWorkspaceId: child.id })
+    store.workspaces = [parent, child, grandchild]
+    store.archivedWorkspaces = [archived]
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 204 })))
+    await store.deleteWorkspace(parent.id)
+    expect(store.workspaces).toEqual([{ ...child, parentWorkspaceId: null }, grandchild])
+    expect(store.archivedWorkspaces).toEqual([{ ...archived, parentWorkspaceId: null }])
+  })
+
   it('keeps newer Git stats when an older prefetch completes after the panel refresh', async () => {
     let resolveOlder!: (response: Response) => void
     const fetchMock = vi
@@ -1219,13 +1315,13 @@ describe('workspace store', () => {
     const archivedA = makeWorkspace({ id: 'a1', archivedAt: '2026-05-01T00:00:00Z' })
     const archivedB = makeWorkspace({ id: 'a2', archivedAt: '2026-05-02T00:00:00Z' })
 
-    it('clears archived workspaces and returns the deleted count + targeted ids', async () => {
+    it('clears archived workspaces and returns the deleted count + confirmed ids', async () => {
       const store = useWorkspaceStore()
       store.archivedWorkspaces = [{ ...archivedA }, { ...archivedB }]
 
       vi.mocked(fetch).mockResolvedValueOnce({
         ok: true,
-        json: async () => ({ ok: true, deleted: 2, warnings: [] }),
+        json: async () => ({ ok: true, deleted: 2, deletedIds: ['a1', 'a2'], warnings: [] }),
       } as Response)
 
       const result = await store.deleteAllArchived({ deleteLocalBranch: true })
@@ -1245,7 +1341,7 @@ describe('workspace store', () => {
       stream.append('a1', { kind: 'message:text', messageId: 'm1', text: 'retained', streaming: false })
       vi.mocked(fetch).mockResolvedValueOnce({
         ok: true,
-        json: async () => ({ ok: true, deleted: 1, warnings: [] }),
+        json: async () => ({ ok: true, deleted: 1, deletedIds: ['a1'], warnings: [] }),
       } as Response)
 
       await store.deleteAllArchived()
@@ -1255,13 +1351,28 @@ describe('workspace store', () => {
       expect(store.pendingWakeups.a1).toBeUndefined()
     })
 
+    it('retains the selection and caches of a parent skipped by archive cleanup', async () => {
+      const store = useWorkspaceStore()
+      store.archivedWorkspaces = [{ ...archivedA }, { ...archivedB }]
+      store.selectedWorkspaceId = 'a1'
+      store.gitStatsCache.a1 = { commitCount: 1 } as never
+      vi.mocked(fetch).mockResolvedValueOnce(
+        Response.json({ deleted: 1, deletedIds: ['a2'], warnings: ['parent has children'] }),
+      )
+      const result = await store.deleteAllArchived()
+      expect(result.ids).toEqual(['a2'])
+      expect(store.archivedWorkspaces.map((ws) => ws.id)).toEqual(['a1'])
+      expect(store.gitStatsCache.a1).toBeDefined()
+      expect(store.selectedWorkspaceId).toBe('a1')
+    })
+
     it('surfaces best-effort warnings returned by the backend', async () => {
       const store = useWorkspaceStore()
       store.archivedWorkspaces = [{ ...archivedA }]
 
       vi.mocked(fetch).mockResolvedValueOnce({
         ok: true,
-        json: async () => ({ ok: true, deleted: 1, warnings: ['worktree stuck'] }),
+        json: async () => ({ ok: true, deleted: 1, deletedIds: ['a1'], warnings: ['worktree stuck'] }),
       } as Response)
 
       const result = await store.deleteAllArchived()
@@ -1303,7 +1414,7 @@ describe('workspace store', () => {
 
       vi.mocked(fetch).mockResolvedValueOnce({
         ok: true,
-        json: async () => ({ ok: true, deleted: 2, warnings: [] }),
+        json: async () => ({ ok: true, deleted: 2, deletedIds: ['a1', 'a2'], warnings: [] }),
       } as Response)
 
       await store.deleteAllArchived()

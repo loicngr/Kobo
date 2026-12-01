@@ -8,6 +8,12 @@ const workspaceId = {
   pattern: '^[A-Za-z0-9_-]+$',
   description: 'Exact workspace ID from list_workspaces. The reserved bulk endpoint name archived is forbidden.',
 }
+const confirmParentOnly = {
+  type: 'boolean',
+  const: true,
+  description:
+    'For a parent, ask the user which descendants to include. Set true to act on this workspace alone. For a confirmed family, call this tool for each chosen workspace, children first, stopping before a parent if a child fails.',
+}
 const branch = {
   type: 'string',
   minLength: 1,
@@ -102,10 +108,10 @@ export const WORKSPACE_LIFECYCLE_TOOLS: Tool[] = [
   {
     name: 'archive_workspace',
     description:
-      'Archive a Kōbō workspace using the same lifecycle as the UI. Stops its agent, development server and terminal, disables auto-loop, and hides the workspace while retaining its checkout and conversation history. May run the configured archive script.',
+      'Archive a Kōbō workspace using the same lifecycle as the UI. Stops its agent, development server and terminal, disables auto-loop, and hides the workspace while retaining its checkout and conversation history. May run the configured archive script. A parent requires confirm_parent_only.',
     inputSchema: {
       type: 'object',
-      properties: { workspace_id: workspaceId },
+      properties: { workspace_id: workspaceId, confirm_parent_only: confirmParentOnly },
       required: ['workspace_id'],
       additionalProperties: false,
     },
@@ -126,13 +132,14 @@ export const WORKSPACE_LIFECYCLE_TOOLS: Tool[] = [
   {
     name: 'delete_workspace',
     description:
-      'Permanently delete one Kōbō workspace, its tasks and conversation history and its owned checkout, using the UI lifecycle. Stops processes first; external attached worktrees are preserved. Requires confirm_delete=true and confirmation_branch matching the current working branch. Local and remote branch deletion default to false and require explicit flags; remote deletion also requires delete_local_branch=true. Cleanup warnings are returned and must not be treated as complete cleanup. Never deletes all archived workspaces.',
+      'Permanently delete one Kōbō workspace, its tasks and conversation history and its owned checkout, using the UI lifecycle. Stops processes first; external attached worktrees are preserved. Requires confirm_delete=true and confirmation_branch matching the current working branch. Local and remote branch deletion default to false and require explicit flags; remote deletion also requires delete_local_branch=true. Cleanup warnings are returned and must not be treated as complete cleanup. Never deletes all archived workspaces. A parent requires confirm_parent_only.',
     inputSchema: {
       type: 'object',
       properties: {
         workspace_id: workspaceId,
         confirm_delete: { type: 'boolean', const: true },
         confirmation_branch: branch,
+        confirm_parent_only: confirmParentOnly,
         delete_local_branch: { type: 'boolean', default: false },
         delete_remote_branch: { type: 'boolean', default: false },
       },

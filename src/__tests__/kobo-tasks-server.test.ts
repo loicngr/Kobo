@@ -264,6 +264,12 @@ describe('MCP tasks server handlers', () => {
   })
 
   describe('getWorkspaceInfoHandler', () => {
+    it('reports the creating workspace ID for a managed run and null for its root', () => {
+      db.prepare('UPDATE workspaces SET parent_workspace_id = ? WHERE id = ?').run('other-ws', workspaceId)
+      expect(getWorkspaceInfoHandler(db, workspaceId).parentWorkspaceId).toBe('other-ws')
+      expect(getWorkspaceInfoHandler(db, 'other-ws').parentWorkspaceId).toBeNull()
+    })
+
     it('retourne toutes les métadonnées du workspace', () => {
       const info = getWorkspaceInfoHandler(db, workspaceId)
       expect(info.id).toBe(workspaceId)
@@ -791,11 +797,13 @@ describe('MCP tasks server handlers', () => {
     })
 
     it('maps fields to id/title/status/createdAt', () => {
+      db.prepare('UPDATE workspaces SET parent_workspace_id = ? WHERE id = ?').run('other-ws', workspaceId)
       const result = listWorkspacesHandler(db, {})
       const testWs = result.find((w) => w.id === workspaceId)
       expect(testWs).toBeDefined()
       expect(testWs?.title).toBe('Test WS')
       expect(testWs?.status).toBe('idle')
+      expect(testWs?.parentWorkspaceId).toBe('other-ws')
       expect(typeof testWs?.createdAt).toBe('string')
     })
 

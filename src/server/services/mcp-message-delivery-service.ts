@@ -14,7 +14,15 @@ export async function deliverKeyedMcpMessage(
   message: WorkspaceMessage,
 ): Promise<MessageRequestResult> {
   const db = getDb()
-  const request = reserveMessageRequest(db, workspaceId, key, message.content, message.sessionId, message.attachments)
+  const request = reserveMessageRequest(
+    db,
+    workspaceId,
+    key,
+    message.content,
+    message.sessionId,
+    message.attachments,
+    message.source?.kind === 'mcp' ? message.source.workspaceId : undefined,
+  )
   if (!request.fresh) return request.result
   let dispatched = false
   let accepted: Extract<MessageRequestResult, { accepted: true }> | undefined

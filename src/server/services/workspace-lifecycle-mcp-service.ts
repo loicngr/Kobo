@@ -1,5 +1,7 @@
 import { validateWorkspaceLifecycleArguments } from '../../shared/workspace-lifecycle-tools.js'
 
+import { hasVisibleWorkspaceChildren } from './workspace-family-service.js'
+
 type Dispatch = (path: string, init: RequestInit) => Promise<Response>
 
 export class WorkspaceLifecycleMcpError extends Error {
@@ -30,14 +32,19 @@ async function request(
     throw new WorkspaceLifecycleMcpError(
       payload?.error ?? `Workspace lifecycle request failed (${response.status})`,
       response.status,
-      stage,
+      payload?.code === 'confirm-family' ? 'confirm-family' : stage,
       payload,
     )
   return payload
 }
 
 /** The HTTP lifecycle remains the sole owner of stopping, locks and cleanup. */
-export async function executeWorkspaceLifecycleTool(name: string, raw: unknown, dispatch: Dispatch): Promise<unknown> {
+export async function executeWorkspaceLifecycleTool(
+  name: string,
+  raw: unknown,
+  dispatch: Dispatch,
+  visibleWorkspaceIds?: string[],
+): Promise<unknown> {
   let input: Record<string, unknown>
   try {
     input = validateWorkspaceLifecycleArguments(name, raw)
@@ -45,6 +52,17 @@ export async function executeWorkspaceLifecycleTool(name: string, raw: unknown, 
     throw new WorkspaceLifecycleMcpError(error instanceof Error ? error.message : 'Invalid arguments', 400, 'validate')
   }
   const workspaceId = input.workspace_id as string
+  if (
+    (name === 'archive_workspace' || name === 'delete_workspace') &&
+    input.confirm_parent_only !== true &&
+    hasVisibleWorkspaceChildren(workspaceId, visibleWorkspaceIds)
+  ) {
+    throw new WorkspaceLifecycleMcpError(
+      'Ask the user whether to include descendants before continuing. Use list_workspaces with parent_workspace_id and include_archived to identify them. Apply the tool once per chosen workspace, children first, with confirm_parent_only=true for a parent.',
+      409,
+      'confirm-family',
+    )
+  }
   const path = `/api/workspaces/${encodeURIComponent(workspaceId)}`
   if (name === 'add_workspace_tags' || name === 'remove_workspace_tags')
     return request(dispatch, `${path}/tags`, 'tags', 'PATCH', {
@@ -65,7 +83,8 @@ export async function executeWorkspaceLifecycleTool(name: string, raw: unknown, 
   }
   if (name === 'run_setup_script') return request(dispatch, `${path}/run-setup-script`, 'setup', 'POST')
   if (name === 'set_workspace_status') return request(dispatch, path, 'set-status', 'PATCH', { status: input.status })
-  if (name === 'archive_workspace') return request(dispatch, `${path}/archive`, 'archive', 'POST')
+  const confirmation = input.confirm_parent_only === true ? { confirmParentOnly: true } : undefined
+  if (name === 'archive_workspace') return request(dispatch, `${path}/archive`, 'archive', 'POST', confirmation)
   if (name === 'purge_workspace_worktree') return request(dispatch, `${path}/purge-worktree`, 'purge', 'POST')
   if (name === 'unarchive_workspace') return request(dispatch, `${path}/unarchive`, 'unarchive', 'POST')
 
@@ -103,6 +122,7 @@ export async function executeWorkspaceLifecycleTool(name: string, raw: unknown, 
     // Rechecked by the existing route under its lifecycle guard, so a changed
     // branch between GET and DELETE cannot authorize a different deletion.
     confirmationBranch,
+    ...confirmation,
   })
   return result ?? { ok: true, workspaceId, warnings: [] }
 }

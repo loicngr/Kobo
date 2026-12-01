@@ -188,6 +188,8 @@ app.put('/global', async (c) => {
       return c.json({ error: 'Invalid workflowPolicy' }, 400)
     if (body.memoryMode !== undefined && !isMemoryMode(body.memoryMode))
       return c.json({ error: 'Invalid memoryMode' }, 400)
+    if ('cascadeOnPrMerged' in body && typeof body.cascadeOnPrMerged !== 'boolean')
+      return c.json({ error: 'cascadeOnPrMerged must be a boolean' }, 400)
     if ('serializeDevServerStarts' in body && typeof body.serializeDevServerStarts !== 'boolean')
       return c.json({ error: 'serializeDevServerStarts must be a boolean' }, 400)
     if (

@@ -87,7 +87,7 @@ export function groupIntoTurns(items: ConversationItem[], previous: Turn[] = [])
 function sourceKey(source: NonNullable<Extract<ConversationItem, { type: 'user' }>['source']>): string {
   return source.kind === 'slack'
     ? JSON.stringify(['slack', source.userId, source.channelId, source.threadTs])
-    : JSON.stringify(['mcp', source.transport, source.clientName])
+    : JSON.stringify(['mcp', source.transport, source.clientName, source.workspaceId])
 }
 
 // Agent items are copy-on-write; user items are remapped from the activity feed.

@@ -88,3 +88,102 @@ it.each(['rename-branch', 'resync-branch'])(
     expect(isWorkspaceLifecycleBusy(workspace.id)).toBe(false)
   },
 )
+
+function familyFixture(name: string, parentWorkspaceId?: string) {
+  return createWorkspace({
+    name,
+    projectPath: tmpDir,
+    sourceBranch: 'main',
+    workingBranch: name,
+    worktreePath: path.join(tmpDir, name),
+    worktreeOwned: false,
+    parentWorkspaceId,
+  })
+}
+
+it.each(['archive', 'delete'])('rejects a detached descendant before a confirmed %s', async (action) => {
+  const root = familyFixture('root')
+  const middle = familyFixture('middle', root.id)
+  const parent = familyFixture('parent', middle.id)
+  const child = familyFixture('child', parent.id)
+  const remove = await routes.request(`/${middle.id}`, {
+    method: 'DELETE',
+    body: JSON.stringify({ confirmParentOnly: true }),
+  })
+  expect(remove.status).toBe(204)
+  expect(getWorkspace(child.id)?.parentWorkspaceId).toBe(parent.id)
+  const result = await routes.request(`/${child.id}${action === 'archive' ? '/archive' : ''}`, {
+    method: action === 'archive' ? 'POST' : 'DELETE',
+    body: JSON.stringify({ family: { ancestors: [parent.id, middle.id, root.id], children: [] } }),
+  })
+  expect(result.status).toBe(409)
+  expect(getWorkspace(child.id)?.archivedAt).toBeNull()
+})
+
+it('pins the confirmed lineage until a descendant finishes stopping', async () => {
+  const root = familyFixture('root')
+  const parent = familyFixture('parent', root.id)
+  const child = familyFixture('child', parent.id)
+  let release!: () => void
+  gate.stop = new Promise((resolve) => {
+    release = resolve
+  })
+  const waiting = new Promise<void>((resolve) => {
+    gate.reached = resolve
+  })
+  const deletion = routes.request(`/${child.id}`, {
+    method: 'DELETE',
+    body: JSON.stringify({ family: { ancestors: [parent.id, root.id], children: [] } }),
+  })
+  await waiting
+  try {
+    expect(isWorkspaceLifecycleBusy(root.id)).toBe(true)
+    const concurrent = await routes.request(`/${root.id}`, {
+      method: 'DELETE',
+      body: JSON.stringify({ confirmParentOnly: true }),
+    })
+    expect(concurrent.status).toBe(409)
+    expect(getWorkspace(parent.id)?.parentWorkspaceId).toBe(root.id)
+  } finally {
+    release()
+    await deletion
+  }
+  expect(isWorkspaceLifecycleBusy(root.id)).toBe(false)
+})
+
+it.each(['archive_workspace', 'delete_workspace'])('checks for newly arrived children at %s dispatch', async (name) => {
+  const parent = familyFixture('parent')
+  const dispatch = async (url: string, init: RequestInit) => {
+    if (init.method !== 'GET') familyFixture('late-child', parent.id)
+    return routes.request(url.slice('/api/workspaces'.length), init)
+  }
+  const args =
+    name === 'archive_workspace'
+      ? { workspace_id: parent.id }
+      : {
+          workspace_id: parent.id,
+          confirm_delete: true,
+          confirmation_branch: parent.workingBranch,
+        }
+  await expect(executeWorkspaceLifecycleTool(name, args, dispatch)).rejects.toMatchObject({
+    status: 409,
+    stage: 'confirm-family',
+  })
+  expect(getWorkspace(parent.id)?.archivedAt).toBeNull()
+})
+
+it('derives visibility of children from the trusted workspace grant at mutation time', async () => {
+  const parent = familyFixture('parent')
+  const child = familyFixture('child', parent.id)
+  const url = `/${parent.id}/archive`
+  expect(
+    (await routes.request(url, { method: 'POST', body: JSON.stringify({ visibleWorkspaceIds: [parent.id] }) })).status,
+  ).toBe(409)
+  const response = await routes.request(
+    url,
+    { method: 'POST' },
+    { workspaceMcp: true, visibleWorkspaceIds: [parent.id] },
+  )
+  expect(response.status).toBe(200)
+  expect(getWorkspace(child.id)?.archivedAt).toBeNull()
+})

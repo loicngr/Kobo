@@ -26,6 +26,7 @@ export function reserveMessageRequest(
   content: string,
   sessionId?: string,
   attachments?: readonly McpAttachment[],
+  senderWorkspaceId?: string,
 ): { fresh: true; requestId: string } | { fresh: false; requestId: string; result: MessageRequestResult } {
   // Keep text-only fingerprints compatible with receipts issued before attachment support.
   const identity: unknown[] = [content, sessionId ?? null]
@@ -37,7 +38,11 @@ export function reserveMessageRequest(
         createHash('sha256').update(file.data_base64).digest('hex'),
       ]),
     )
-  const fingerprint = createHash('sha256').update(JSON.stringify(identity)).digest('hex')
+  // Old rows cannot distinguish managed senders. Preserve their original replay semantics.
+  const legacyFingerprint = createHash('sha256').update(JSON.stringify(identity)).digest('hex')
+  const fingerprint = createHash('sha256')
+    .update(JSON.stringify([senderWorkspaceId ?? null, legacyFingerprint]))
+    .digest('hex')
   return db
     .transaction(() => {
       const requestId = `mcp-${nanoid()}`
@@ -53,12 +58,12 @@ export function reserveMessageRequest(
         )
         .get(workspaceId, key) as Row
       let result: MessageRequestResult
-      if (row.fingerprint !== fingerprint)
+      if (row.fingerprint !== fingerprint && row.fingerprint !== legacyFingerprint)
         result = {
           accepted: false,
           requestId: row.request_id,
           code: 'idempotency_conflict',
-          message: 'This key was already used for different content, session or attachments',
+          message: 'This key was already used by another sender or for different content, session or attachments',
         }
       else if (row.result_json) {
         result = JSON.parse(row.result_json) as MessageRequestResult

@@ -1772,6 +1772,10 @@ export const useWebSocketStore = defineStore('websocket', {
           break
         }
 
+        case 'workspace:created':
+          void workspaceStore.refreshWorkspacesAfterCreation()
+          break
+
         case 'workspace:archived':
         case 'workspace:unarchived':
         case 'workspace:worktree-restored':
@@ -1793,6 +1797,21 @@ export const useWebSocketStore = defineStore('websocket', {
           break
         }
 
+        case 'workspace:merge-cascade-failed': {
+          if (isWorkspacePane) break
+          const p = (payload ?? {}) as { workspaceId?: unknown; workspaceName?: unknown }
+          if (typeof p.workspaceId !== 'string' || !p.workspaceId) break
+          const name = typeof p.workspaceName === 'string' && p.workspaceName ? p.workspaceName : p.workspaceId
+          Notify.create({
+            type: 'warning',
+            position: 'top',
+            timeout: 0,
+            closeBtn: true,
+            message: t('toast.mergeCascadeFailed', { name }),
+          })
+          break
+        }
+
         case 'workspace:restore-warnings': {
           // Global event (no workspace envelope): the put-back of a kept .ai folder failed in whole
           // or in part. Not gated by the per-workspace mute (they say where the notes are, like
@@ -1808,20 +1827,20 @@ export const useWebSocketStore = defineStore('websocket', {
         }
 
         case 'workspace:deleted': {
-          if (wid && !this._replaying) void usePinnedMessagesStore().refresh(wid)
-          if (wid) useAutoLoopReviewStore().forget(wid)
-          workspaceStore.invalidateWorkspaceLifecycleReads(wid)
+          if (!wid) break
+          if (!this._replaying) void usePinnedMessagesStore().refresh(wid)
+          useAutoLoopReviewStore().forget(wid)
+          if (_subscribedWorkspaces.has(wid)) this.unsubscribe(wid)
+          this._workspacesToRefreshAfterDrain.delete(wid)
+          workspaceStore.applyWorkspaceDeletion(wid)
           // Deletion is permanent — unlike archive/worktree-purge (both
           // reversible), so this is its own case rather than being folded
           // into the shared archived/purged block above.
-          if (wid) disposeTerminalEntry(wid)
-          if (wid && workspaceStore.selectedWorkspaceId === wid) {
+          disposeTerminalEntry(wid)
+          if (workspaceStore.selectedWorkspaceId === wid) {
             workspaceStore.selectedWorkspaceId = null
           }
           workspaceStore.fetchWorkspaces()
-          if (workspaceStore.archivedLoaded) {
-            workspaceStore.fetchArchivedWorkspaces()
-          }
           break
         }
 

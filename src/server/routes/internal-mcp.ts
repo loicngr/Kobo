@@ -98,13 +98,21 @@ app.post('/', async (c) => {
       dialogueTool: async (_url, tool, arguments_) => {
         const { executeExternalMcpTool } = await import('./mcp.js')
         check()
-        return executeExternalMcpTool(tool, arguments_ as Record<string, unknown>, {
-          kind: 'mcp',
-          clientName: normalizeClientName(
-            typeof input.clientName === 'string' ? input.clientName : 'kobo-managed-agent',
-          ),
-          transport: 'stdio',
-        })
+        return executeExternalMcpTool(
+          tool,
+          arguments_ as Record<string, unknown>,
+          {
+            kind: 'mcp',
+            clientName: normalizeClientName(
+              typeof input.clientName === 'string' ? input.clientName : 'kobo-managed-agent',
+            ),
+            transport: 'stdio',
+            ...(tool === 'send_workspace_message' || tool === 'send_workspace_group_message'
+              ? { workspaceId: capability.workspaceId }
+              : {}),
+          },
+          { managedWorkspaceId: capability.workspaceId },
+        )
       },
       askUserQuestion: async (args) => {
         const { askWorkspaceUser } = await import('../services/agent/orchestrator.js')

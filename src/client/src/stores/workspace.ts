@@ -21,6 +21,7 @@ import type { MergeMethod } from '../../../shared/forge-merge'
 import type { SlackQuestionMirror } from '../../../shared/slack-question-mirror'
 import { isSubagentTask } from '../../../shared/subagent-classification'
 import type { WorkflowPolicy } from '../../../shared/workflow-policy'
+import type { WorkspaceFamilySnapshot } from '../../../shared/workspace-family'
 import {
   DEFAULT_WORKSPACE_NOTIFICATION_PREFS,
   normalizeWorkspaceNotificationPrefs,
@@ -37,6 +38,7 @@ import { useParallelReviewStore } from './parallel-review'
 import { useWebSocketStore } from './websocket'
 
 export interface Workspace {
+  parentWorkspaceId?: string | null
   workflowPolicy?: WorkflowPolicy
   id: string
   name: string
@@ -959,6 +961,12 @@ export const useWorkspaceStore = defineStore('workspace', {
       })
     },
 
+    refreshWorkspacesAfterCreation() {
+      // Discard active-list snapshots taken before creation while allowing the archive load to finish.
+      ++_workspacesInfoRequestToken
+      return this.fetchWorkspaces()
+    },
+
     async fetchWorkspaces() {
       const requestVersion = ++this.listRequestVersion
       const eventsAtStart = new Map(_workspaceEventVersions)
@@ -1311,6 +1319,7 @@ export const useWorkspaceStore = defineStore('workspace', {
         confirmationBranch?: string
         expectedArchivedAt?: string | null
         expectedSprintId?: string | null
+        family?: WorkspaceFamilySnapshot
       },
     ): Promise<{ warnings: string[] }> {
       try {
@@ -1329,11 +1338,7 @@ export const useWorkspaceStore = defineStore('workspace', {
           warnings = Array.isArray(body.warnings) ? body.warnings : []
         }
 
-        this.workspaces = this.workspaces.filter((w) => w.id !== id)
-        // Deletion can target an archived workspace from the "Archivés" list,
-        // so we must also drop it from that list — otherwise the entry lingers
-        // after the backend row is gone.
-        this.archivedWorkspaces = this.archivedWorkspaces.filter((w) => w.id !== id)
+        this.applyWorkspaceDeletion(id)
         this.clearWorkspaceLocalState(id)
         disposeTerminalEntry(id)
         if (this.selectedWorkspaceId === id) {
@@ -1349,16 +1354,12 @@ export const useWorkspaceStore = defineStore('workspace', {
     },
 
     // Bulk-delete every archived workspace in one request. The backend never
-    // aborts mid-batch — failures come back as warnings. Returns the ids that
-    // were targeted so the caller can unsubscribe their WS feeds.
+    // aborts mid-batch — only successfully deleted rows release local state.
     async deleteAllArchived(options?: {
       deleteLocalBranch?: boolean
       deleteRemoteBranch?: boolean
     }): Promise<{ deleted: number; warnings: string[]; ids: string[] }> {
       try {
-        // Capture ids before the request so we can clean per-workspace state
-        // once the backend confirms the bulk delete.
-        const ids = this.archivedWorkspaces.map((w) => w.id)
         const res = await apiFetchResponse('/api/workspaces/archived', {
           method: 'DELETE',
           headers: { 'Content-Type': 'application/json' },
@@ -1368,13 +1369,17 @@ export const useWorkspaceStore = defineStore('workspace', {
 
         const body = (await res.json().catch(() => ({}))) as {
           deleted?: number
+          deletedIds?: string[]
           warnings?: string[]
         }
         const deleted = typeof body.deleted === 'number' ? body.deleted : 0
         const warnings = Array.isArray(body.warnings) ? body.warnings : []
 
-        this.archivedWorkspaces = []
+        const deletedIds = new Set(Array.isArray(body.deletedIds) ? body.deletedIds : [])
+        const ids = [...deletedIds]
+        this.archivedWorkspaces = this.archivedWorkspaces.filter((workspace) => !deletedIds.has(workspace.id))
         for (const id of ids) {
+          this.invalidateWorkspaceLifecycleReads(id)
           this.clearWorkspaceLocalState(id)
           disposeTerminalEntry(id)
           if (this.selectedWorkspaceId === id) {
@@ -1622,16 +1627,19 @@ export const useWorkspaceStore = defineStore('workspace', {
       return data as OpenPrResult
     },
 
-    async archiveWorkspace(id: string) {
+    async archiveWorkspace(id: string, family?: WorkspaceFamilySnapshot) {
       try {
-        const res = await apiFetchResponse(`/api/workspaces/${id}/archive`, { method: 'POST' })
+        const res = await apiFetchResponse(`/api/workspaces/${id}/archive`, {
+          method: 'POST',
+          ...(family ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ family }) } : {}),
+        })
         if (!res.ok) throw await apiResponseError(res)
         const updated = (await res.json()) as Workspace
         // Optimistic: move from active → archived locally.
         // activityFeeds[id] is intentionally preserved (archive is reversible).
         this.workspaces = this.workspaces.filter((w) => w.id !== id)
         if (this.archivedLoaded) {
-          this.archivedWorkspaces.unshift(updated)
+          this.archivedWorkspaces = [updated, ...this.archivedWorkspaces.filter((w) => w.id !== id)]
         }
         if (this.selectedWorkspaceId === id) {
           this.selectedWorkspaceId = null
@@ -1647,6 +1655,20 @@ export const useWorkspaceStore = defineStore('workspace', {
     invalidateWorkspaceLifecycleReads(id?: string) {
       this.workspaceLifecycleVersion += 1
       if (id) this.workspaceLifecycleVersions[id] = (this.workspaceLifecycleVersions[id] ?? 0) + 1
+    },
+
+    applyWorkspaceDeletion(id: string) {
+      this.invalidateWorkspaceLifecycleReads(id)
+      this.workspaces = this.workspaces.filter((workspace) => workspace.id !== id)
+      this.archivedWorkspaces = this.archivedWorkspaces.filter((workspace) => workspace.id !== id)
+      for (const workspace of [...this.workspaces, ...this.archivedWorkspaces]) {
+        if (workspace.parentWorkspaceId === id) {
+          workspace.parentWorkspaceId = null
+          this.invalidateWorkspaceLifecycleReads(workspace.id)
+        }
+      }
+      // Deletion also invalidates a first archive read that has not set archivedLoaded yet.
+      if (this.archivedLoaded || this.archivedListRequestVersion > 0) void this.fetchArchivedWorkspaces()
     },
 
     applyRestoredWorkspace(workspace: Workspace) {
@@ -1705,7 +1727,7 @@ export const useWorkspaceStore = defineStore('workspace', {
         }
         const updated = (await res.json()) as Workspace
         this.archivedWorkspaces = this.archivedWorkspaces.filter((w) => w.id !== id)
-        this.workspaces.unshift(updated)
+        this.workspaces = [updated, ...this.workspaces.filter((w) => w.id !== id)]
         return updated
       } catch (err) {
         console.error('[workspace store] unarchiveWorkspace failed:', err)

@@ -30,3 +30,14 @@ describe('parseMessageSource', () => {
     expect(parseMessageSource({ kind: 'mcp', clientName: 'c', transport: 'x' })).toBeUndefined()
   })
 })
+
+it('decodes bounded managed workspace provenance and preserves legacy or external labels', () => {
+  const source = { kind: 'mcp', clientName: 'agent', transport: 'stdio' }
+  expect(parseMessageSource({ ...source, workspaceId: 'abc-1_2' })).toEqual({ ...source, workspaceId: 'abc-1_2' })
+  for (const workspaceId of [undefined, '', 'bad\nid', 'x'.repeat(201)])
+    expect(parseMessageSource({ ...source, workspaceId })).toEqual(source)
+  expect(parseMessageSource({ ...source, transport: 'http', workspaceId: 'fake' })).toEqual({
+    ...source,
+    transport: 'http',
+  })
+})

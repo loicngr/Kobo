@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import Database from 'better-sqlite3'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
@@ -93,6 +94,24 @@ it('returns identical receipts on retry and rejects changed payload without redi
   expect(startGroupMessageBatch(input())).toEqual(getGroupMessageBatch(first.id))
   expect(() => startGroupMessageBatch({ ...input(), content: 'changed' })).toThrow(/different/i)
   expect(agent.sendMessage).toHaveBeenCalledTimes(2)
+})
+it('can observe a legacy managed batch and binds new batches to the authenticated sender', async () => {
+  const legacy = { kind: 'mcp', clientName: 'agent', transport: 'stdio' } as const
+  const sender = { ...legacy, workspaceId: 'parent' }
+  const old = startGroupMessageBatch(input('legacy'), legacy)
+  const receipt = await completed(old.id)
+  const hash = createHash('sha256')
+    .update(JSON.stringify(['hello', ['a', 'b'], legacy]))
+    .digest('hex')
+  runtime.db.prepare('UPDATE workspace_message_batches SET fingerprint=? WHERE id=?').run(hash, old.id)
+  expect(startGroupMessageBatch(input(old.id), sender)).toEqual(receipt)
+  expect(agent.sendMessage).toHaveBeenCalledTimes(2)
+  const current = startGroupMessageBatch(input('current'), sender)
+  await completed(current.id)
+  expect(() => startGroupMessageBatch(input(current.id), { ...sender, workspaceId: 'sibling' })).toThrow(/different/)
+  const external = startGroupMessageBatch(input('external'), legacy)
+  await completed(external.id)
+  expect(() => startGroupMessageBatch(input(external.id), sender)).toThrow(/different/)
 })
 it('caps concurrent delivery across batches, keeping submission nonblocking', async () => {
   const releases: Array<() => void> = []

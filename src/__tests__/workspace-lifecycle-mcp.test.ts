@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest'
 import { executeWorkspaceLifecycleTool } from '../server/services/workspace-lifecycle-mcp-service.js'
 import { validateWorkspaceLifecycleArguments, WORKSPACE_LIFECYCLE_TOOLS } from '../shared/workspace-lifecycle-tools.js'
 
+vi.mock('../server/services/workspace-family-service.js', () => ({ hasVisibleWorkspaceChildren: () => false }))
+
 const workspaceId = 'my_workspace-123'
 const deletion = { workspace_id: workspaceId, confirm_delete: true, confirmation_branch: 'feature/current' }
 const response = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status })

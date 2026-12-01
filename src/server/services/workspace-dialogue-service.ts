@@ -18,7 +18,7 @@ interface ConversationRow {
   payload: string
   created_at: string
 }
-function readableMessage(row: ConversationRow) {
+function readableMessage(row: ConversationRow, allowedSourceWorkspaceIds?: string[]) {
   let payload: Record<string, unknown>
   try {
     payload = JSON.parse(row.payload)
@@ -37,6 +37,14 @@ function readableMessage(row: ConversationRow) {
         .flatMap((block) => (block?.type === 'text' && typeof block.text === 'string' ? [block.text] : []))
         .join('\n')
   }
+  const source = row.type === 'user:message' ? parseMessageSource(payload.source) : undefined
+  if (
+    source?.kind === 'mcp' &&
+    source.workspaceId &&
+    allowedSourceWorkspaceIds &&
+    !allowedSourceWorkspaceIds.includes(source.workspaceId)
+  )
+    delete source.workspaceId
   return text === undefined
     ? []
     : [
@@ -47,7 +55,7 @@ function readableMessage(row: ConversationRow) {
           text,
           messageId: typeof payload.messageId === 'string' ? payload.messageId : row.id,
           createdAt: row.created_at,
-          ...(parseMessageSource(payload.source) ? { source: parseMessageSource(payload.source) } : {}),
+          ...(source ? { source } : {}),
           ...(typeof payload.clientMessageId === 'string' ? { clientMessageId: payload.clientMessageId } : {}),
         },
       ]
@@ -57,10 +65,12 @@ export async function executeWorkspaceDialogueTool(
   name: string,
   input: unknown,
   source: MessageSource = createMcpClientContext(),
+  allowedSourceWorkspaceIds?: string[],
 ): Promise<unknown> {
   const args = validateDialogueArguments(name, input)
   if (name === 'list_workspaces')
     return listWorkspaces(args.include_archived === true)
+      .filter((ws) => args.parent_workspace_id === undefined || ws.parentWorkspaceId === args.parent_workspace_id)
       .filter((ws) => args.sprint_id === undefined || ws.sprintId === args.sprint_id)
       .map((ws) => ({
         id: ws.id,
@@ -69,6 +79,7 @@ export async function executeWorkspaceDialogueTool(
         projectPath: ws.projectPath,
         archivedAt: ws.archivedAt,
         sprintId: ws.sprintId,
+        parentWorkspaceId: ws.parentWorkspaceId,
       }))
   const workspaceId = args.workspace_id as string
   const workspace = getWorkspace(workspaceId)
@@ -142,7 +153,7 @@ export async function executeWorkspaceDialogueTool(
     .all(...params) as ConversationRow[]
   const page = rows.slice(0, limit)
   return {
-    messages: page.flatMap(readableMessage),
+    messages: page.flatMap((row) => readableMessage(row, allowedSourceWorkspaceIds)),
     nextCursor: page.at(-1)?.id ?? args.after_cursor ?? null,
     hasMore: rows.length > limit,
     workspaceStatus: workspace.status,

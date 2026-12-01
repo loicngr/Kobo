@@ -20,15 +20,23 @@ vi.mock('../server/services/workspace-service.js', () => ({
 }))
 vi.mock('../server/services/git-stats-service.js', () => ({ computeGitStats: vi.fn() }))
 vi.mock('../server/services/lifecycle-hook-service.js', () => ({ onPrMerged: vi.fn(async () => {}) }))
+vi.mock('../server/services/workspace-family-service.js', () => ({
+  getWorkspaceFamily: vi.fn(() => []),
+  isWorkspaceDescendantOf: vi.fn(() => true),
+}))
 vi.mock('../server/services/worktree-purge-service.js', () => ({
   purgeWorktree: vi.fn(async () => ({ outcome: 'purged', warnings: [] })),
 }))
 vi.mock('../server/services/settings-service.js', () => ({
-  getGlobalSettings: vi.fn(() => ({ autoPurgeOnPrMerged: false })),
+  getGlobalSettings: vi.fn(() => ({ autoPurgeOnPrMerged: false, cascadeOnPrMerged: true })),
 }))
 // The watcher asks whether a session is still live before archiving; default to
 // "no controller" so the existing status-driven tests keep their meaning.
-vi.mock('../server/services/agent/orchestrator.js', () => ({ hasController: vi.fn(() => false) }))
+vi.mock('../server/services/agent/orchestrator.js', () => ({
+  hasController: vi.fn(() => false),
+  hasParallelReviewController: vi.fn(() => false),
+  stopAgentAndWait: vi.fn(async () => 'stopped'),
+}))
 const gitTrace: string[] = []
 vi.mock('../server/utils/git-ops.js', () => ({
   fetchSourceBranchAsync: vi.fn(async () => {
@@ -48,6 +56,7 @@ vi.mock('node:fs', async () => {
 import * as orchestrator from '../server/services/agent/orchestrator.js'
 import { computeGitStats } from '../server/services/git-stats-service.js'
 import { putBackKeptAiFor } from '../server/services/kept-ai-service.js'
+import { onPrMerged } from '../server/services/lifecycle-hook-service.js'
 import {
   _resetForTest,
   checkPrStatuses,
@@ -57,11 +66,15 @@ import {
   invalidateWorkspacePrCaches,
   refreshPrSnapshot,
 } from '../server/services/pr-watcher-service.js'
+import { getGlobalSettings } from '../server/services/settings-service.js'
 import * as wsSvc from '../server/services/websocket-service.js'
+import { getWorkspaceFamily, isWorkspaceDescendantOf } from '../server/services/workspace-family-service.js'
 import * as wsService from '../server/services/workspace-service.js'
+import { purgeWorktree } from '../server/services/worktree-purge-service.js'
 import { isMatchingWorkspaceWorktree } from '../server/services/worktree-service.js'
 import * as gitOps from '../server/utils/git-ops.js'
 import { withWorkspaceLifecycleGuard } from '../server/utils/workspace-lifecycle-guard.js'
+import { makeWorkspace as workspaceFixture } from './helpers/fixtures.js'
 
 function makeWorkspace(
   overrides: Partial<{
@@ -1313,4 +1326,383 @@ describe('watcher restoration lifecycle races', () => {
     expect(purge.purgeWorktree).not.toHaveBeenCalled()
     vi.mocked(settings.getGlobalSettings).mockReturnValue({ autoPurgeOnPrMerged: false } as never)
   })
+})
+
+describe('auto-archive descendants on a PR merge', () => {
+  const parent = workspaceFixture({ id: 'manager', status: 'idle' })
+  const failed = workspaceFixture({ id: 'failed', parentWorkspaceId: parent.id, status: 'executing' })
+  const archived = workspaceFixture({ id: 'archived', parentWorkspaceId: parent.id, archivedAt: 'previous' })
+  const leaf = workspaceFixture({ id: 'leaf', parentWorkspaceId: archived.id, status: 'awaiting-user' })
+  const purged = workspaceFixture({
+    id: 'purged',
+    parentWorkspaceId: parent.id,
+    archivedAt: 'previous',
+    worktreePurgedAt: 'previous',
+  })
+  let records: Map<string, typeof parent>
+  beforeEach(() => {
+    vi.clearAllMocks()
+    _resetForTest()
+    records = new Map([parent, leaf, failed, archived, purged].map((ws) => [ws.id, { ...ws }]))
+    vi.mocked(wsService.listArchivedWorkspaces).mockReturnValue([])
+    vi.mocked(wsService.listWorkspaces).mockReturnValue([parent])
+    vi.mocked(wsService.getWorkspace).mockImplementation((id) => records.get(id) ?? null)
+    vi.mocked(wsService.archiveWorkspace).mockImplementation((id) => {
+      const row = { ...records.get(id)!, archivedAt: 'new-archive' }
+      records.set(id, row)
+      return row
+    })
+    vi.mocked(isWorkspaceDescendantOf).mockReturnValue(true)
+    vi.mocked(getWorkspaceFamily).mockReturnValue([leaf, failed, purged, archived, parent])
+    vi.mocked(getGlobalSettings).mockReturnValue({ cascadeOnPrMerged: true, autoPurgeOnPrMerged: true } as never)
+    vi.mocked(orchestrator.stopAgentAndWait).mockImplementation(async (id) =>
+      id === failed.id ? 'timeout' : 'stopped',
+    )
+  })
+  afterEach(() => {
+    vi.mocked(getGlobalSettings).mockReturnValue({ cascadeOnPrMerged: true, autoPurgeOnPrMerged: false } as never)
+    vi.mocked(getWorkspaceFamily).mockReturnValue([])
+  })
+  async function transition(state: 'CLOSED' | 'MERGED' = 'MERGED') {
+    getPrStatusMock.mockResolvedValueOnce(makePrSnapshot())
+    await checkPrStatuses()
+    getPrStatusMock.mockResolvedValue(makePrSnapshot({ state }))
+    await checkPrStatuses()
+  }
+  it('delivers both native and ancestor merge hooks before purging a child', async () => {
+    const child = workspaceFixture({
+      id: 'merged-child',
+      parentWorkspaceId: parent.id,
+      workingBranch: 'feature/child',
+      worktreePath: '/tmp/childreview',
+      status: 'idle',
+    })
+    records.set(child.id, child)
+    vi.mocked(wsService.listWorkspaces).mockImplementation(() =>
+      [...records.values()].filter((row) => [parent.id, child.id].includes(row.id) && !row.archivedAt),
+    )
+    vi.mocked(getWorkspaceFamily).mockImplementation(([id]) =>
+      id === parent.id ? [records.get(child.id)!, parent] : [records.get(child.id)!],
+    )
+    vi.mocked(getGlobalSettings).mockReturnValue({ cascadeOnPrMerged: true, autoPurgeOnPrMerged: true } as never)
+    vi.mocked(onPrMerged).mockResolvedValue(undefined)
+    const snapshot = (id: number, state: 'OPEN' | 'MERGED') =>
+      makePrSnapshot({ number: id, url: `https://example.test/PR/${id}`, state })
+    getPrStatusMock.mockImplementation(async (path: string) => snapshot(path === child.worktreePath ? 42 : 10, 'OPEN'))
+    await checkPrStatuses()
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    getPrStatusMock.mockImplementation(async (path: string) => {
+      if (path === child.worktreePath) await gate
+      return snapshot(path === child.worktreePath ? 42 : 10, 'MERGED')
+    })
+    const tick = checkPrStatuses()
+    try {
+      await vi.waitFor(() => expect(records.get(parent.id)?.archivedAt).toBeTruthy())
+    } finally {
+      release()
+      await tick
+    }
+    await checkPrStatuses()
+    const seen = vi
+      .mocked(onPrMerged)
+      .mock.calls.filter(([id]) => id === child.id)
+      .map(([, p]) => p.prNumber)
+    expect(seen.sort()).toEqual([10, 42])
+    expect(wsSvc.emitEphemeral).toHaveBeenCalledWith(child.id, 'pr:merged', {
+      prNumber: 42,
+      prUrl: 'https://example.test/PR/42',
+    })
+    const hookOrder =
+      vi.mocked(onPrMerged).mock.invocationCallOrder[
+        vi.mocked(onPrMerged).mock.calls.findIndex(([id, pr]) => id === child.id && pr.prNumber === 10)
+      ]!
+    const purgeCalls = vi
+      .mocked(purgeWorktree)
+      .mock.calls.map(([id], i) => (id === child.id ? vi.mocked(purgeWorktree).mock.invocationCallOrder[i]! : 0))
+      .filter(Boolean)
+    expect(purgeCalls).toHaveLength(1)
+    expect(purgeCalls[0]).toBeGreaterThan(hookOrder)
+  })
+
+  it('runs a shared PR hook once when the parent reports the merge a poll later', async () => {
+    const child = workspaceFixture({
+      id: 'early-child',
+      parentWorkspaceId: parent.id,
+      workingBranch: 'feature/early-child',
+      status: 'executing',
+    })
+    records.set(child.id, child)
+    vi.mocked(wsService.listWorkspaces).mockImplementation(() =>
+      [records.get(parent.id)!, records.get(child.id)!].filter((ws) => !ws.archivedAt),
+    )
+    vi.mocked(getWorkspaceFamily).mockImplementation(() => [records.get(parent.id)!, records.get(child.id)!])
+    vi.mocked(getGlobalSettings).mockReturnValue({ cascadeOnPrMerged: true, autoPurgeOnPrMerged: false } as never)
+    vi.mocked(onPrMerged).mockResolvedValue(undefined)
+    getPrStatusMock.mockResolvedValue(makePrSnapshot())
+    await checkPrStatuses()
+    getPrStatusMock.mockImplementation(async (_path, branch) =>
+      makePrSnapshot({ state: branch === child.workingBranch ? 'MERGED' : 'OPEN' }),
+    )
+    await checkPrStatuses()
+    expect(records.get(child.id)?.archivedAt).toBeNull()
+    getPrStatusMock.mockResolvedValue(makePrSnapshot({ state: 'MERGED' }))
+    await checkPrStatuses()
+    expect(records.get(child.id)?.archivedAt).toBeTruthy()
+    expect(vi.mocked(onPrMerged).mock.calls.filter(([id]) => id === child.id)).toHaveLength(1)
+    expect(
+      vi.mocked(wsSvc.emitEphemeral).mock.calls.filter(([id, type]) => id === child.id && type === 'pr:merged'),
+    ).toHaveLength(1)
+  })
+
+  it('keeps polling independent workspaces while a descendant hook runs', async () => {
+    vi.mocked(onPrMerged).mockResolvedValue(undefined)
+    vi.mocked(getGlobalSettings).mockReturnValue({ cascadeOnPrMerged: true, autoPurgeOnPrMerged: false } as never)
+    getPrStatusMock.mockResolvedValue(makePrSnapshot())
+    await checkPrStatuses()
+    vi.useFakeTimers()
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const unrelated = workspaceFixture({ id: 'unrelated', workingBranch: 'unrelated', worktreePath: '/tmp/unrelated' })
+    records.set(unrelated.id, unrelated)
+    vi.mocked(wsService.listWorkspaces).mockImplementation(() =>
+      [...records.values()].filter((row) => [parent.id, unrelated.id].includes(row.id) && !row.archivedAt),
+    )
+    vi.mocked(onPrMerged).mockImplementation(async (id) => {
+      if (id === leaf.id) await gate
+    })
+    getPrStatusMock.mockImplementation(async (path: string) =>
+      makePrSnapshot({ state: path === unrelated.worktreePath ? 'OPEN' : 'MERGED' }),
+    )
+    const { startPrWatcher, stopPrWatcher } = await import('../server/services/pr-watcher-service.js')
+    try {
+      startPrWatcher()
+      await vi.advanceTimersByTimeAsync(500)
+      expect(records.get(leaf.id)?.archivedAt).toBeTruthy()
+      await vi.advanceTimersByTimeAsync(91000)
+      expect(getPrStatusMock.mock.calls.filter(([path]) => path === unrelated.worktreePath).length).toBeGreaterThan(1)
+    } finally {
+      stopPrWatcher()
+      release()
+      vi.useRealTimers()
+    }
+  })
+
+  it('notifies once and retries a timed-out child on a later poll', async () => {
+    vi.mocked(getWorkspaceFamily).mockReturnValue([parent, failed])
+    vi.mocked(wsService.listWorkspaces).mockImplementation(() =>
+      [...records.values()].filter((row) => [parent.id, failed.id].includes(row.id) && !row.archivedAt),
+    )
+    vi.mocked(getGlobalSettings).mockReturnValue({ cascadeOnPrMerged: true, autoPurgeOnPrMerged: false } as never)
+    let state: 'OPEN' | 'MERGED' = 'OPEN'
+    getPrStatusMock.mockImplementation(async (_path: string, branch: string) =>
+      branch === 'feature/failure-review' ? null : makePrSnapshot({ state }),
+    )
+    records.set(failed.id, { ...failed, workingBranch: 'feature/failure-review' })
+    vi.mocked(getWorkspaceFamily).mockReturnValue([parent, records.get(failed.id)!])
+    vi.mocked(orchestrator.stopAgentAndWait)
+      .mockResolvedValueOnce('timeout')
+      .mockResolvedValueOnce('timeout')
+      .mockResolvedValue('stopped')
+    await checkPrStatuses()
+    state = 'MERGED'
+    await checkPrStatuses()
+    expect(records.get(parent.id)?.archivedAt).toBeTruthy()
+    expect(records.get(failed.id)?.archivedAt).toBeNull()
+    expect(wsSvc.broadcastAll).toHaveBeenCalledWith(
+      'workspace:merge-cascade-failed',
+      expect.objectContaining({ workspaceId: failed.id, parentId: parent.id }),
+    )
+    await checkPrStatuses()
+    expect(records.get(failed.id)?.archivedAt).toBeNull()
+    await checkPrStatuses()
+    expect(
+      vi.mocked(wsSvc.broadcastAll).mock.calls.filter(([type]) => type === 'workspace:merge-cascade-failed'),
+    ).toHaveLength(1)
+    expect(records.get(failed.id)?.archivedAt).toBeTruthy()
+  })
+  it('retries a transient purge failure with the same archive and never repeats the hook', async () => {
+    vi.mocked(getWorkspaceFamily).mockReturnValue([parent, leaf])
+    vi.mocked(wsService.listArchivedWorkspaces).mockImplementation(() =>
+      [...records.values()].filter((row) => row.archivedAt),
+    )
+    vi.mocked(onPrMerged).mockResolvedValue(undefined)
+    let attempts = 0
+    vi.mocked(purgeWorktree).mockImplementation(async (id) => {
+      if (id === leaf.id && ++attempts === 1) throw new Error('Temporary stop failure during purge')
+      return { outcome: 'purged', warnings: [] }
+    })
+    await transition()
+    expect(attempts).toBe(1)
+    await checkPrStatuses()
+    expect(attempts).toBe(2)
+    expect(vi.mocked(onPrMerged).mock.calls.filter(([id]) => id === leaf.id)).toHaveLength(1)
+    expect(wsSvc.broadcastAll).toHaveBeenCalledExactlyOnceWith('workspace:merge-cascade-failed', {
+      workspaceId: leaf.id,
+      workspaceName: leaf.name,
+      parentId: parent.id,
+      prUrl: makePrSnapshot().url,
+    })
+  })
+  it('keeps the family active when the parent starts working during native archive preparation', async () => {
+    vi.mocked(onPrMerged).mockResolvedValue(undefined)
+    getPrStatusMock.mockResolvedValue(makePrSnapshot())
+    await checkPrStatuses()
+    const { stopDevServer } = await import('../server/services/dev-server-service.js')
+    vi.mocked(stopDevServer).mockImplementationOnce(async () => {
+      records.set(parent.id, { ...parent, status: 'executing' })
+      return { status: 'stopped', instanceName: '', projectName: '', httpPort: '', url: '', containers: [] }
+    })
+    getPrStatusMock.mockResolvedValue(makePrSnapshot({ state: 'MERGED' }))
+    await checkPrStatuses()
+    records.set(parent.id, { ...parent, status: 'idle' })
+    await checkPrStatuses()
+    expect(wsService.archiveWorkspace).not.toHaveBeenCalled()
+    expect(vi.mocked(onPrMerged).mock.calls.filter(([id]) => id === parent.id)).toHaveLength(1)
+    expect(vi.mocked(wsSvc.emitEphemeral).mock.calls.filter(([, type]) => type === 'pr:merged')).toHaveLength(1)
+  })
+  it('runs the parent merge hook in every intact descendant, waits for it before purging and isolates failed stops', async () => {
+    const order: string[] = []
+    vi.mocked(onPrMerged).mockImplementation(async (id) => {
+      await Promise.resolve()
+      order.push(`hook:${id}`)
+    })
+    vi.mocked(purgeWorktree).mockImplementation(async (id) => {
+      order.push(`purge:${id}`)
+      return { outcome: 'purged', warnings: [] }
+    })
+    await transition()
+    expect(
+      vi
+        .mocked(onPrMerged)
+        .mock.calls.map(([id]) => id)
+        .sort(),
+    ).toEqual(['archived', 'leaf', 'manager'])
+    expect(onPrMerged).toHaveBeenCalledWith('leaf', { prNumber: 1, prUrl: makePrSnapshot().url })
+    expect(orchestrator.stopAgentAndWait).toHaveBeenCalledWith('leaf', undefined, 'archive')
+    expect(wsService.archiveWorkspace).toHaveBeenCalledWith('leaf')
+    expect(wsService.archiveWorkspace).not.toHaveBeenCalledWith('failed')
+    expect(wsService.archiveWorkspace).not.toHaveBeenCalledWith('archived')
+    for (const id of ['leaf', 'archived', 'manager']) {
+      expect(order.indexOf(`purge:${id}`)).toBeGreaterThan(order.indexOf(`hook:${id}`))
+    }
+    expect(purgeWorktree).toHaveBeenCalledWith('archived', 'previous')
+    expect(purgeWorktree).not.toHaveBeenCalledWith('failed', expect.anything())
+    expect(wsSvc.emitEphemeral).not.toHaveBeenCalledWith('leaf', 'pr:merged', expect.anything())
+  })
+  it('does not repeat a completed native hook for the same PR when the parent archives later in the tick', async () => {
+    const child = workspaceFixture({
+      id: 'same-pr',
+      status: 'idle',
+      parentWorkspaceId: parent.id,
+      worktreePath: '/tmp/same-pr',
+    })
+    records.set(child.id, child)
+    vi.mocked(wsService.listWorkspaces).mockReturnValue([child, parent])
+    vi.mocked(getWorkspaceFamily).mockImplementation(([id]) =>
+      id === parent.id ? [records.get(child.id)!, parent] : [child],
+    )
+    vi.mocked(getGlobalSettings).mockReturnValue({ cascadeOnPrMerged: true, autoPurgeOnPrMerged: false } as never)
+    getPrStatusMock.mockResolvedValue(makePrSnapshot())
+    await checkPrStatuses()
+    let release!: () => void
+    const parentForge = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    getPrStatusMock.mockImplementation(async (path: string) => {
+      if (path === parent.worktreePath) await parentForge
+      return makePrSnapshot({ state: 'MERGED' })
+    })
+    const tick = checkPrStatuses()
+    try {
+      await vi.waitFor(() => expect(records.get(child.id)?.archivedAt).toBeTruthy())
+    } finally {
+      release()
+      await tick
+    }
+    expect(vi.mocked(onPrMerged).mock.calls.filter(([id]) => id === child.id)).toHaveLength(1)
+  })
+  it.each(['parent restored', 'ancestor detached'])('cancels a deferred child operation: %s', async (cause) => {
+    let release!: () => void
+    const gate = withWorkspaceLifecycleGuard(
+      leaf.id,
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve
+        }),
+    )
+    try {
+      await transition()
+      expect(onPrMerged).not.toHaveBeenCalledWith(leaf.id, expect.anything())
+      if (cause === 'parent restored') records.set(parent.id, { ...parent, archivedAt: null })
+      else
+        vi.mocked(isWorkspaceDescendantOf).mockImplementation(
+          (id, ancestor) => id !== leaf.id || ancestor !== parent.id,
+        )
+    } finally {
+      release()
+      await gate
+    }
+    await Promise.resolve()
+    expect(orchestrator.stopAgentAndWait).not.toHaveBeenCalledWith(leaf.id, undefined, 'archive')
+    expect(records.get(leaf.id)?.archivedAt).toBeNull()
+  })
+  it.each(['disabled', 'ancestor detached'])(
+    'cancels a pending descendant purge during its hook: %s',
+    async (cause) => {
+      let release!: () => void
+      const gate = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      vi.mocked(onPrMerged).mockImplementation(async (id) => {
+        if (id === leaf.id) await gate
+      })
+      const tick = transition()
+      try {
+        await vi.waitFor(() => expect(records.get(leaf.id)?.archivedAt).toBeTruthy())
+        expect(purgeWorktree).not.toHaveBeenCalledWith(leaf.id, expect.anything())
+        if (cause === 'disabled')
+          vi.mocked(getGlobalSettings).mockReturnValue({ cascadeOnPrMerged: false, autoPurgeOnPrMerged: true } as never)
+        else
+          vi.mocked(isWorkspaceDescendantOf).mockImplementation(
+            (id, ancestor) => id !== leaf.id || ancestor !== parent.id,
+          )
+      } finally {
+        release()
+        await tick
+      }
+      expect(purgeWorktree).not.toHaveBeenCalledWith(leaf.id, expect.anything())
+      expect(purgeWorktree).toHaveBeenCalledWith(parent.id, 'new-archive')
+    },
+  )
+  it('still purges the archived parent when reading its children fails', async () => {
+    vi.mocked(getWorkspaceFamily).mockImplementationOnce(() => {
+      throw new Error('family lookup failed')
+    })
+    await transition()
+    expect(purgeWorktree).toHaveBeenCalledExactlyOnceWith(parent.id, 'new-archive')
+  })
+  it.each(['disabled', 'closed', 'busy parent', 'parallel reviewer'] as const)(
+    'leaves descendants alone for %s',
+    async (mode) => {
+      if (mode === 'disabled')
+        vi.mocked(getGlobalSettings).mockReturnValue({ cascadeOnPrMerged: false, autoPurgeOnPrMerged: true } as never)
+      if (mode === 'busy parent') vi.mocked(orchestrator.hasController).mockImplementation((id) => id === parent.id)
+      if (mode === 'parallel reviewer')
+        vi.mocked(orchestrator.hasParallelReviewController).mockImplementation((id) => id === parent.id)
+      try {
+        await transition(mode === 'closed' ? 'CLOSED' : 'MERGED')
+        expect(getWorkspaceFamily).not.toHaveBeenCalled()
+        expect(orchestrator.stopAgentAndWait).not.toHaveBeenCalled()
+        expect(onPrMerged).not.toHaveBeenCalledWith('leaf', expect.anything())
+      } finally {
+        vi.mocked(orchestrator.hasController).mockReturnValue(false)
+        vi.mocked(orchestrator.hasParallelReviewController).mockReturnValue(false)
+      }
+    },
+  )
 })

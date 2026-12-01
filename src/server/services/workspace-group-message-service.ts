@@ -59,9 +59,12 @@ export function startGroupMessageBatch(value: unknown, source?: MessageSource): 
   } catch (error) {
     throw new GroupMessageError(error instanceof Error ? error.message : String(error), 400)
   }
-  const fingerprint = createHash('sha256')
-    .update(JSON.stringify([input.content, [...input.workspaceIds].sort(), source ?? null]))
-    .digest('hex')
+  const recipients = [...input.workspaceIds].sort()
+  const hash = (sender?: MessageSource) =>
+    createHash('sha256')
+      .update(JSON.stringify([input.content, recipients, sender ?? null]))
+      .digest('hex')
+  const fingerprint = `v2:${hash(source)}`
   const db = getDb()
   const result = db
     .transaction(() => {
@@ -69,7 +72,15 @@ export function startGroupMessageBatch(value: unknown, source?: MessageSource): 
         .prepare('SELECT fingerprint,receipt_json FROM workspace_message_batches WHERE id=?')
         .get(input.requestId) as Row | undefined
       if (row) {
-        if (row.fingerprint !== fingerprint)
+        // Before v2, managed stdio requests did not record their workspace in the fingerprint.
+        const expected = row.fingerprint.startsWith('v2:')
+          ? fingerprint
+          : hash(
+              source?.kind === 'mcp' && source.workspaceId
+                ? { kind: 'mcp', clientName: source.clientName, transport: source.transport }
+                : source,
+            )
+        if (row.fingerprint !== expected)
           throw new GroupMessageError(
             'This requestId was already used for different content, recipients or source',
             409,

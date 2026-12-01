@@ -36,7 +36,7 @@ Administrator tokens, browser cookies and `X-Kobo-Token` are not accepted by `/a
 
 Both tool discovery and execution reload the key's current grants. Authentication is rechecked after receiving the request body, so revocation or expiry during a slow upload prevents dispatch. Revocation does not cancel an operation already dispatched; inspect its result before retrying. Selecting workspace IDs filters discovery results and denies other workspaces without revealing whether they exist. Global tools (creation, PR diagnosis and group preview/receipts) require an explicit **All workspaces** grant. Restricted keys can discover only their granted workspace-owned memory scopes, including fresh empty scopes and their current generation/revision. For restricted keys, memory reads/writes only address the selected workspaces' own memory scopes, excluding inherited global/project memory. An all-workspace key with memory tool grants can access global/project memory too. Mutation and destructive tools require explicit tool grants; no confirmation boolean expands a credential's scope.
 
-The HTTP endpoint exposes `list_workspaces` and the six [conversation tools](#conversation-tools) below. Its discovery response is an array of `{ id, name, status, projectPath, archivedAt }`.
+The HTTP endpoint exposes `list_workspaces` and the six [conversation tools](#conversation-tools) below. Its discovery response is an array of `{ id, name, status, projectPath, archivedAt, sprintId, parentWorkspaceId }`. The parent ID is null for a root workspace or when the credential lacks access to the parent. Filter direct children with `parent_workspace_id`. Scoped credentials need access to the parent and see only children within their grants.
 
 ### Stdio (local client)
 
@@ -78,6 +78,8 @@ Typical dialogue:
 3. Call `send_workspace_message` with the workspace ID and your text and/or inline attachments. An inactive agent is resumed; a selected session must belong to this workspace and must be the running session if one is already running.
 4. Poll `read_workspace_messages` with the saved cursor for the reply. Acceptance means the message was delivered, not that the agent finished its work. `workspaceStatus` and `get_workspace_questions` expose progress and blockers.
 5. To answer a question, pass the current `toolCallId` as `tool_call_id`, and map its question identifiers to string answers in `answers` (Codex and Mistral Vibe use question IDs; Claude questions use their question text). For native multi-select questions, pass exact choice values as arrays in `selections`, keyed by question ID; never derive them by splitting comma-separated display text. Tool permission requests must be approved by the human in Kōbō.
+
+A child agent can call `get_workspace_info` for its own `id` and `parentWorkspaceId`. If it has a parent, call `list_workspaces({ parent_workspace_id: parentWorkspaceId })`, choose a different child ID, then call `send_workspace_message`. Use `send_workspace_group_message` to address several workspaces in one request. For immediate delivery, the model receives a human-readable `[Kōbō sender workspace: …]` header. Any message body can quote that same text. To verify the sender and reply, use the backend-provided `source.workspaceId` on the corresponding entry in your own `read_workspace_messages` history. The client display name is supplied by the caller. A read-only session can discover its family and read messages.
 
 Each message fragment has `{ id, sessionId, role, text, messageId, createdAt }`, optionally `source` and `clientMessageId`. Concatenate assistant fragments sharing a `messageId` and `sessionId` in returned order. `limit` bounds **source events scanned**, from 1 to 200 (default 100): a page can contain no text while still advancing its cursor. Session filtering also includes older untagged events (`sessionId: null`). Keep the same session filter when continuing a cursor. Cursors are workspace-specific; if retention removes a cursor, the tool returns an explicit error and reading must restart without it.
 
@@ -126,7 +128,7 @@ Generate one `idempotency_key` per intended message and reuse it unchanged on re
 }
 ```
 
-The key is scoped to the workspace and remains recorded until that workspace is deleted, independently of chat-history retention. A repeated accepted request returns its original receipt without delivering again, including after backend restart. Reusing the key for different content or a different requested session returns `idempotency_conflict`.
+The key is scoped to the workspace and remains recorded until that workspace is deleted, independently of chat-history retention. A repeated accepted request returns its original receipt without delivering again, including after backend restart. New requests bind their key to the authenticated sending workspace when present. Reusing the key with a different managed sender, content, session or attachments returns `idempotency_conflict`.
 
 Unsuccessful keyed calls set MCP `isError: true` and return `{ accepted: false, requestId, code, message }` in both JSON text and structured content:
 
@@ -141,7 +143,7 @@ This prevents duplicate dispatch caused by retrying the same key; it does not gu
 
 HTTP clients can set `X-Kobo-Client-Name`. For Unicode labels, percent-encode the value using `encodeURIComponent` and also send `X-Kobo-Client-Name-Encoding: uri`; the settings panel generates this automatically. Stdio reads the client's initialization name, with an optional `KOBO_MCP_CLIENT_NAME` override. The bridge carries that label into HTTP calls.
 
-Messages and question answers carry `source: { kind: "mcp", clientName, transport }` and appear as **External LLM · client name** in live and reloaded conversations. Missing labels become **External MCP client**. Names are bounded to 100 Unicode code points and escaped by the UI. Labels and transport metadata are self-reported provenance, not authenticated identities or permission grants. Older messages without provenance retain their previous presentation.
+MCP messages and question answers carry `source: { kind: "mcp", clientName, transport }`. Direct and group messages from a managed agent additionally carry `source.workspaceId`, derived from the authenticated launch and persisted separately from the message text. Scoped external history readers see this ID only when granted access to the sender. The UI displays the workspace ID for managed senders. External and older MCP messages display **External LLM · client name**, with **External MCP client** as the fallback label. Names are bounded to 100 Unicode code points. Historical messages without provenance retain their previous presentation.
 
 ### Live engine validation
 
@@ -312,13 +314,13 @@ Use `set_workspace_llm` to update the model, reasoning effort, or both for futur
 Both `get_workspace` and `get_workspace_info` return a top-level `runningLlms` array. Each entry identifies a live launch by `sessionId`, `role` (primary or parallel-review), `engine`, `model` and `reasoningEffort`. The model uses the engine-reported ID when available. Effort is the launch setting; `auto` leaves the choice to the engine. An empty array means there is no live launch. Editing workspace defaults does not change a running launch.
 
 #### `get_workspace_info`
-Get all metadata about the current workspace in a single call: name, project path, branches, model, Notion URL, worktree path, status, timestamps.
+Get metadata about the current workspace. The `parentWorkspaceId` field identifies the workspace that created this one and is null for a root workspace.
 
 **Input:** none
 **Output:**
 ```ts
 {
-  id, name, projectPath, sourceBranch, workingBranch,
+  id, name, parentWorkspaceId, projectPath, sourceBranch, workingBranch,
   worktreePath, status, engine, model, reasoningEffort, runningLlms, notionUrl, notionPageId,
   devServerStatus, createdAt, updatedAt
 }
@@ -590,17 +592,22 @@ External HTTP and global stdio credentials need a grant for each tool. Scoped cr
 These management tools and the 6 [conversation tools](#conversation-tools) are registered regardless of whether `KOBO_WORKSPACE_ID` is set. Workspace-bound stdio, global stdio and external HTTP share creation, PR diagnosis, archive, purge, deletion and restoration tools. For managed (workspace-bound) sessions, `create_workspace`, `delete_workspace`, `archive_workspace`, `unarchive_workspace`, `purge_workspace_worktree` and `restore_workspace` are listed and callable only when the global `agentWorkspaceLifecycleEnabled` setting is on (off by default); external credentials are unaffected. The HTTP endpoint also exposes discovery, conversation and memory; `stop_workspace` remains a managed workspace tool and is not available to external global stdio. Restricted final-review and handoff sessions cannot call creation or lifecycle mutation tools.
 
 #### `list_workspaces`
-List Kōbō workspaces with id, title, status, and creation date. Reads the DB directly — works even when the Kōbō backend server isn't running.
+Pass your own ID as `parent_workspace_id` to find the runs you created, or your parent’s ID to find the other runs it manages. The latter also includes your workspace when it matches the filters.
 
 **Input:**
 - `include_archived` (boolean, optional) — default `false`
+- `parent_workspace_id` (string, optional) — exact direct parent, up to 200 characters
+- `sprint_id` (string, optional) — sprint ID
+- `tag` (string, optional, managed sessions) — exact tag
 
-**Output:** `Array<{ id, title, status, createdAt }>`
+**Output in a managed session:** `Array<{ id, title, status, tags, sprintId, parentWorkspaceId, createdAt }>`.
 
 ---
 
 #### `create_workspace`
 Create a workspace through the same backend handlers as the Create page, including worktree setup, imports, attachments, auto-loop and final review. The backend must be running. Inputs use snake_case; returned `Workspace` fields use the HTTP API's camelCase.
+
+Workspaces created by a managed agent store the calling workspace as their `parentWorkspaceId` and appear under it in the sidebar. The backend derives the parent from the authenticated session. Creations from global stdio, external HTTP and the Create page have no parent. Opening or unarchiving an existing workspace preserves its original parent.
 
 | Inputs | Meaning |
 |---|---|
@@ -708,8 +715,7 @@ automatically. Setup scripts can modify files just as when run from the UI.
 #### `archive_workspace`
 Archive a workspace by id, like the "Archiver" action in the workspace context menu. Stops its processes and auto-loop, preserves checkout and history, and may run the configured archive script. Available on internal stdio, global stdio and external HTTP; requires the backend to be running.
 
-**Input:**
-- `workspace_id` (string, required) — from `list_workspaces`
+**Input:** `workspace_id` (from `list_workspaces`). For a parent with visible children, ask the operator whether to include descendants. Use `list_workspaces` with `parent_workspace_id` and `include_archived` to discover the family. Once the operator chooses, archive each chosen active workspace individually, children first. Set `confirm_parent_only: true` on parent calls. Stop before archiving an ancestor if a selected child fails.
 
 ---
 
@@ -736,6 +742,8 @@ Permanently delete one workspace and its history, with the same branch options a
   "delete_remote_branch": true
 }
 ```
+
+Parents with visible children require the same scope choice as `archive_workspace`. To delete just the parent, set `confirm_parent_only: true` after the operator chooses. Its direct children become independent. For a family deletion, confirm the targets and delete each one individually from leaves to root.
 
 Both branch flags default to `false`; remote deletion requires local deletion too, as in the form. `confirmation_branch` must match the current working branch for every deletion. The backend checks it again under the lifecycle lock before any teardown; branch rename and resynchronization are rejected while this operation is in progress. Bulk deletion through the reserved `archived` endpoint is not exposed.
 

@@ -5,10 +5,11 @@ import { serve } from '@hono/node-server'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { Hono } from 'hono'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { closeDb, getDb } from '../server/db/index.js'
 import { runMigrations } from '../server/db/migrations.js'
 import internalMcp from '../server/routes/internal-mcp.js'
+import * as agent from '../server/services/agent/orchestrator.js'
 import {
   createInternalMcpCapability,
   revokeInternalMcpCapability,
@@ -324,3 +325,123 @@ it('lists workspace lifecycle tools to a writable launch only while the agent sw
   for (const name of covered) expect(on).toContain(name)
   revokeInternalMcpCapability(cap.token)
 })
+
+it('lets two managed siblings discover each other and reply to their authenticated sender over stdio', async () => {
+  _setSettingsPath(join(directory, 'settings.json'))
+  const insert =
+    getDb().prepare(`INSERT INTO workspaces(id,name,parent_workspace_id,project_path,source_branch,working_branch,created_at,updated_at)
+    VALUES (?,?,?,'/tmp','main','run',datetime('now'),datetime('now'))`)
+  insert.run('first', 'A', 'own')
+  insert.run('second', 'B', 'own')
+  insert.run('outsider', 'Unrelated', null)
+  const listener = serve({ fetch: app.fetch, hostname: '127.0.0.1', port: 0 })
+  if (!listener.listening) await new Promise<void>((resolve) => listener.once('listening', resolve))
+  const address = listener.address()
+  if (!address || typeof address === 'string') throw new Error('Missing listener')
+  const delivery = vi
+    .spyOn(agent, 'sendMessage')
+    .mockImplementation(async (_id, _text, _session, dispatch) => dispatch?.())
+  const clients: Client[] = []
+  const tokens: string[] = []
+  async function connect(workspaceId: string, readOnly = false) {
+    const cap = createInternalMcpCapability({
+      workspaceId,
+      sessionId: createIdleSession(workspaceId).id,
+      readOnly,
+      restricted: readOnly,
+    })
+    const client = new Client({ name: 'same-sdk-name', version: '1' })
+    clients.push(client)
+    tokens.push(cap.token)
+    await client.connect(
+      new StdioClientTransport({
+        command: process.execPath,
+        args: ['--import', 'tsx', 'src/mcp-server/kobo-tasks-server.ts'],
+        env: {
+          PATH: process.env.PATH ?? '',
+          KOBO_WORKSPACE_ID: workspaceId,
+          KOBO_MCP_SESSION_TOKEN: cap.token,
+          KOBO_BACKEND_URL: backendUrl,
+        },
+        stderr: 'pipe',
+      }),
+    )
+    return client
+  }
+  const backendUrl = `http://127.0.0.1:${address.port}`
+  const call = (client: Client, name: string, args: Record<string, unknown> = {}) =>
+    client.callTool({ name, arguments: args })
+  async function read(client: Client, name: string, args: Record<string, unknown> = {}) {
+    const result = await call(client, name, args)
+    expect(result.isError, JSON.stringify(result.content)).not.toBe(true)
+    return JSON.parse((result.content as { text: string }[])[0].text)
+  }
+  try {
+    const [first, second, plan] = await Promise.all([connect('first'), connect('second'), connect('first', true)])
+    const info = await read(first, 'get_workspace_info')
+    expect(info).toMatchObject({ id: 'first', parentWorkspaceId: 'own' })
+    const family = await read(plan, 'list_workspaces', { parent_workspace_id: info.parentWorkspaceId })
+    expect(family.map((ws: { id: string }) => ws.id).sort()).toEqual(['first', 'second'])
+    expect((await call(first, 'list_workspaces', { parent_workspace_id: 'p'.repeat(201) })).isError).toBe(true)
+    const target = family.find((ws: { id: string }) => ws.id !== info.id).id
+    const args = { workspace_id: target, content: 'Please check the result.', idempotency_key: 'ask-once' }
+    expect((await call(plan, 'send_workspace_message', args)).isError).toBe(true)
+    expect((await call(first, 'send_workspace_message', { ...args, workspace_id: info.id })).isError).toBe(true)
+    expect(
+      (await call(first, 'send_workspace_message', { ...args, source: { workspaceId: 'outsider' } })).isError,
+    ).toBe(true)
+    expect(await read(first, 'send_workspace_message', args)).toMatchObject({ accepted: true })
+    expect(await read(first, 'send_workspace_message', args)).toMatchObject({ replayed: true })
+    const received = await read(second, 'read_workspace_messages', { workspace_id: target })
+    expect(received.messages).toEqual([
+      expect.objectContaining({
+        text: args.content,
+        source: expect.objectContaining({ kind: 'mcp', workspaceId: 'first' }),
+      }),
+    ])
+    const replyTo = received.messages[0].source.workspaceId
+    expect(
+      await read(second, 'send_workspace_message', { workspace_id: replyTo, content: 'Confirmed.' }),
+    ).toMatchObject({ accepted: true })
+    const reply = await read(first, 'read_workspace_messages', { workspace_id: info.id })
+    expect(reply.messages).toEqual([
+      expect.objectContaining({ text: 'Confirmed.', source: expect.objectContaining({ workspaceId: target }) }),
+    ])
+    expect(delivery.mock.calls.map(([id, prompt]) => [id, prompt])).toEqual([
+      ['second', '[Kōbō sender workspace: first]\n\nPlease check the result.'],
+      ['first', '[Kōbō sender workspace: second]\n\nConfirmed.'],
+    ])
+
+    // Both direct delivery and queued auto-loop delivery must carry the authenticated reply address.
+    getDb().prepare("UPDATE workspaces SET auto_loop=1 WHERE id='own'").run()
+    const busy = vi.spyOn(agent, 'hasController').mockReturnValue(true)
+    try {
+      const group = { request_id: 'sibling-group', workspace_ids: ['second', 'own'], content: 'Shared update.' }
+      await read(first, 'send_workspace_group_message', group)
+      await vi.waitFor(async () => {
+        const result = await read(first, 'get_workspace_group_message', { request_id: group.request_id })
+        expect(result.recipients.map((r: { state: string }) => r.state).sort()).toEqual(['queued', 'sent'])
+      })
+      for (const id of group.workspace_ids) {
+        const history = await read(second, 'read_workspace_messages', { workspace_id: id })
+        expect(history.messages).toContainEqual(
+          expect.objectContaining({
+            text: group.content,
+            source: expect.objectContaining({ workspaceId: info.id }),
+          }),
+        )
+      }
+      expect(delivery.mock.calls.map(([id, prompt]) => [id, prompt])).toContainEqual([
+        'second',
+        '[Kōbō sender workspace: first]\n\nShared update.',
+      ])
+    } finally {
+      busy.mockRestore()
+    }
+  } finally {
+    delivery.mockRestore()
+    for (const token of tokens) revokeInternalMcpCapability(token)
+    await Promise.all(clients.map((client) => client.close()))
+    await new Promise<void>((resolve) => listener.close(() => resolve()))
+  }
+}, 15_000)

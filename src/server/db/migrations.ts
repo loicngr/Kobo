@@ -9,7 +9,7 @@ import { migrateParallelReviews } from './parallel-review-schema.js'
 import { initPinnedMessageSchema } from './pinned-message-schema.js'
 import { initProgressBarSchema } from './progress-bar-schema.js'
 import { initReviewReturnSchema, migrateDurableReviewReturns } from './review-return-schema.js'
-import { initSchema } from './schema.js'
+import { initSchema, initWorkspaceParentSchema } from './schema.js'
 import { initSearchSchema } from './search-schema.js'
 import { initSessionHandoffSchema } from './session-handoff-schema.js'
 import {
@@ -906,6 +906,7 @@ export const migrations: Migration[] = [
   { version: 65, name: 'workspace-notification-prefs', migrate: initWorkspaceNotificationPrefsSchema },
   { version: 66, name: 'slack-ignored-receipts', migrate: initSlackIgnoredReceipts },
   { version: 67, name: 'slack-delivery-receipts', migrate: initSlackDeliveryReceipts },
+  { version: 68, name: 'workspace-parent', migrate: initWorkspaceParentSchema },
 ]
 
 /** Current schema version — always equals the highest migration version. */

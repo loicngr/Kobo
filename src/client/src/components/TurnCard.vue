@@ -168,7 +168,9 @@ const header = computed<HeaderMeta>(() => {
           ? t('chat.you')
           : source.kind === 'slack'
             ? t('chat.slackUser', { name: source.userName })
-            : t('chat.externalLlm', { name: source.clientName }),
+            : source.workspaceId
+              ? t('chat.workspaceSender', { id: source.workspaceId })
+              : t('chat.externalLlm', { name: source.clientName }),
         accent: 'var(--kobo-turn-user)',
         badgeClass: 'turn-badge-user',
       }

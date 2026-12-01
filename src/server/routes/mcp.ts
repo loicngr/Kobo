@@ -42,6 +42,18 @@ function authenticateRequest(authorization = ''): ExternalMcpPrincipal | null {
   return authenticateExternalMcpToken(authorization.startsWith('Bearer ') ? authorization.slice(7) : '')
 }
 
+function scopeWorkspaceParent(workspace: unknown, workspaceIds: string[]): unknown {
+  if (
+    workspace &&
+    typeof workspace === 'object' &&
+    'parentWorkspaceId' in workspace &&
+    typeof workspace.parentWorkspaceId === 'string' &&
+    !workspaceIds.includes(workspace.parentWorkspaceId)
+  )
+    return { ...workspace, parentWorkspaceId: null }
+  return workspace
+}
+
 const app = new Hono()
 app.use('*', async (c, next) => {
   if (!authenticateRequest(c.req.header('Authorization')))
@@ -78,7 +90,12 @@ app.use('*', async (c, next) => {
 })
 
 /** Dispatch only the supported MCP operations through the existing UI handlers. */
-async function dispatchWorkspaceRequest(pathname: string, init: RequestInit): Promise<Response> {
+async function dispatchWorkspaceRequest(
+  pathname: string,
+  init: RequestInit,
+  managedWorkspaceId?: string,
+  visibleWorkspaceIds?: string[],
+): Promise<Response> {
   if (pathname === '/api/workspaces/archived')
     throw new Error('Bulk operations are not supported by workspace MCP tools')
   const isWorkspaceOperation =
@@ -97,6 +114,8 @@ async function dispatchWorkspaceRequest(pathname: string, init: RequestInit): Pr
     const { default: routes } = await import('./workspaces.js')
     return routes.request(`http://kobo.internal${pathname.slice('/api/workspaces'.length) || '/'}`, init, {
       workspaceMcp: true,
+      managedWorkspaceId,
+      visibleWorkspaceIds,
     })
   }
   if (
@@ -132,7 +151,9 @@ app.all('/', async (c) => {
     )
     // This is the acceptance boundary: already-dispatched operations are not
     // cancelled on later revocation, but every new call reloads the live grant.
-    return executeExternalMcpTool(request.params.name, request.params.arguments ?? {}, source, currentPrincipal())
+    return executeExternalMcpTool(request.params.name, request.params.arguments ?? {}, source, {
+      principal: currentPrincipal(),
+    })
   })
   try {
     await server.connect(transport)
@@ -147,9 +168,11 @@ export async function executeExternalMcpTool(
   name: string,
   args: Record<string, unknown>,
   source: MessageSource,
-  principal?: ExternalMcpPrincipal,
+  caller: { principal: ExternalMcpPrincipal } | { managedWorkspaceId: string },
 ) {
   const isMemory = isMemoryToolName(name)
+  const principal = 'principal' in caller ? caller.principal : undefined
+  const visibleWorkspaceIds = principal && !principal.allWorkspaces ? principal.workspaceIds : undefined
   try {
     if (principal) args = authorizeExternalMcpCall(principal, name, args)
     let data = isSprintTool(name)
@@ -161,21 +184,35 @@ export async function executeExternalMcpTool(
           : isProgressBarTool(name)
             ? executeProgressBarTool(name, args)
             : isMemory
-              ? executeMemoryMcpTool(
-                  name,
-                  args,
-                  source,
-                  principal && !principal.allWorkspaces ? principal.workspaceIds : undefined,
-                )
+              ? executeMemoryMcpTool(name, args, source, visibleWorkspaceIds)
               : isWorkspaceCreationTool(name)
-                ? await executeWorkspaceCreationTool(name, args, dispatchWorkspaceRequest)
+                ? await executeWorkspaceCreationTool(name, args, (path, init) =>
+                    dispatchWorkspaceRequest(
+                      path,
+                      init,
+                      'managedWorkspaceId' in caller ? caller.managedWorkspaceId : undefined,
+                    ),
+                  )
                 : isWorkspaceLifecycleTool(name)
-                  ? await executeWorkspaceLifecycleTool(name, args, dispatchWorkspaceRequest)
+                  ? await executeWorkspaceLifecycleTool(
+                      name,
+                      args,
+                      (path, init) => dispatchWorkspaceRequest(path, init, undefined, visibleWorkspaceIds),
+                      visibleWorkspaceIds,
+                    )
                   : isWorkspaceGroupMessageTool(name)
                     ? executeWorkspaceGroupMessageTool(name, args, source)
-                    : await executeWorkspaceDialogueTool(name, args, source)
-    if (principal && !principal.allWorkspaces && name === 'list_workspaces' && Array.isArray(data)) {
-      data = data.filter((workspace) => principal.workspaceIds.includes(workspace.id))
+                    : await executeWorkspaceDialogueTool(name, args, source, visibleWorkspaceIds)
+    if (visibleWorkspaceIds) {
+      if (name === 'list_workspaces' && Array.isArray(data)) {
+        data = data
+          .filter((workspace) => visibleWorkspaceIds.includes(workspace.id))
+          .map((workspace) => scopeWorkspaceParent(workspace, visibleWorkspaceIds))
+      } else if (data && typeof data === 'object' && 'workspace' in data) {
+        data = { ...data, workspace: scopeWorkspaceParent(data.workspace, visibleWorkspaceIds) }
+      } else {
+        data = scopeWorkspaceParent(data, visibleWorkspaceIds)
+      }
     }
     if (isMemory) {
       const bounded = prepareMemoryToolEnvelope(data, { targetTokens: 1_000, transport: 'external' })
@@ -255,6 +292,12 @@ export function authorizeExternalMcpCall(
   if (principal.allWorkspaces) return args
   const definition = EXTERNAL_TOOL_CATALOGUE.find((tool) => tool.name === name)
   if (!definition || Object.keys(args).some((key) => !Object.hasOwn(definition.inputSchema.properties ?? {}, key)))
+    return deny()
+  if (
+    name === 'list_workspaces' &&
+    args.parent_workspace_id !== undefined &&
+    (typeof args.parent_workspace_id !== 'string' || !principal.workspaceIds.includes(args.parent_workspace_id))
+  )
     return deny()
   if (name === 'list_workspaces' || name === 'list_sprints') return args
   if (name === 'send_workspace_group_message') {

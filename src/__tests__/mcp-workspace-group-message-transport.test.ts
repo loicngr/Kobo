@@ -64,7 +64,7 @@ afterEach(() => {
 function data(result: Awaited<ReturnType<Client['callTool']>>) {
   return JSON.parse((result.content as Array<{ text: string }>)[0]!.text)
 }
-async function exercise(client: Client, transport: 'http' | 'stdio') {
+async function exercise(client: Client, transport: 'http' | 'stdio', workspaceId?: string) {
   const names = (await client.listTools()).tools.map((tool) => tool.name)
   expect(names).toContain('preview_workspace_group_message')
   expect(names).toContain('send_workspace_group_message')
@@ -79,7 +79,7 @@ async function exercise(client: Client, transport: 'http' | 'stdio') {
   expect(data(sent)).toEqual(receipt)
   expect(mocks.start).toHaveBeenCalledWith(
     { requestId: args.request_id, workspaceIds: args.workspace_ids, content: args.content },
-    { kind: 'mcp', clientName: 'Équipe', transport },
+    { kind: 'mcp', clientName: 'Équipe', transport, ...(workspaceId ? { workspaceId } : {}) },
   )
   expect(
     data(await client.callTool({ name: 'get_workspace_group_message', arguments: { request_id: args.request_id } })),
@@ -165,7 +165,7 @@ it.each(['global', 'workspace', 'review', 'handoff'])(
         ).toEqual(receipt)
         expect(mocks.start).not.toHaveBeenCalled()
       } else {
-        await exercise(client, 'stdio')
+        await exercise(client, 'stdio', mode === 'workspace' ? 'self' : undefined)
         if (mode === 'workspace') {
           expect(
             (

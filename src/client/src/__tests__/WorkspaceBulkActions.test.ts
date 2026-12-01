@@ -7,7 +7,16 @@ import WorkspaceBulkActions from '../components/WorkspaceBulkActions.vue'
 import en from '../i18n/en'
 import { useWorkspaceStore, type Workspace } from '../stores/workspace'
 
-const mocks = vi.hoisted(() => ({ notify: vi.fn(), dialog: vi.fn(), request: vi.fn(), unsubscribe: vi.fn() }))
+const mocks = vi.hoisted(() => ({
+  notify: vi.fn(),
+  dialog: vi.fn(),
+  request: vi.fn(),
+  unsubscribe: vi.fn(),
+  family: vi.fn(),
+}))
+vi.mock('../composables/use-workspace-family-actions', () => ({
+  useWorkspaceFamilyActions: () => ({ handleFamilyAction: mocks.family }),
+}))
 vi.mock('quasar', () => ({ useQuasar: () => mocks }))
 vi.mock('vue-router', () => ({ useRouter: () => ({ currentRoute: { value: { name: 'workspace' } }, push: vi.fn() }) }))
 vi.mock('../stores/websocket', () => ({ useWebSocketStore: () => ({ unsubscribe: mocks.unsubscribe }) }))
@@ -17,6 +26,7 @@ vi.mock('../utils/export-workspace-events', () => ({ exportWorkspaceEvents: vi.f
 beforeEach(() => {
   setActivePinia(createPinia())
   vi.clearAllMocks()
+  mocks.family.mockResolvedValue({ handled: false, completedIds: [] })
   mocks.dialog.mockReturnValue({ onOk: vi.fn() })
 })
 function setup() {
@@ -62,10 +72,45 @@ it('continues after a workspace fails and reports only completed IDs', async () 
   expect(wrapper.emitted('completed')).toEqual([[['ws-2']]])
   expect(mocks.dialog).toHaveBeenCalledWith(expect.objectContaining({ message: 'Workspace 1: busy' }))
 })
+it.each(['archive', 'delete'] as const)('keeps selection changes scoped to the confirmed family %s', async (action) => {
+  const { wrapper, store } = setup()
+  const run = vi.spyOn(store, action === 'archive' ? 'archiveWorkspace' : 'deleteWorkspace')
+  mocks.family.mockResolvedValueOnce({ handled: true, completedIds: ['ws-2'] })
+  await wrapper.findAll('.action')[action === 'archive' ? 0 : 2]!.trigger('click')
+  await flushPromises()
+  expect(mocks.family).toHaveBeenCalledExactlyOnceWith(action, store.workspaces, { onProgress: expect.any(Function) })
+  expect(wrapper.emitted('completed')).toEqual([[['ws-2']]])
+  expect(run).not.toHaveBeenCalled()
+  expect(mocks.dialog).not.toHaveBeenCalled()
+})
+it('shows family progress and blocks other actions until the operation finishes', async () => {
+  const { wrapper, store } = setup()
+  vi.spyOn(store, 'fetchGitStats').mockResolvedValue({} as never)
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  mocks.family.mockImplementationOnce(async (_action, _targets, options) => {
+    options?.onProgress(2, 3, 'Validation')
+    await gate
+    return { handled: true, completedIds: ['ws-2'] }
+  })
+  await wrapper.get('[data-test="bulk-archive"]').trigger('click')
+  expect(wrapper.get('[aria-live="polite"]').text()).toBe('2/3 · Validation')
+  await wrapper.get('[data-test="bulk-fetch"]').trigger('click')
+  expect(mocks.request).not.toHaveBeenCalled()
+  release()
+  await flushPromises()
+  expect(wrapper.emitted('completed')).toEqual([[['ws-2']]])
+  await wrapper.get('[data-test="bulk-fetch"]').trigger('click')
+  await flushPromises()
+  expect(mocks.request).toHaveBeenCalledTimes(2)
+})
 it('requires exact branch names for deletion and freezes the confirmed targets', async () => {
   const { wrapper, store } = setup()
   const remove = vi.spyOn(store, 'deleteWorkspace').mockResolvedValue({ warnings: [] })
   await wrapper.findAll('.action')[2]!.trigger('click')
+  await flushPromises()
   const options = mocks.dialog.mock.calls[0]![0]
   expect(options.prompt.isValid('feature/1\nfeature/2')).toBe(true)
   expect(options.prompt.isValid('2')).toBe(false)
@@ -113,6 +158,7 @@ it('rejects changed branches after confirmation without deleting them', async ()
   const { wrapper, store } = setup()
   const remove = vi.spyOn(store, 'deleteWorkspace').mockResolvedValue({ warnings: [] })
   await wrapper.findAll('.action')[2]!.trigger('click')
+  await flushPromises()
   store.workspaces[0]!.workingBranch = 'another-branch'
   mocks.dialog.mock.results[0]!.value.onOk.mock.calls[0][0]()
   await flushPromises()

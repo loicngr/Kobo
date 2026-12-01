@@ -1819,6 +1819,9 @@ describe('_routeMessage — workspace:deleted', () => {
     const workspaceStore = useWorkspaceStore()
     workspaceStore.selectedWorkspaceId = 'ws_1'
     workspaceStore.archivedLoaded = true
+    const send = vi.spyOn(wsStore, '_send').mockReturnValue(true)
+    wsStore._drainInProgress = true
+    wsStore.subscribe('ws_1')
     const entry = fakeTerminalEntry()
     terminalMap.set('ws_1', entry)
     const fetchSpy = vi.spyOn(workspaceStore, 'fetchWorkspaces').mockResolvedValue(undefined)
@@ -1830,6 +1833,8 @@ describe('_routeMessage — workspace:deleted', () => {
       payload: { workspaceId: 'ws_1' },
     })
 
+    expect(send).toHaveBeenCalledWith({ type: 'unsubscribe', payload: { workspaceId: 'ws_1' } })
+    expect(wsStore._workspacesToRefreshAfterDrain.has('ws_1')).toBe(false)
     expect(terminalMap.has('ws_1')).toBe(false)
     expect(entry.terminal.dispose).toHaveBeenCalled()
     expect(workspaceStore.selectedWorkspaceId).toBeNull()

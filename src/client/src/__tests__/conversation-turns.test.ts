@@ -178,6 +178,15 @@ it('separates external clients from human turns and from each other', () => {
   expect(turns.map((turn) => turn.items.length)).toEqual([1, 2, 1, 1])
 })
 
+it('separates managed senders that share a client name', () => {
+  const base = { type: 'user' as const, sender: 'user', content: 'hello' }
+  const legacy = { kind: 'mcp' as const, clientName: 'agent', transport: 'stdio' as const }
+  const first = { ...legacy, workspaceId: 'first' }
+  const second = { ...legacy, workspaceId: 'second' }
+  const turns = groupIntoTurns([legacy, legacy, first, second, second].map((source) => ({ ...base, source })))
+  expect(turns.map((turn) => turn.items.length)).toEqual([2, 1, 2])
+})
+
 it('does not group user messages from different Slack authors', () => {
   const base = { type: 'user' as const, sender: 'user', content: 'hello' }
   const a = { kind: 'slack' as const, userName: 'Alice', userId: 'U1', channelId: 'C1', threadTs: '1.2' }

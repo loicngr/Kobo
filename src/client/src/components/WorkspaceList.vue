@@ -161,396 +161,86 @@
       role="listbox"
       aria-multiselectable="true"
       :aria-label="$t('workspaceList.a11y.list')"
-      @keydown.down.prevent="moveFocus(1)"
-      @keydown.up.prevent="moveFocus(-1)"
+      @keydown.down.prevent="moveFocus($event, 1)"
+      @keydown.up.prevent="moveFocus($event, -1)"
     >
-      <!-- Needs Attention -->
-      <div v-if="filteredNeedsAttention.length > 0" class="wl-group q-mt-xs">
-        <div
-          class="wl-group-header row items-center q-px-md q-py-xs cursor-pointer non-selectable"
-          role="group"
-          tabindex="0"
-          :aria-expanded="attentionExpanded"
-          aria-labelledby="wl-group-label-attention wl-group-count-attention"
-          @click="toggleAttention"
-          @keydown.enter.prevent="toggleAttention"
-          @keydown.space.prevent="toggleAttention"
-        >
-          <q-icon
-            :name="attentionExpanded ? 'expand_more' : 'chevron_right'"
-            size="xs"
-            color="red-5"
-          />
-          <span id="wl-group-label-attention" class="text-caption text-weight-bold q-ml-xs text-red-5">
-            {{ $t('workspaceList.needsAttention') }}
-          </span>
-          <q-badge
-            id="wl-group-count-attention"
-            :label="filteredNeedsAttention.length"
-            color="red-9"
-            text-color="white"
-            class="q-ml-auto"
-            style="font-size: 10px;"
-          />
-        </div>
-
-        <div v-show="attentionExpanded || filteredNeedsAttention.some(w => w.id === store.selectedWorkspaceId)">
-          <template v-if="!flatten">
-            <div v-for="group in groupedNeedsAttention" :key="group.projectPath" class="wl-project-group">
-              <div class="wl-project-label q-px-md q-pt-xs">
-                <q-icon name="folder" size="12px" :color="group.projectColor ?? 'kobo-3'" class="q-mr-xs" />
-                <span class="text-caption" :class="group.projectColor ? `text-${group.projectColor}` : 'text-kobo-3'">
-                  {{ group.projectName }}
-                </span>
-              </div>
-              <WorkspaceCard
-                v-for="ws in group.workspaces"
-                :key="ws.id"
-                :workspace="ws"
-                variant="attention"
-                :selected="ws.id === store.selectedWorkspaceId"
-                :show-project-chip="false"
-                :border-color="attentionBorderColor(ws)"
-                @select="selectWorkspace"
-                :multi-selected="selectedIds.includes(ws.id)"
-                :selection-mode="bulkSelection.length > 0"
-                @toggle-selection="toggleBulkSelection"
-                @rename="renameWorkspace"
-                @edit-description="editDescription"
-                @copy-path="copyWorktreePath"
-                @copy-id="copyWorkspaceId"
-                @open-editor="openInEditor"
-                @open-file-manager="openInFileManager"
-                @run-setup="runSetupScript"
-                @toggle-favorite="onToggleFavorite"
-                @manage-tags="onManageTags"
-                @notifications="onNotifications"
-                @duplicate="onDuplicate"
-                @archive="onArchiveClick"
-                @unarchive="onUnarchiveClick"
-                @purge-worktree="onPurgeWorktreeClick"
-                @restore-worktree="(ws) => restoreWorktree(ws.id)"
-                @delete="openDeleteDialog"
-              />
-            </div>
-          </template>
-          <template v-else>
-            <WorkspaceCard
-              v-for="ws in flatNeedsAttention"
-              :key="ws.id"
-              :workspace="ws"
-              variant="attention"
-              :selected="ws.id === store.selectedWorkspaceId"
-              :show-project-chip="flatten"
-              :border-color="attentionBorderColor(ws)"
-              @select="selectWorkspace"
-                :multi-selected="selectedIds.includes(ws.id)"
-                :selection-mode="bulkSelection.length > 0"
-                @toggle-selection="toggleBulkSelection"
-              @rename="renameWorkspace"
-              @edit-description="editDescription"
-              @copy-path="copyWorktreePath"
-              @copy-id="copyWorkspaceId"
-              @open-editor="openInEditor"
-              @open-file-manager="openInFileManager"
-              @run-setup="runSetupScript"
-              @toggle-favorite="onToggleFavorite"
-              @manage-tags="onManageTags"
-              @notifications="onNotifications"
-              @duplicate="onDuplicate"
-              @archive="onArchiveClick"
-              @unarchive="onUnarchiveClick"
-              @purge-worktree="onPurgeWorktreeClick"
-              @restore-worktree="(ws) => restoreWorktree(ws.id)"
-              @delete="openDeleteDialog"
-            />
-          </template>
-        </div>
-      </div>
-
-      <!-- Running -->
-      <div v-if="filteredRunning.length > 0" class="wl-group q-mt-xs">
-        <div
-          class="wl-group-header row items-center q-px-md q-py-xs cursor-pointer non-selectable"
-          role="group"
-          tabindex="0"
-          :aria-expanded="runningExpanded"
-          aria-labelledby="wl-group-label-running wl-group-count-running"
-          @click="toggleRunning"
-          @keydown.enter.prevent="toggleRunning"
-          @keydown.space.prevent="toggleRunning"
-        >
-          <q-icon
-            :name="runningExpanded ? 'expand_more' : 'chevron_right'"
-            size="xs"
-            color="green-5"
-          />
-          <span id="wl-group-label-running" class="text-caption text-weight-bold q-ml-xs text-green-4">
-            {{ $t('workspaceList.running') }}
-          </span>
-          <q-badge
-            id="wl-group-count-running"
-            :label="filteredRunning.length"
-            color="green-9"
-            text-color="white"
-            class="q-ml-auto"
-            style="font-size: 10px;"
-          />
-        </div>
-
-        <div v-show="runningExpanded || filteredRunning.some(w => w.id === store.selectedWorkspaceId)">
-          <template v-if="!flatten">
-            <div v-for="group in groupedRunning" :key="group.projectPath" class="wl-project-group">
-              <div class="wl-project-label q-px-md q-pt-xs">
-                <q-icon name="folder" size="12px" :color="group.projectColor ?? 'kobo-3'" class="q-mr-xs" />
-                <span class="text-caption" :class="group.projectColor ? `text-${group.projectColor}` : 'text-kobo-3'">
-                  {{ group.projectName }}
-                </span>
-              </div>
-              <WorkspaceCard
-                v-for="ws in group.workspaces"
-                :key="ws.id"
-                :workspace="ws"
-                variant="running"
-                :selected="ws.id === store.selectedWorkspaceId"
-                :show-project-chip="false"
-                border-color="var(--kobo-success)"
-                @select="selectWorkspace"
-                :multi-selected="selectedIds.includes(ws.id)"
-                :selection-mode="bulkSelection.length > 0"
-                @toggle-selection="toggleBulkSelection"
-                @rename="renameWorkspace"
-                @edit-description="editDescription"
-                @copy-path="copyWorktreePath"
-                @copy-id="copyWorkspaceId"
-                @open-editor="openInEditor"
-                @open-file-manager="openInFileManager"
-                @run-setup="runSetupScript"
-                @toggle-favorite="onToggleFavorite"
-                @manage-tags="onManageTags"
-                @notifications="onNotifications"
-                @duplicate="onDuplicate"
-                @archive="onArchiveClick"
-                @unarchive="onUnarchiveClick"
-                @purge-worktree="onPurgeWorktreeClick"
-                @restore-worktree="(ws) => restoreWorktree(ws.id)"
-                @delete="openDeleteDialog"
-              />
-            </div>
-          </template>
-          <template v-else>
-            <WorkspaceCard
-              v-for="ws in flatRunning"
-              :key="ws.id"
-              :workspace="ws"
-              variant="running"
-              :selected="ws.id === store.selectedWorkspaceId"
-              :show-project-chip="flatten"
-              border-color="var(--kobo-success)"
-              @select="selectWorkspace"
-                :multi-selected="selectedIds.includes(ws.id)"
-                :selection-mode="bulkSelection.length > 0"
-                @toggle-selection="toggleBulkSelection"
-              @rename="renameWorkspace"
-              @edit-description="editDescription"
-              @copy-path="copyWorktreePath"
-              @copy-id="copyWorkspaceId"
-              @open-editor="openInEditor"
-              @open-file-manager="openInFileManager"
-              @run-setup="runSetupScript"
-              @toggle-favorite="onToggleFavorite"
-              @manage-tags="onManageTags"
-              @notifications="onNotifications"
-              @duplicate="onDuplicate"
-              @archive="onArchiveClick"
-              @unarchive="onUnarchiveClick"
-              @purge-worktree="onPurgeWorktreeClick"
-              @restore-worktree="(ws) => restoreWorktree(ws.id)"
-              @delete="openDeleteDialog"
-            />
-          </template>
-        </div>
-      </div>
-
-      <!-- Idle -->
-      <div v-if="filteredIdle.length > 0" class="wl-group q-mt-xs">
-        <div
-          class="wl-group-header row items-center q-px-md q-py-xs cursor-pointer non-selectable"
-          role="group"
-          tabindex="0"
-          :aria-expanded="idleExpanded"
-          aria-labelledby="wl-group-label-idle wl-group-count-idle"
-          @click="toggleIdle"
-          @keydown.enter.prevent="toggleIdle"
-          @keydown.space.prevent="toggleIdle"
-        >
-          <q-icon
-            :name="idleExpanded ? 'expand_more' : 'chevron_right'"
-            size="xs"
-            color="kobo-3"
-          />
-          <span id="wl-group-label-idle" class="text-caption text-weight-bold q-ml-xs text-kobo-3">
-            {{ $t('workspaceList.idle') }}
-          </span>
-          <q-badge
-            id="wl-group-count-idle"
-            :label="filteredIdle.length"
-            color="kobo-hover"
-            text-color="kobo-2"
-            class="q-ml-auto"
-            style="font-size: 10px;"
-          />
-        </div>
-
-        <div v-show="idleExpanded || filteredIdle.some(w => w.id === store.selectedWorkspaceId)">
-          <template v-if="!flatten">
-            <div v-for="group in groupedIdle" :key="group.projectPath" class="wl-project-group">
-              <div class="wl-project-label q-px-md q-pt-xs">
-                <q-icon name="folder" size="12px" :color="group.projectColor ?? 'kobo-3'" class="q-mr-xs" />
-                <span class="text-caption" :class="group.projectColor ? `text-${group.projectColor}` : 'text-kobo-3'">
-                  {{ group.projectName }}
-                </span>
-              </div>
-              <WorkspaceCard
-                v-for="ws in group.workspaces"
-                :key="ws.id"
-                :workspace="ws"
-                variant="idle"
-                :selected="ws.id === store.selectedWorkspaceId"
-                :show-project-chip="false"
-                border-color="var(--kobo-border-strong)"
-                @select="selectWorkspace"
-                :multi-selected="selectedIds.includes(ws.id)"
-                :selection-mode="bulkSelection.length > 0"
-                @toggle-selection="toggleBulkSelection"
-                @rename="renameWorkspace"
-                @edit-description="editDescription"
-                @copy-path="copyWorktreePath"
-                @copy-id="copyWorkspaceId"
-                @open-editor="openInEditor"
-                @open-file-manager="openInFileManager"
-                @run-setup="runSetupScript"
-                @toggle-favorite="onToggleFavorite"
-                @manage-tags="onManageTags"
-                @notifications="onNotifications"
-                @duplicate="onDuplicate"
-                @archive="onArchiveClick"
-                @unarchive="onUnarchiveClick"
-                @purge-worktree="onPurgeWorktreeClick"
-                @restore-worktree="(ws) => restoreWorktree(ws.id)"
-                @delete="openDeleteDialog"
-              />
-            </div>
-          </template>
-          <template v-else>
-            <WorkspaceCard
-              v-for="ws in flatIdle"
-              :key="ws.id"
-              :workspace="ws"
-              variant="idle"
-              :selected="ws.id === store.selectedWorkspaceId"
-              :show-project-chip="flatten"
-              border-color="var(--kobo-border-strong)"
-              @select="selectWorkspace"
-                :multi-selected="selectedIds.includes(ws.id)"
-                :selection-mode="bulkSelection.length > 0"
-                @toggle-selection="toggleBulkSelection"
-              @rename="renameWorkspace"
-              @edit-description="editDescription"
-              @copy-path="copyWorktreePath"
-              @copy-id="copyWorkspaceId"
-              @open-editor="openInEditor"
-              @open-file-manager="openInFileManager"
-              @run-setup="runSetupScript"
-              @toggle-favorite="onToggleFavorite"
-              @manage-tags="onManageTags"
-              @notifications="onNotifications"
-              @duplicate="onDuplicate"
-              @archive="onArchiveClick"
-              @unarchive="onUnarchiveClick"
-              @purge-worktree="onPurgeWorktreeClick"
-              @restore-worktree="(ws) => restoreWorktree(ws.id)"
-              @delete="openDeleteDialog"
-            />
-          </template>
-        </div>
-      </div>
-
-      <!-- Archived -->
-      <div v-if="filteredArchived.length > 0 || archivedExpanded" class="wl-group q-mt-xs">
-        <div
-          class="wl-group-header row items-center q-px-md q-py-xs cursor-pointer non-selectable"
-          role="group"
-          tabindex="0"
-          :aria-expanded="archivedExpanded || archivedAutoExpanded"
-          aria-labelledby="wl-group-label-archived wl-group-count-archived"
-          @click="toggleArchived"
-          @keydown.enter.prevent="toggleArchived"
-          @keydown.space.prevent="toggleArchived"
-        >
-          <q-icon
-            :name="archivedExpanded || archivedAutoExpanded ? 'expand_more' : 'chevron_right'"
-            size="xs"
-            color="kobo-3"
-          />
-          <q-icon name="inventory_2" size="xs" color="kobo-3" class="q-ml-xs" />
-          <span id="wl-group-label-archived" class="text-caption text-weight-bold q-ml-xs text-kobo-3">
-            {{ $t('workspaceList.archived') }}
-          </span>
-          <q-badge
-            v-if="filteredArchived.length > 0"
-            id="wl-group-count-archived"
-            :label="filteredArchived.length"
-            color="kobo-surface-2"
-            text-color="kobo-2"
-            class="q-ml-auto"
-            style="font-size: 10px;"
-          />
-          <q-btn
-            v-if="filteredArchived.length > 0"
-            flat
-            dense
-            round
-            size="xs"
-            icon="delete_sweep"
-            color="kobo-3"
-            class="q-ml-xs"
-            @click.stop="openBulkDeleteArchivedDialog"
+      <div v-for="group in projectGroups" :key="group.path" :class="{ 'wl-project-group': !flatten }"
+        :role="flatten ? undefined : 'group'" :aria-label="flatten ? undefined : group.name">
+        <h3 v-if="!flatten" class="wl-project-label" :title="group.path">
+          <q-icon name="folder" size="16px" :color="group.color ?? 'kobo-3'" aria-hidden="true" />
+          <span class="ellipsis">{{ group.name }}</span>
+        </h3>
+        <div v-for="section in group.sections" :key="section.id" :data-section="section.id" class="wl-group q-mt-xs">
+          <div
+            class="wl-group-header row items-center q-px-md q-py-xs cursor-pointer non-selectable"
+            role="group"
+            tabindex="0"
+            :aria-expanded="section.open"
+            :aria-labelledby="`${drawerId}-label-${section.key} ${drawerId}-count-${section.key}`"
+            @click="toggleSection(section.key, section.id)"
+            @keydown.enter.self.prevent="toggleSection(section.key, section.id)"
+            @keydown.space.self.prevent="toggleSection(section.key, section.id)"
           >
-            <q-tooltip>{{ $t('workspaceList.deleteArchivedDialog.tooltip') }}</q-tooltip>
-          </q-btn>
-        </div>
+            <q-icon :name="section.open ? 'expand_more' : 'chevron_right'" size="xs" :color="section.iconColor" />
+            <q-icon v-if="section.id === 'archived'" name="inventory_2" size="xs" color="kobo-3" class="q-ml-xs" />
+            <span :id="`${drawerId}-label-${section.key}`" class="text-caption text-weight-bold q-ml-xs" :class="`text-${section.textColor}`">
+              {{ $t(section.label) }}
+            </span>
+            <q-badge
+              :id="`${drawerId}-count-${section.key}`"
+              :label="section.count"
+              :color="section.badgeColor"
+              :text-color="section.badgeText"
+              class="q-ml-auto"
+              style="font-size: 10px;"
+            />
+            <q-btn
+              v-if="section.id === 'archived' && section.count" flat dense round size="xs" icon="delete_sweep"
+              color="kobo-3" class="q-ml-xs" :aria-label="$t('workspaceList.deleteArchivedDialog.tooltip')"
+              @click.stop="openBulkDeleteArchivedDialog(section.roots)"
+            >
+              <q-tooltip>{{ $t('workspaceList.deleteArchivedDialog.tooltip') }}</q-tooltip>
+            </q-btn>
+          </div>
 
-        <div v-show="archivedExpanded || archivedAutoExpanded">
-          <WorkspaceCard
-            v-for="ws in filteredArchived"
-            :key="ws.id"
-            :workspace="ws"
-            variant="archived"
-            :selected="ws.id === store.selectedWorkspaceId"
-            :show-project-chip="flatten"
-            border-color="var(--kobo-border)"
-            @select="selectWorkspace"
-                :multi-selected="selectedIds.includes(ws.id)"
-                :selection-mode="bulkSelection.length > 0"
-                @toggle-selection="toggleBulkSelection"
-            @rename="renameWorkspace"
-            @edit-description="editDescription"
-            @copy-path="copyWorktreePath"
-            @copy-id="copyWorkspaceId"
-            @open-editor="openInEditor"
-            @open-file-manager="openInFileManager"
-            @run-setup="runSetupScript"
-            @toggle-favorite="onToggleFavorite"
-            @manage-tags="onManageTags"
-            @notifications="onNotifications"
-            @duplicate="onDuplicate"
-            @archive="onArchiveClick"
-            @unarchive="onUnarchiveClick"
-            @purge-worktree="onPurgeWorktreeClick"
-            @restore-worktree="(ws) => restoreWorktree(ws.id)"
-            @delete="openDeleteDialog"
-          />
+          <!-- Dashboard actions target mounted cards, including those inside a folded section. -->
+          <div :hidden="!section.open">
+            <WorkspaceTreeBranch
+              v-for="root in section.roots" :key="root.workspace.id" :branch="root"
+              :collapsed="collapsedBranches" @expanded="setBranchExpanded"
+              :query="section.id === 'archived' && !searchArchived ? '' : searchQuery"
+            >
+              <template #default="{ node: { workspace: ws, variant } }">
+                <WorkspaceCard
+                  :workspace="ws"
+                  :variant="variant"
+                  :selected="ws.id === store.selectedWorkspaceId"
+                  :show-project-chip="flatten || ws.projectPath !== group.path"
+                  :border-color="variant === 'attention' ? attentionBorderColor(ws) : cardBorders[variant]"
+                  :multi-selected="selectedIds.includes(ws.id)"
+                  :selection-mode="bulkSelection.length > 0"
+                  @select="selectWorkspace"
+                  @toggle-selection="toggleBulkSelection"
+                  @rename="renameWorkspace"
+                  @edit-description="editDescription"
+                  @copy-path="copyWorktreePath"
+                  @copy-id="copyWorkspaceId"
+                  @open-editor="openInEditor"
+                  @open-file-manager="openInFileManager"
+                  @run-setup="runSetupScript"
+                  @toggle-favorite="onToggleFavorite"
+                  @manage-tags="onManageTags"
+                  @notifications="onNotifications"
+                  @duplicate="onDuplicate"
+                  @archive="onArchiveClick"
+                  @unarchive="onUnarchiveClick"
+                  @purge-worktree="onPurgeWorktreeClick"
+                  @restore-worktree="(ws) => restoreWorktree(ws.id)"
+                  @delete="openDeleteDialog"
+                />
+              </template>
+            </WorkspaceTreeBranch>
+          </div>
         </div>
       </div>
 
@@ -573,7 +263,7 @@
 
       <!-- Empty state -->
       <div
-        v-else-if="filteredNeedsAttention.length === 0 && filteredRunning.length === 0 && filteredIdle.length === 0 && filteredArchived.length === 0"
+        v-else-if="bulkVisibleWorkspaces.length === 0"
         class="q-pa-lg text-center text-kobo-3 text-caption"
       >
         <template v-if="store.loading">{{ $t('common.loading') }}</template>
@@ -801,7 +491,9 @@ import WorkspaceGroupMessageDialog from 'src/components/WorkspaceGroupMessageDia
 import WorkspaceNotificationsDialog from 'src/components/WorkspaceNotificationsDialog.vue'
 import WorkspaceSortMenu from 'src/components/WorkspaceSortMenu.vue'
 import WorkspaceTagFilterMenu from 'src/components/WorkspaceTagFilterMenu.vue'
+import WorkspaceTreeBranch from 'src/components/WorkspaceTreeBranch.vue'
 import { useIsMobile } from 'src/composables/use-is-mobile'
+import { useWorkspaceFamilyActions } from 'src/composables/use-workspace-family-actions'
 import { useWorktreeRestore } from 'src/composables/use-worktree-restore'
 import { useDevServerStore } from 'src/stores/dev-server'
 import { useLayoutStore } from 'src/stores/layout'
@@ -813,7 +505,6 @@ import { useWorkspaceStore } from 'src/stores/workspace'
 import { apiFetchOk, apiFetchResponse, apiFetchResponseForStatus, apiResponseError } from 'src/utils/api'
 import { canReceiveGroupMessage } from 'src/utils/group-message-recipients'
 import { DEFAULT_TOAST_TIMEOUT_MS } from 'src/utils/notification-timeout'
-import type { ProjectColor } from 'src/utils/project-color'
 import { projectNameForPath } from 'src/utils/project-color'
 import { isWorkspacePane } from 'src/utils/split-workspace'
 import { markInternalSprintTarget } from 'src/utils/sprint-navigation'
@@ -821,7 +512,14 @@ import { getDrawerAttentionReasons } from 'src/utils/workspace-attention'
 import { parseWorkspaceSort, sortWorkspaces, WORKSPACE_SORT_KEY } from 'src/utils/workspace-sort'
 import { isBusyStatus } from 'src/utils/workspace-status'
 import { collectTags, matchesTags, parseTagFilter } from 'src/utils/workspace-tag-filter'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import {
+  buildWorkspaceTree,
+  type DrawerSection,
+  drawerSections,
+  type WorkspaceNode,
+  workspaceFamilyProjectPaths,
+} from 'src/utils/workspace-tree'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { isNavigationFailure, NavigationFailureType, useRouter } from 'vue-router'
 
@@ -829,6 +527,7 @@ const { t, locale } = useI18n()
 const $q = useQuasar()
 const store = useWorkspaceStore()
 const sprints = useSprintStore()
+const { handleFamilyAction } = useWorkspaceFamilyActions()
 const { restoreWorktree } = useWorktreeRestore()
 const wsStore = useWebSocketStore()
 const devServerStore = useDevServerStore()
@@ -985,7 +684,7 @@ watch(workspaceSort, (value) => {
     // Sorting remains available when browser storage is full or restricted.
   }
 })
-function sorted(workspaces: Workspace[], query = searchQuery.value): Workspace[] {
+function sorted(workspaces: Workspace[], query = searchQuery.value, keepSelected = true): Workspace[] {
   const result = sortWorkspaces(workspaces, workspaceSort.value, {
     liveness: store.agentLiveness,
     snapshots: store.prSnapshots,
@@ -998,7 +697,7 @@ function sorted(workspaces: Workspace[], query = searchQuery.value): Workspace[]
     locale: locale.value,
     query,
   })
-  const selected = workspaces.find((workspace) => workspace.id === store.selectedWorkspaceId)
+  const selected = keepSelected && workspaces.find((workspace) => workspace.id === store.selectedWorkspaceId)
   if (selected && !result.some((workspace) => workspace.id === selected.id)) result.push(selected)
   return result
 }
@@ -1093,96 +792,97 @@ function onDuplicate(ws: Workspace): void {
   void router.push({ name: 'create', query: { from: ws.id } })
 }
 
-interface ProjectGroup {
-  projectPath: string
-  projectName: string
-  projectColor: ProjectColor | null
-  workspaces: Workspace[]
+// Keep folds by workspace id when activity moves a family into another section.
+const collapsedBranches = reactive(new Set<string>())
+function setBranchExpanded(id: string, expanded: boolean) {
+  if (expanded) collapsedBranches.delete(id)
+  else collapsedBranches.add(id)
 }
-
-function groupByProject(workspaces: Workspace[]): ProjectGroup[] {
-  const groups = new Map<string, Workspace[]>()
-  for (const ws of workspaces) {
-    const key = ws.projectPath
-    if (!groups.has(key)) groups.set(key, [])
-    groups.get(key)!.push(ws)
-  }
-  return [...groups.entries()].map(([path, wsList]) => ({
-    projectPath: path,
-    projectName: projectNameForPath(path),
-    projectColor: settingsStore.getProjectByPath(path)?.color ?? null,
-    workspaces: wsList,
-  }))
-}
-
-// Recherche approximative sur TOUS les champs que la carte affiche — nom,
-// branche, description, étiquettes, projet — et plus seulement sur le nom en
-// sous-chaîne exacte. Le tri choisi est appliqué après le filtrage, puis
-// conservé à l’intérieur de chaque groupe de projets.
-const filteredNeedsAttention = computed(() => sorted(store.needsAttention.filter(passesFilters)))
-
-const filteredRunning = computed(() => sorted(store.running.filter(passesFilters)))
-
-const filteredIdle = computed(() => sorted(store.idle.filter(passesFilters)))
-
-const groupedNeedsAttention = computed(() => groupByProject(filteredNeedsAttention.value))
-const groupedRunning = computed(() => groupByProject(filteredRunning.value))
-const groupedIdle = computed(() => groupByProject(filteredIdle.value))
 
 const flatten = computed(() => settingsStore.global.flattenWorkspaceList ?? false)
-
-// Flat lists must keep the selected sort order, NOT
-// the project-grouped order. Deriving these from `groupedX` would re-sort by
-// project — making "flat list" still look grouped, just without the headers.
-const flatNeedsAttention = computed(() => filteredNeedsAttention.value)
-const flatRunning = computed(() => filteredRunning.value)
-const flatIdle = computed(() => filteredIdle.value)
-
-// Archived list filtered by the search query when `searchArchived` is ON,
-// and by `favoritesOnly` whenever it's ON. With both toggles OFF and an
-// empty query, returns the full archived list in the selected order.
-const filteredArchived = computed(() => {
-  // `searchArchived` OFF ⇒ la requête n'affecte pas cette section (comportement
-  // d'origine). ON ⇒ même moteur approximatif que les sections actives.
-  const base = store.archived
-  return sorted(base.filter(passesFilters), searchArchived.value ? searchQuery.value : '')
+const variants = computed(() => {
+  const result = new Map<string, DrawerSection>()
+  for (const ws of store.needsAttention) result.set(ws.id, 'attention')
+  for (const ws of store.running) result.set(ws.id, 'running')
+  for (const ws of store.idle) result.set(ws.id, 'idle')
+  return result
 })
-
-// Auto-expand the archived section when the user toggles `searchArchived`
-// ON and types a query that matches archived workspaces — surfaces matches
-// without a manual click. Empty query or zero matches → no auto-expand
-// (header stays collapsed unless the user clicks it).
-const archivedAutoExpanded = computed(
-  () =>
-    (searchArchived.value && searchQuery.value.length > 0 && filteredArchived.value.length > 0) ||
-    filteredArchived.value.some((w) => w.id === store.selectedWorkspaceId),
+const filteredArchived = computed(() =>
+  sorted(store.archived.filter(passesFilters), searchArchived.value ? searchQuery.value : ''),
 )
+const bulkVisibleWorkspaces = computed(() => [
+  ...sorted(store.workspaces.filter((ws) => variants.value.has(ws.id) && passesFilters(ws))),
+  ...filteredArchived.value,
+])
+const cardBorders = {
+  running: 'var(--kobo-success)',
+  idle: 'var(--kobo-border-strong)',
+  archived: 'var(--kobo-border)',
+}
+const sectionStyles = {
+  attention: {
+    label: 'workspaceList.needsAttention',
+    iconColor: 'red-5',
+    textColor: 'red-5',
+    badgeColor: 'red-9',
+    badgeText: 'white',
+  },
+  running: {
+    label: 'workspaceList.running',
+    iconColor: 'green-5',
+    textColor: 'green-4',
+    badgeColor: 'green-9',
+    badgeText: 'white',
+  },
+  idle: {
+    label: 'workspaceList.idle',
+    iconColor: 'kobo-3',
+    textColor: 'kobo-3',
+    badgeColor: 'kobo-hover',
+    badgeText: 'kobo-2',
+  },
+  archived: {
+    label: 'workspaceList.archived',
+    iconColor: 'kobo-3',
+    textColor: 'kobo-3',
+    badgeColor: 'kobo-surface-2',
+    badgeText: 'kobo-2',
+  },
+}
+const drawerId = useId()
+const expandedSections = reactive(new Map<string, boolean>())
+const familyProjects = computed(() =>
+  flatten.value ? null : workspaceFamilyProjectPaths([...store.archived, ...store.workspaces]),
+)
+const tree = computed(() =>
+  buildWorkspaceTree(bulkVisibleWorkspaces.value, variants.value, store.selectedWorkspaceId, familyProjects.value),
+)
+const projectGroups = computed(() => {
+  const groups = Array.from(tree.value, ([path, sections]) => ({
+    path,
+    name: path ? projectNameForPath(path) : '',
+    color: settingsStore.getProjectByPath(path)?.color,
+    sections: drawerSections.flatMap((id) => {
+      const section = sections.get(id)
+      if (!section) return []
+      const key = `${id}-${encodeURIComponent(path)}`
+      const open =
+        (expandedSections.get(key) ?? id !== 'archived') ||
+        section.selected ||
+        (id === 'archived' && searchArchived.value && !!searchQuery.value)
+      return [{ id, key, open, ...section, ...sectionStyles[id] }]
+    }),
+  }))
+  return groups.sort((a, b) => a.name.localeCompare(b.name, locale.value) || a.path.localeCompare(b.path))
+})
 
 const totalCount = computed(() => store.workspaces.filter(inSprint).length)
 const runningCount = computed(() => store.running.filter(inSprint).length)
 
-const attentionExpanded = ref(true)
-const runningExpanded = ref(true)
-const idleExpanded = ref(true)
-const archivedExpanded = ref(false)
-
-function toggleAttention() {
-  attentionExpanded.value = !attentionExpanded.value
-}
-
-function toggleRunning() {
-  runningExpanded.value = !runningExpanded.value
-}
-
-function toggleIdle() {
-  idleExpanded.value = !idleExpanded.value
-}
-
-async function toggleArchived() {
-  archivedExpanded.value = !archivedExpanded.value
-  if (archivedExpanded.value && !store.archivedLoaded) {
-    await store.fetchArchivedWorkspaces()
-  }
+async function toggleSection(key: string, id: DrawerSection) {
+  const open = !(expandedSections.get(key) ?? id !== 'archived')
+  expandedSections.set(key, open)
+  if (id === 'archived' && open && !store.archivedLoaded) await store.fetchArchivedWorkspaces()
 }
 
 // Delete dialog state
@@ -1207,9 +907,11 @@ const bulkDeleteLocalBranch = ref(false)
 const bulkDeleteRemoteBranch = ref(false)
 const bulkDeleting = ref(false)
 
-function openDeleteDialog(ws: Workspace, event: Event) {
+async function openDeleteDialog(ws: Workspace, event: Event) {
   event.stopPropagation()
-  deleteTarget.value = ws
+  const target = { ...ws }
+  if ((await handleFamilyAction('delete', [target], { deleteLocalBranch: true })).handled) return
+  deleteTarget.value = target
   deleteLocalBranch.value = true
   deleteRemoteBranch.value = false
   deleteConfirmBranch.value = ''
@@ -1234,6 +936,9 @@ async function confirmDelete() {
     const { warnings } = await store.deleteWorkspace(deletedId, {
       deleteLocalBranch: deleteLocalBranch.value,
       deleteRemoteBranch: deleteRemoteBranch.value,
+      confirmationBranch: deleteTarget.value.workingBranch,
+      expectedArchivedAt: deleteTarget.value.archivedAt,
+      expectedSprintId: deleteTarget.value.sprintId ?? null,
     })
     wsStore.unsubscribe(deletedId)
     deleteDialog.value = false
@@ -1275,27 +980,17 @@ async function confirmDelete() {
   }
 }
 
-function openBulkDeleteArchivedDialog() {
-  // The button is only rendered when filteredArchived is non-empty, so the
-  // archived list is already loaded here — no extra fetch needed.
-  bulkDeleteTargets.value = sortWorkspaces(
-    store.archived.filter(
-      (w) => inSprint(w) && (!favoritesOnly.value || w.favoritedAt !== null) && matchesTags(w, tagFilter.value),
-    ),
-    workspaceSort.value,
-    {
-      liveness: store.agentLiveness,
-      snapshots: store.prSnapshots,
-      quotaBackoffReasons: Object.fromEntries(
-        Object.entries(store.pendingQuotaBackoffs).map(([id, backoff]) => [
-          id,
-          backoff.reason === 'transient' ? 'transient' : 'quota',
-        ]),
-      ),
-      locale: locale.value,
-      query: searchArchived.value ? searchQuery.value : '',
-    },
-  ).map((workspace) => ({ ...workspace }))
+async function openBulkDeleteArchivedDialog(roots: WorkspaceNode[]) {
+  const nodes = [...roots]
+  for (const node of nodes) {
+    for (const child of node.children) nodes.push(child)
+  }
+  const candidates = nodes
+    .map((node) => node.workspace)
+    .filter((w) => (!favoritesOnly.value || w.favoritedAt !== null) && matchesTags(w, tagFilter.value))
+  const targets = sorted(candidates, searchArchived.value ? searchQuery.value : '', false).map((ws) => ({ ...ws }))
+  if (!targets.length || (await handleFamilyAction('delete', targets, { archivedOnly: true })).handled) return
+  bulkDeleteTargets.value = targets
   bulkDeleteLocalBranch.value = false
   bulkDeleteRemoteBranch.value = false
   bulkDeleteConfirmCount.value = ''
@@ -1382,6 +1077,7 @@ async function confirmBulkDeleteArchived() {
 async function onArchiveClick(ws: Workspace, event: Event) {
   event.stopPropagation()
   try {
+    if ((await handleFamilyAction('archive', [ws])).handled) return
     await store.archiveWorkspace(ws.id)
     // store.archiveWorkspace already cleared selectedWorkspaceId if it matched ws.id
     if (store.selectedWorkspaceId === null) {
@@ -1391,10 +1087,6 @@ async function onArchiveClick(ws: Workspace, event: Event) {
     // subscription is kept so that if the user unarchives from another tab,
     // this tab receives the event and refetches.
 
-    // L'archivage est RÉVERSIBLE : la règle du projet interdit donc de le
-    // barrer d'un dialogue. Mais il faisait disparaître le workspace de la
-    // liste sans le moindre signal. Une notification avec une action
-    // « Annuler » respecte les deux exigences.
     $q.notify({
       type: 'info',
       message: t('workspaceList.archivedToast', { name: ws.name }),
@@ -1492,12 +1184,6 @@ async function onUnarchiveClick(ws: Workspace, event: Event) {
 }
 
 const selectedIds = ref<string[]>([])
-const bulkVisibleWorkspaces = computed(() => [
-  ...filteredNeedsAttention.value,
-  ...filteredRunning.value,
-  ...filteredIdle.value,
-  ...filteredArchived.value,
-])
 const bulkSelection = computed(() =>
   selectedIds.value.flatMap((id) => {
     const ws = bulkVisibleWorkspaces.value.find((item) => item.id === id)
@@ -1562,18 +1248,15 @@ function selectWorkspace(id: string) {
   if (isDrawerCollapsed.value) layout.setLeft(false)
 }
 
-/**
- * Roving focus across every rendered card. Reading the DOM rather than keeping
- * an index in sync is deliberate: the four groups can collapse and the flatten
- * setting can reshuffle the rows at any time, so the DOM order is the only
- * ordering that is always right.
- */
-function moveFocus(delta: number) {
-  const cards = Array.from(document.querySelectorAll<HTMLElement>('.workspace-list [data-testid="workspace-card"]'))
-  if (cards.length === 0) return
-  const current = cards.indexOf(document.activeElement as HTMLElement)
-  const next = current === -1 ? 0 : (current + delta + cards.length) % cards.length
-  cards[next]?.focus()
+function moveFocus(event: KeyboardEvent, delta: number) {
+  const list = event.currentTarget as HTMLElement
+  const rows = Array.from(
+    list.querySelectorAll<HTMLElement>('[data-testid="workspace-card"], .wl-children-toggle'),
+  ).filter((row) => !row.closest('[hidden]'))
+  if (!rows.length) return
+  const current = rows.indexOf(document.activeElement as HTMLElement)
+  const next = current === -1 ? 0 : (current + delta + rows.length) % rows.length
+  rows[next]?.focus()
 }
 
 function copyWorktreePath(ws: Workspace) {
@@ -1823,24 +1506,24 @@ onBeforeUnmount(() => {
   }
 }
 
-// wl-group: margin-top moved to template (q-mt-xs)
-
-.wl-group-header {
-  &:hover {
-    background-color: rgba(255, 255, 255, 0.03);
-  }
+.wl-group-header:hover {
+  background: var(--kobo-hover);
 }
 
-.wl-project-group {
-  & + .wl-project-group {
-    margin-top: 6px;
-  }
+.wl-project-group + .wl-project-group {
+  margin-top: var(--kobo-space-md);
+  border-top: 1px solid var(--kobo-border);
 }
 
 .wl-project-label {
   display: flex;
   align-items: center;
-  padding-bottom: 2px;
-  font-size: 11px;
+  gap: var(--kobo-space-sm);
+  margin: 0;
+  padding: var(--kobo-space-sm) var(--kobo-space-md) 0;
+  color: var(--kobo-text);
+  font-size: 1rem;
+  font-weight: 600;
+  line-height: 1.5;
 }
 </style>

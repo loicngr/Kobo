@@ -39,6 +39,7 @@
 import { useQuasar } from 'quasar'
 import ActionAvailability from 'src/components/ActionAvailability.vue'
 import StartReviewDialog from 'src/components/StartReviewDialog.vue'
+import { useWorkspaceFamilyActions } from 'src/composables/use-workspace-family-actions'
 import { useParallelReviewStore } from 'src/stores/parallel-review'
 import { useWebSocketStore } from 'src/stores/websocket'
 import { useWorkspaceStore, type Workspace } from 'src/stores/workspace'
@@ -57,6 +58,7 @@ const emit = defineEmits<{ clear: []; completed: [ids: string[]]; message: [ids:
 const { t } = useI18n()
 const $q = useQuasar()
 const store = useWorkspaceStore()
+const { handleFamilyAction } = useWorkspaceFamilyActions()
 const websocket = useWebSocketStore()
 const router = useRouter()
 const busy = ref(false)
@@ -98,7 +100,11 @@ const actions = [
 ] as const
 type Action = (typeof actions)[number]['id']
 
-function choose(action: Action) {
+function showProgress(index: number, total: number, name: string) {
+  progress.value = `${index}/${total} · ${name}`
+}
+
+async function choose(action: Action) {
   if (busy.value) return
   const targets = props.workspaces.map((ws) => ({ ...ws }))
   if (!targets.length) return
@@ -114,6 +120,19 @@ function choose(action: Action) {
     reviewTargets.value = targets
     reviewOpen.value = true
     return
+  }
+  if (action === 'archive' || action === 'delete') {
+    busy.value = true
+    progress.value = t('common.loading')
+    try {
+      const { handled, completedIds } = await handleFamilyAction(action, targets, { onProgress: showProgress })
+      if (handled) {
+        if (completedIds.length) emit('completed', completedIds)
+        return
+      }
+    } finally {
+      busy.value = false
+    }
   }
   if (['delete', 'purge', 'setup', 'merge', 'rebase'].includes(action)) {
     const branches = targets.map((ws) => ws.workingBranch).join('\n')
@@ -156,7 +175,7 @@ async function run(action: Action, targets: Workspace[], review?: StartReviewReq
   const warnings: string[] = []
   try {
     for (const [index, ws] of targets.entries()) {
-      progress.value = `${index + 1}/${targets.length} · ${ws.name}`
+      showProgress(index + 1, targets.length, ws.name)
       try {
         const current = [...store.workspaces, ...store.archived].find((item) => item.id === ws.id)
         if (!current || current.workingBranch !== ws.workingBranch || current.sourceBranch !== ws.sourceBranch)

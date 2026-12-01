@@ -105,6 +105,13 @@ import { TaskValidationError, type UpdateTaskMutation } from '../services/task-m
 import * as terminalService from '../services/terminal-service.js'
 import * as wakeupService from '../services/wakeup-service.js'
 import * as wsService from '../services/websocket-service.js'
+import {
+  getWorkspaceFamily,
+  validFamilyMutation,
+  WorkspaceFamilyConflictError,
+  type WorkspaceFamilyMutation,
+  withConfirmedWorkspaceFamily,
+} from '../services/workspace-family-service.js'
 import * as permissionPolicyService from '../services/workspace-permission-policy-service.js'
 import type { AgentPermissionMode, Workspace, WorkspaceStatus } from '../services/workspace-service.js'
 import * as workspaceService from '../services/workspace-service.js'
@@ -140,7 +147,28 @@ function workspaceErrorStatus(err: unknown): 409 | 500 {
 }
 
 /** Hono sub-router for workspace CRUD, tasks, agents, Git and PR creation. */
-const app = new Hono<{ Bindings: { workspaceMcp?: boolean } }>()
+const app = new Hono<{
+  Bindings: { workspaceMcp?: boolean; managedWorkspaceId?: string; visibleWorkspaceIds?: string[] }
+}>()
+
+app.post('/family-preview', async (c) => {
+  const body = await c.req.json().catch(() => null)
+  const ids = body?.workspaceIds
+  if (
+    !Array.isArray(ids) ||
+    !ids.length ||
+    ids.some((id) => typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,200}$/.test(id))
+  ) {
+    return c.json({ error: 'Expected a non-empty array of workspace IDs' }, 400)
+  }
+  try {
+    const members = getWorkspaceFamily(ids)
+    if (!members) return c.json({ error: 'One or more selected workspaces were not found' }, 404)
+    return c.json({ members })
+  } catch (error) {
+    return c.json({ error: error instanceof Error ? error.message : 'Workspace family preview failed' }, 500)
+  }
+})
 
 // Transfers reserve the writer across multiple HTTP requests and engine invocations.
 app.use('/:id/*', async (c, next) => {
@@ -333,6 +361,8 @@ async function rollbackFailedCreation(
     const warnings = await deleteWorkspaceWithSideEffects(workspace, {
       deleteLocalBranch: opts.deleteLocalBranch,
       removeWorktree: opts.removeWorktree,
+      // Roll back only the row created by this request.
+      confirmParentOnly: true,
       // Nothing was ever pushed at this point in the creation flow.
       deleteRemoteBranch: false,
     })
@@ -1164,7 +1194,17 @@ app.post('/', workspaceCreationMaintenance, migrationGuard, creationBodyLimit, a
         }
       }
 
+      const parentWorkspaceId = c.env?.managedWorkspaceId
+      if (parentWorkspaceId) {
+        const parent = workspaceService.getWorkspace(parentWorkspaceId)
+        if (!parent || parent.archivedAt || parent.worktreePurgedAt || isWorkspaceLifecycleBusy(parentWorkspaceId)) {
+          const message = 'Parent workspace is unavailable for child creation'
+          emitCreateFailed(creationId, 'create-record', message)
+          return c.json({ error: message, step: 'create-record' }, 409)
+        }
+      }
       let workspace = workspaceService.createWorkspace({
+        parentWorkspaceId,
         name: body.name,
         projectPath: body.projectPath,
         sourceBranch: body.sourceBranch,
@@ -1603,6 +1643,8 @@ app.post('/', workspaceCreationMaintenance, migrationGuard, creationBodyLimit, a
 
       brainstormPrompt += `\n## Workspace context\n\nBranch: ${workingBranch}\nSource branch: ${body.sourceBranch}\nIMPORTANT: When authorized to create a pull request or merge request, target the source branch ${body.sourceBranch}.\n`
       brainstormPrompt += `\nWorking directory: ${worktreePath}\n`
+      if (workspace.parentWorkspaceId)
+        brainstormPrompt += `\nUse get_workspace_info to identify the parent of this workspace. Pass its parentWorkspaceId to list_workspaces as parent_workspace_id to find siblings. When coordination is needed and the session permits it, use send_workspace_message with the recipient's workspace ID.\n`
 
       if (notionFilePath) {
         brainstormPrompt += `\nNotion ticket: ${body.notionUrl}`
@@ -1848,6 +1890,8 @@ Once the brainstorming + planning steps above are complete and you have a saved 
     // returns 500 without demolishing a worktree that already has an agent
     // working in it. Failures before this line still roll back in full.
     createdWorkspace = null
+    // Other browsers cannot subscribe to this workspace until it appears in their list.
+    wsService.broadcastAll('workspace:created', { workspaceId: workspace.id })
 
     // Return created workspace with tasks
     const workspaceWithTasks = workspaceService.getWorkspaceWithTasks(workspace.id)
@@ -3765,32 +3809,44 @@ app.post('/:id/archive', migrationGuard, async (c) => {
       return c.json({ error: 'Already archived' }, 400)
     }
 
+    const raw = await c.req.text()
+    let options: WorkspaceFamilyMutation
     try {
-      assertAgentStopped(await agentManager.stopAgentAndWait(id, undefined, 'archive'))
-    } catch (err) {
-      console.error(`[workspaces] stopAgentAndWait during archive failed for '${id}':`, err)
-      throw err
+      options = raw ? JSON.parse(raw) : {}
+    } catch {
+      return c.json({ error: 'Invalid JSON body' }, 400)
     }
+    if (!options || typeof options !== 'object' || Array.isArray(options) || !validFamilyMutation(options))
+      return c.json({ error: 'Invalid family confirmation' }, 400)
+    return await withConfirmedWorkspaceFamily(id, options, c.env?.visibleWorkspaceIds, async () => {
+      try {
+        assertAgentStopped(await agentManager.stopAgentAndWait(id, undefined, 'archive'))
+      } catch (err) {
+        console.error(`[workspaces] stopAgentAndWait during archive failed for '${id}':`, err)
+        throw err
+      }
 
-    try {
-      await devServerService.stopDevServer(id)
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err)
-      console.error(`[workspaces] stopDevServer during archive failed: ${message}`)
-      throw err
-    }
+      try {
+        await devServerService.stopDevServer(id)
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err)
+        console.error(`[workspaces] stopDevServer during archive failed: ${message}`)
+        throw err
+      }
 
-    await terminalService.destroyTerminal(id)
+      await terminalService.destroyTerminal(id)
 
-    const updated = workspaceService.archiveWorkspace(id)
+      const updated = workspaceService.archiveWorkspace(id)
 
-    wsService.emitEphemeral(id, 'workspace:archived', { workspace: updated })
+      wsService.emitEphemeral(id, 'workspace:archived', { workspace: updated })
 
-    // Run the project's archive script (best-effort — never blocks the archive).
-    archiveScriptService.onWorkspaceArchived(id)
+      // Run the project's archive script (best-effort — never blocks the archive).
+      archiveScriptService.onWorkspaceArchived(id)
 
-    return c.json(updated)
+      return c.json(updated)
+    })
   } catch (err) {
+    if (err instanceof WorkspaceFamilyConflictError) return c.json({ error: err.message, code: err.code }, 409)
     const message = err instanceof Error ? err.message : String(err)
     return c.json({ error: message }, workspaceErrorStatus(err))
   }
@@ -3902,7 +3958,8 @@ async function deleteWorkspaceWithSideEffects(
     confirmationBranch?: string
     expectedArchivedAt?: string | null
     expectedSprintId?: string | null
-  },
+  } & WorkspaceFamilyMutation,
+  visibleWorkspaceIds?: string[],
 ): Promise<string[]> {
   return withWorkspaceLifecycleGuard(workspace.id, async () => {
     const current = workspaceService.getWorkspace(workspace.id)
@@ -3918,7 +3975,9 @@ async function deleteWorkspaceWithSideEffects(
     if (workspace.archivedAt && !current.archivedAt) {
       throw new Error('Workspace was unarchived while deletion was pending. Retry from its current state.')
     }
-    return deleteWorkspaceWithSideEffectsUnlocked(current, opts)
+    return withConfirmedWorkspaceFamily(workspace.id, opts, visibleWorkspaceIds, () =>
+      deleteWorkspaceWithSideEffectsUnlocked(current, opts),
+    )
   })
 }
 
@@ -4026,11 +4085,8 @@ async function deleteWorkspaceWithSideEffectsUnlocked(
   // Delete workspace from DB (cascades to tasks, sessions, events)
   workspaceService.deleteWorkspace(workspace.id)
 
-  // Announce the deletion so any other tab with this workspace open (or a
-  // live terminal attached to it) can react — mirrors workspace:archived's
-  // cross-tab-sync purpose. Ephemeral: a deleted workspace has no future
-  // ws_events history to replay, so persisting this would be pointless.
-  wsService.emitEphemeral(workspace.id, 'workspace:deleted', { workspaceId: workspace.id })
+  // An archived parent may have visible children even in a tab that never subscribed to it.
+  wsService.emitEphemeral(workspace.id, 'workspace:deleted', { workspaceId: workspace.id }, undefined, 'all')
   wsService.broadcastAll('pins:changed', { workspaceId: workspace.id })
 
   return warnings
@@ -4086,10 +4142,12 @@ app.delete('/archived', migrationGuard, async (c) => {
       try {
         const snapshot = body.snapshots?.find((item) => item.id === workspace.id)
         warnings.push(
-          ...(await deleteWorkspaceWithSideEffects(
-            workspace,
-            snapshot ? { ...body, expectedArchivedAt: snapshot.archivedAt, expectedSprintId: snapshot.sprintId } : body,
-          )),
+          ...(await deleteWorkspaceWithSideEffects(workspace, {
+            deleteLocalBranch: body.deleteLocalBranch,
+            deleteRemoteBranch: body.deleteRemoteBranch,
+            expectedArchivedAt: snapshot?.archivedAt,
+            expectedSprintId: snapshot?.sprintId,
+          })),
         )
         deleted++
         deletedIds.push(workspace.id)
@@ -4125,7 +4183,7 @@ app.delete('/:id', migrationGuard, async (c) => {
       confirmationBranch?: string
       expectedArchivedAt?: string | null
       expectedSprintId?: string | null
-    }
+    } & WorkspaceFamilyMutation
     try {
       body = text ? JSON.parse(text) : {}
     } catch {
@@ -4135,6 +4193,7 @@ app.delete('/:id', migrationGuard, async (c) => {
       !body ||
       typeof body !== 'object' ||
       Array.isArray(body) ||
+      !validFamilyMutation(body) ||
       (body.expectedArchivedAt !== undefined &&
         body.expectedArchivedAt !== null &&
         typeof body.expectedArchivedAt !== 'string') ||
@@ -4144,7 +4203,7 @@ app.delete('/:id', migrationGuard, async (c) => {
     )
       return c.json({ error: 'Invalid request body' }, 400)
 
-    const warnings = await deleteWorkspaceWithSideEffects(workspace, body)
+    const warnings = await deleteWorkspaceWithSideEffects(workspace, body, c.env?.visibleWorkspaceIds)
 
     // When everything worked cleanly we keep the legacy 204 response so
     // existing clients aren't surprised by a JSON body. Warnings promote the
@@ -4156,6 +4215,7 @@ app.delete('/:id', migrationGuard, async (c) => {
   } catch (err) {
     if (
       err instanceof WorkspaceLifecycleBusyError ||
+      err instanceof WorkspaceFamilyConflictError ||
       err instanceof WorkspaceBranchConfirmationError ||
       err instanceof WorkspaceSnapshotConflictError
     )
