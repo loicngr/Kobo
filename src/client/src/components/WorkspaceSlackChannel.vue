@@ -55,16 +55,44 @@
       />
     </q-item-section>
   </q-item>
+  <div v-if="settings.global.slackEnabled && slackChannelId" class="q-px-md q-pb-sm" @click.stop>
+    <details>
+      <summary class="cursor-pointer">{{ t('slack.recover.title') }}</summary>
+      <form class="q-py-sm" @submit.prevent="recover">
+        <q-input v-model="recoveryLink" type="url" required dense :label="t('slack.recover.link')" :disable="recovering" />
+        <q-btn type="submit" flat dense :label="t('slack.recover.submit')" :loading="recovering" :disable="!recoveryLink.trim()" />
+        <div role="status">{{ recoveryResult }}</div>
+      </form>
+    </details>
+    <details @toggle="historyOpen = ($event.target as HTMLDetailsElement).open">
+      <summary class="cursor-pointer">{{ t('slack.history.title') }}</summary>
+      <template v-if="historyOpen">
+        <q-btn flat dense size="sm" icon="refresh" :label="t('common.refresh')" :disable="historyLoading" @click="refreshHistory++" />
+        <div v-if="historyLoading">{{ t('common.loading') }}</div>
+        <div v-else-if="historyError" role="alert">{{ t('slack.history.error') }}</div>
+        <div v-else-if="!history.length">{{ t('slack.history.empty') }}</div>
+        <ul v-else class="q-pl-md text-caption" style="max-height: 16rem; overflow-y: auto">
+          <li v-for="row in history" :key="row.channelId + ':' + row.ts">
+            <a v-if="teamUrl" :href="messageLink(row)" target="_blank" rel="noopener noreferrer" class="text-primary">{{ formatTime(row.at) }}</a>
+            <time v-else :datetime="row.at">{{ formatTime(row.at) }}</time>
+            — {{ t(slackOutcomeKey(row)) }}
+          </li>
+        </ul>
+      </template>
+    </details>
+  </div>
 </template>
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import type { SlackReceipt } from '../../../shared/slack-inbound-outcome'
 import type { SlackQuestionMirror } from '../../../shared/slack-question-mirror'
 import { useSettingsStore } from '../stores/settings'
 import { type SlackChannel, useSlackStore } from '../stores/slack'
 import { useWorkspaceStore } from '../stores/workspace'
-import { ApiError } from '../utils/api'
+import { ApiError, ApiTimeoutError } from '../utils/api'
+import { slackOutcomeKey } from '../utils/slack-outcome'
 
 const props = defineProps<{
   workspaceId: string
@@ -72,10 +100,88 @@ const props = defineProps<{
   slackQuestionMirror: SlackQuestionMirror
   open: boolean
 }>()
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const settings = useSettingsStore()
 const slack = useSlackStore()
 const workspaceStore = useWorkspaceStore()
+
+const historyOpen = ref(false)
+const historyLoading = ref(false)
+const historyError = ref(false)
+const refreshHistory = ref(0)
+const recoveryLink = ref('')
+const recoveryResult = ref('')
+const recovering = ref(false)
+let recoveryVersion = 0
+watch(
+  () => [props.workspaceId, props.slackChannelId],
+  () => {
+    recoveryVersion++
+    recoveryLink.value = ''
+    recoveryResult.value = ''
+    recovering.value = false
+  },
+)
+async function recover() {
+  if (recovering.value || !recoveryLink.value.trim()) return
+  const version = recoveryVersion
+  recovering.value = true
+  recoveryResult.value = ''
+  try {
+    const result = await slack.recoverMention(props.workspaceId, recoveryLink.value.trim())
+    if (version === recoveryVersion) {
+      recoveryResult.value = t(`slack.recover.${result}`)
+      refreshHistory.value++
+    }
+  } catch (error) {
+    if (version === recoveryVersion)
+      recoveryResult.value = error instanceof ApiTimeoutError ? error.message : t('slack.recover.unavailable')
+  } finally {
+    if (version === recoveryVersion) recovering.value = false
+  }
+}
+const history = ref<SlackReceipt[]>([])
+const teamUrl = ref<string | null>(null)
+const formatTime = (at: string) => new Date(at).toLocaleString(locale.value)
+function messageLink(row: SlackReceipt) {
+  if (!teamUrl.value) return undefined
+  const path = `/archives/${encodeURIComponent(row.channelId)}/p${encodeURIComponent(row.ts.replace('.', ''))}`
+  const url = new URL(path, teamUrl.value)
+  if (row.ts !== row.threadTs) url.searchParams.set('thread_ts', row.threadTs)
+  return url.href
+}
+watch(
+  () => [
+    props.open,
+    historyOpen.value,
+    settings.global.slackEnabled,
+    props.workspaceId,
+    props.slackChannelId,
+    refreshHistory.value,
+  ],
+  async (_, __, onCleanup) => {
+    let active = true
+    onCleanup(() => {
+      active = false
+    })
+    history.value = []
+    teamUrl.value = null
+    if (!props.open || !historyOpen.value || !settings.global.slackEnabled || !props.slackChannelId) return
+    historyLoading.value = true
+    historyError.value = false
+    try {
+      const result = await slack.fetchReceipts(props.workspaceId)
+      if (active) {
+        history.value = result.receipts
+        teamUrl.value = result.teamUrl
+      }
+    } catch {
+      if (active) historyError.value = true
+    } finally {
+      if (active) historyLoading.value = false
+    }
+  },
+)
 
 const channels = ref<SlackChannel[]>([])
 const loading = ref(false)

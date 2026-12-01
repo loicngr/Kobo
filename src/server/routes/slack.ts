@@ -2,14 +2,18 @@ import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { isSlackQuestionMirror } from '../../shared/slack-question-mirror.js'
 import { saveSlackCredentials } from '../services/slack/slack-credentials.js'
+import { listSlackReceipts } from '../services/slack/slack-message-store.js'
 import {
   getSlackStatus,
+  getSlackTeamUrl,
   linkSlackChannel,
   listSlackChannels,
   listSlackMembers,
+  recoverSlackMention,
   restartSlack,
   setSlackQuestionMirror,
 } from '../services/slack/slack-service.js'
+import { getWorkspace } from '../services/workspace-service.js'
 import { WorkspaceLifecycleBusyError } from '../utils/workspace-lifecycle-guard.js'
 
 /** Operator routes for the Slack integration. Responses never carry tokens or raw Slack errors. */
@@ -26,6 +30,21 @@ const statusResponse = (c: Context) => {
 }
 
 app.get('/status', statusResponse)
+
+app.get('/workspaces/:id/receipts', (c) => {
+  const id = c.req.param('id')
+  if (!getWorkspace(id)) return c.json({ error: 'Workspace not found' }, 404)
+  return c.json({ receipts: listSlackReceipts(id), teamUrl: getSlackTeamUrl() })
+})
+
+app.post('/workspaces/:id/recover-mention', async (c) => {
+  const body = await c.req.json<{ link?: unknown }>().catch(() => null)
+  try {
+    return c.json({ result: await recoverSlackMention(c.req.param('id'), body?.link) })
+  } catch {
+    return c.json({ error: 'Slack mention recovery is unavailable' }, 503)
+  }
+})
 
 app.put('/credentials', async (c) => {
   const body: unknown = await c.req.json().catch(() => undefined)

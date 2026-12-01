@@ -7,3 +7,9 @@ export interface SlackInboundOutcome {
   outcome: 'delivered' | 'queued' | 'rejected' | 'uncertain' | 'ignored'
   reason?: SlackIgnoreReason
 }
+
+export interface SlackReceipt extends SlackInboundOutcome {
+  channelId: string
+  ts: string
+  threadTs: string
+}

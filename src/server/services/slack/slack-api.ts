@@ -26,6 +26,7 @@ export interface SlackIdentity {
   botUserId: string
   botName: string
   teamName: string
+  teamUrl?: string
 }
 
 /** A button click (`block_actions`). `index` is the button position Kōbō posted, never its label. */
@@ -68,10 +69,12 @@ export interface SlackApi {
   ): Promise<string>
   /** Replaces the buttons and the reply hint of a posted message with one context line. */
   replaceButtons(channelId: string, ts: string, text: string, line: string): Promise<void>
+  setThreadThinking(channelId: string, threadTs: string, thinking: boolean): Promise<void>
   addReaction(channelId: string, ts: string, name: string): Promise<void>
   removeReaction(channelId: string, ts: string, name: string): Promise<void>
   listMembers(): Promise<{ id: string; name: string }[]>
   listChannels(): Promise<{ id: string; name: string }[]>
+  readMessage(channelId: string, ts: string, threadTs: string | null): Promise<InboundEvent | null>
   threadReplies(channelId: string, threadTs: string, limit: number): Promise<InboundEvent[]>
   userName(userId: string): Promise<string>
   downloadFile(file: SlackFileRef): Promise<Buffer>
@@ -351,7 +354,16 @@ export function createSlackApi(credentials: SlackCredentials): SlackApi {
         // Catch-all listener: every envelope must be acked or Slack redelivers it.
         [
           'slack_event',
-          async (args: { ack: () => Promise<void>; type?: string; body?: { event?: RawMessage } & RawInteractive }) => {
+          async (args: {
+            ack: () => Promise<void>
+            type?: string
+            body?: {
+              event?: RawMessage & {
+                message?: RawMessage & { edited?: { user?: string } }
+                previous_message?: RawMessage
+              }
+            } & RawInteractive
+          }) => {
             try {
               await args.ack()
             } catch {
@@ -370,11 +382,33 @@ export function createSlackApi(credentials: SlackCredentials): SlackApi {
             }
             const ev = args.body?.event
             if (args.type !== 'events_api' || !ev?.channel) return
-            // `app_mention` carries no files; the `message` event of the same mention is the one kept.
-            if (ev.type !== 'message') return
+            // A thread mention can arrive without a matching channel message event.
+            if (
+              ev.type !== 'message' &&
+              !(ev.type === 'app_mention' && ev.thread_ts && ev.ts && ev.thread_ts !== ev.ts)
+            )
+              return
             try {
               // A failing handler must not become an unhandled rejection that crashes the process.
-              await onEvent(toInbound(ev.type, ev.channel, ev))
+              if (ev.subtype === 'message_changed') {
+                const current = ev.message
+                const previous = ev.previous_message
+                if (
+                  !current?.ts ||
+                  !current.user ||
+                  current.edited?.user !== current.user ||
+                  previous?.ts !== current.ts ||
+                  previous.user !== current.user ||
+                  typeof previous.text !== 'string'
+                )
+                  return
+                await onEvent({
+                  ...toInbound(ev.type, ev.channel, current),
+                  previousMessage: { text: previous.text, hasFiles: !!mapFiles(previous.files)?.length },
+                })
+              } else {
+                await onEvent(toInbound(ev.type, ev.channel, ev))
+              }
             } catch {
               // handler errors are the caller's concern
             }
@@ -401,13 +435,23 @@ export function createSlackApi(credentials: SlackCredentials): SlackApi {
       } finally {
         clearTimeout(deadline)
       }
-      return { botUserId: auth.user_id ?? '', botName: auth.user ?? '', teamName: auth.team ?? '' }
+      return { botUserId: auth.user_id ?? '', botName: auth.user ?? '', teamName: auth.team ?? '', teamUrl: auth.url }
     },
 
     async disconnect() {
       const client = socket
       socket = null
       if (client) await client.disconnect()
+    },
+
+    async setThreadThinking(channelId, threadTs, thinking) {
+      await call(() =>
+        web.assistant.threads.setStatus({
+          channel_id: channelId,
+          thread_ts: threadTs,
+          status: thinking ? 'réfléchit…' : '',
+        }),
+      )
     },
 
     async postMessage(channelId, text, threadTs, buttons) {
@@ -481,6 +525,31 @@ export function createSlackApi(credentials: SlackCredentials): SlackApi {
         cursor = res.response_metadata?.next_cursor || undefined
       } while (cursor)
       return out
+    },
+
+    async readMessage(channelId, ts, threadTs) {
+      const window = { channel: channelId, oldest: ts, latest: ts, inclusive: true, limit: 2 }
+      if (!threadTs || threadTs === ts) {
+        const history = await call(() => web.conversations.history(window))
+        const item = history.messages?.find((m) => m.ts === ts)
+        if (item) return toInbound('message', channelId, item as RawMessage)
+        if (threadTs) return null
+        // Slack's canonical link includes the parent timestamp for non-broadcast replies.
+        const canonical = await call(async () => {
+          try {
+            return await web.chat.getPermalink({ channel: channelId, message_ts: ts })
+          } catch (error) {
+            if (slackCode(error) === 'message_not_found') return null
+            throw error
+          }
+        })
+        threadTs = canonical?.permalink ? new URL(canonical.permalink).searchParams.get('thread_ts') : null
+        if (!threadTs || threadTs === ts) return null
+      }
+      const parent = threadTs
+      const result = await call(() => web.conversations.replies({ ...window, ts: parent }))
+      const item = result.messages?.find((m) => m.ts === ts && m.thread_ts === parent)
+      return item ? toInbound('message', channelId, item as RawMessage) : null
     },
 
     async threadReplies(channelId, threadTs, limit) {

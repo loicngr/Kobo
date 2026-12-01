@@ -40,11 +40,13 @@ type Call = { fn: string; args: unknown[] }
 function fakeApi(over: Partial<Record<keyof SlackApi, (...args: never[]) => unknown>> = {}) {
   const calls: Call[] = []
   const impl: Record<keyof SlackApi, (...args: never[]) => unknown> = {
-    connect: async () => ({ botUserId: 'UBOT', botName: 'kobo', teamName: 'acme' }),
+    connect: async () => ({ botUserId: 'UBOT', botName: 'kobo', teamName: 'acme', teamUrl: 'https://acme.slack.com/' }),
     disconnect: async () => undefined,
     postMessage: async () => '1731600000.000001',
     postQuestion: async () => '1731600000.000002',
     replaceButtons: async () => undefined,
+    readMessage: async () => null,
+    setThreadThinking: async () => undefined,
     addReaction: async () => undefined,
     removeReaction: async () => undefined,
     listMembers: async () => [],
@@ -153,6 +155,98 @@ afterEach(async () => {
   fs.rmSync(tmpDir, { recursive: true, force: true })
 })
 
+describe('manual Slack mention recovery', () => {
+  const link = 'https://acme.slack.com/archives/C1/p1731500000000100'
+  it('delivers a missed mention by link without receiving a Socket Mode event', async () => {
+    const { api } = fakeApi({ readMessage: async () => mention({ text: '<@UBOT> recovered question' }) })
+    await start(api)
+    expect(await svc.recoverSlackMention('wsA', link)).toBe('queued')
+    await svc.drainSlackQueue('wsA')
+    expect(deliver).toHaveBeenCalledTimes(1)
+    expect(deliver.mock.calls[0]![0]).toBe('wsA')
+    expect(deliver.mock.calls[0]![1].content).toContain('recovered question')
+    expect(rows()[0]).toMatchObject({ state: 'delivered', thread_ts: mention().ts })
+  })
+  it('acknowledges durable acceptance while the engine is still starting', async () => {
+    const { api } = fakeApi({ readMessage: async () => mention() })
+    await start(api)
+    let release!: () => void
+    const slow = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const normal =
+      deliver.getMockImplementation() as typeof import('../server/services/workspace-message-service.js').deliverWorkspaceMessage
+    deliver.mockImplementationOnce(async (...args: Parameters<typeof normal>) => {
+      await slow
+      return normal(...args)
+    })
+    try {
+      expect(await svc.recoverSlackMention('wsA', link)).toBe('queued')
+      expect(rows()[0]!.state).toBe('queued')
+      expect(await svc.recoverSlackMention('wsA', link)).toBe('queued')
+    } finally {
+      release()
+    }
+    await svc.drainSlackQueue('wsA')
+    expect(deliver).toHaveBeenCalledTimes(1)
+    expect(rows()[0]!.state).toBe('delivered')
+  })
+  it.each([
+    ['delivered', 'alreadyDelivered'],
+    ['dispatching', 'uncertain'],
+    ['unknown', 'uncertain'],
+  ])('preserves %s across unlink and relink for recovery and live redelivery', async (state, result) => {
+    const { api, calls } = fakeApi()
+    await start(api)
+    await svc.handleSlackEvent(mention())
+    getDb().prepare('UPDATE slack_messages SET state=? WHERE ts=?').run(state, mention().ts)
+    await svc.linkSlackChannel('wsA', null)
+    expect(rows()).toHaveLength(0)
+    await svc.linkSlackChannel('wsA', 'C1')
+    expect(await svc.recoverSlackMention('wsA', link)).toBe(result)
+    await svc.handleSlackEvent(mention())
+    expect(rows()).toHaveLength(0)
+    expect(calls.some((c) => c.fn === 'readMessage')).toBe(false)
+    expect(deliver).toHaveBeenCalledTimes(1)
+  })
+  it('recovers the exact reply in its original thread and deduplicates live delivery and retries', async () => {
+    const thread = '1731500000.000050'
+    const event = mention({ thread_ts: thread })
+    const { api, calls } = fakeApi({ readMessage: async () => event })
+    await start(api)
+    await Promise.all([svc.recoverSlackMention('wsA', `${link}?thread_ts=${thread}`), svc.handleSlackEvent(event)])
+    expect(await svc.recoverSlackMention('wsA', link)).toBe('alreadyDelivered')
+    expect(calls.filter((c) => c.fn === 'readMessage').map((c) => c.args)).toEqual([['C1', event.ts, thread]])
+    expect(deliver).toHaveBeenCalledTimes(1)
+    expect(deliver.mock.calls[0]![1].source.threadTs).toBe(thread)
+  })
+  it('checks the channel and team before lookup, then the Slack author and explicit mention', async () => {
+    let event = mention({ user: 'U9' })
+    const { api, calls } = fakeApi({ readMessage: async () => event })
+    await start(api)
+    expect(await svc.recoverSlackMention('wsA', link.replace('/C1/', '/C2/'))).toBe('wrongChannel')
+    expect(await svc.recoverSlackMention('wsA', link.replace('acme', 'other'))).toBe('wrongChannel')
+    expect(await svc.recoverSlackMention('wsA', link.replace('slack.com', 'example.org'))).toBe('invalid')
+    expect(calls.some((c) => c.fn === 'readMessage')).toBe(false)
+    expect(await svc.recoverSlackMention('wsA', link)).toBe('notAllowed')
+    event = mention({ text: 'hello' })
+    expect(await svc.recoverSlackMention('wsA', link)).toBe('notMention')
+    expect(deliver).not.toHaveBeenCalled()
+  })
+  it('stops recovery if the channel moves during lookup', async () => {
+    const { api } = fakeApi({
+      readMessage: async () => {
+        await svc.linkSlackChannel('wsA', null)
+        await svc.linkSlackChannel('wsB', 'C1')
+        return mention()
+      },
+    })
+    await start(api)
+    expect(await svc.recoverSlackMention('wsA', link)).toBe('wrongChannel')
+    expect(deliver).not.toHaveBeenCalled()
+  })
+})
+
 it('announces compaction once per transition, only in the linked channel while enabled', async () => {
   const { updateWorkspaceStatus } = await import('../server/services/workspace-service.js')
   const { api, calls } = fakeApi()
@@ -232,6 +326,55 @@ describe('slack service inbound delivery', () => {
     await svc.handleSlackEvent(mention())
     expect(deliver).toHaveBeenCalledTimes(1)
     expect(rows()).toHaveLength(1)
+  })
+
+  it('delivers an edit completing an empty mention only once', async () => {
+    const { api } = fakeApi()
+    await start(api)
+    await svc.handleSlackEvent(mention({ text: '<@UBOT> :' }))
+    expect(deliver).not.toHaveBeenCalled()
+    const edit = mention({ previousMessage: { text: '<@UBOT> :', hasFiles: false }, text: '<@UBOT> question' })
+    await Promise.all([svc.handleSlackEvent(edit), svc.handleSlackEvent(edit)])
+    expect(deliver).toHaveBeenCalledTimes(1)
+    expect(rows()[0]!.state).toBe('delivered')
+  })
+
+  it('delivers a newly mentioned context message after its thread became tracked', async () => {
+    const original = mention({ text: 'draft' })
+    const { api } = fakeApi({ threadReplies: async () => [original] })
+    await start(api)
+    await svc.handleSlackEvent(original)
+    await svc.handleSlackEvent(mention({ ts: '1731500000.000200', thread_ts: original.ts }))
+    expect(rows("state = 'context'")).toHaveLength(1)
+    const edit = { ...original, previousMessage: { text: 'draft', hasFiles: false }, text: '<@UBOT> question' }
+    await svc.handleSlackEvent(edit)
+    await svc.handleSlackEvent(edit)
+    expect(deliver).toHaveBeenCalledTimes(2)
+    expect(rows("state = 'delivered'")).toHaveLength(2)
+  })
+
+  it('reports addressed messages in their workspace, with the current state and no message body', async () => {
+    const { api } = fakeApi()
+    await start(api)
+    await svc.handleSlackEvent(mention({ text: 'not addressed' }))
+    expect(store.listSlackReceipts('wsA')).toEqual([])
+    await svc.handleSlackEvent(mention({ text: '<@UBOT>' }))
+    await svc.handleSlackEvent(mention({ text: '<@UBOT>' }))
+    expect(store.listSlackReceipts('wsA')).toEqual([
+      expect.objectContaining({ outcome: 'ignored', reason: 'unsupported-message' }),
+    ])
+    await svc.handleSlackEvent(mention({ previousMessage: { text: '<@UBOT>', hasFiles: false } }))
+    await svc.handleSlackEvent(mention({ ts: '1731500000.000200', user: 'U9' }))
+    const entries = store.listSlackReceipts('wsA')
+    expect(entries.map((r) => [r.outcome, r.reason])).toEqual([
+      ['ignored', 'not-allowed'],
+      ['delivered', null],
+    ])
+    expect(entries[1]).toMatchObject({ channelId: 'C1', ts: mention().ts, threadTs: mention().ts })
+    expect(entries[1]).not.toHaveProperty('text')
+    expect(store.listSlackReceipts('wsB')).toEqual([])
+    await svc.linkSlackChannel('wsA', null)
+    expect(store.listSlackReceipts('wsA')).toEqual([])
   })
 
   it('Review Focus 2: file_share with empty text and one PNG is delivered with one attachment', async () => {
@@ -352,6 +495,81 @@ describe('slack service inbound delivery', () => {
     expect(deliver).not.toHaveBeenCalled()
   })
 
+  it('delivers the first app mention in a human thread once, with its text, files and reply target', async () => {
+    const root = mention({ ts: '1731500000.000050', text: 'previous discussion' })
+    const message = mention({ thread_ts: root.ts, text: '<@UBOT> read this', files: [png] })
+    const { api } = fakeApi({ readMessage: async () => message, threadReplies: async () => [root, message] })
+    await start(api)
+    await svc.handleSlackEvent(root)
+    await svc.handleSlackEvent({ ...message, type: 'app_mention', files: undefined })
+    await svc.handleSlackEvent(message)
+    expect(deliver).toHaveBeenCalledTimes(1)
+    expect(deliver.mock.calls[0]![1]).toMatchObject({
+      content: expect.stringContaining('read this'),
+      source: { threadTs: root.ts },
+      attachments: [expect.objectContaining({ name: 'shot.png' })],
+    })
+    expect(rows().map((r) => r.state)).toEqual(['context', 'delivered'])
+  })
+
+  it('delivers the mention text even if Slack cannot provide the thread history', async () => {
+    const fail = async () => {
+      throw new Error('unavailable')
+    }
+    const { api } = fakeApi({ readMessage: fail, threadReplies: fail })
+    await start(api)
+    await svc.handleSlackEvent(
+      mention({ type: 'app_mention', thread_ts: '1731500000.000050', text: '<@UBOT> answer this' }),
+    )
+    expect(deliver).toHaveBeenCalledTimes(1)
+    expect(deliver.mock.calls[0]![1].content).toContain('answer this')
+  })
+
+  it('delivers late attachments once when an app mention was delivered from text alone', async () => {
+    const { api, calls } = fakeApi({ readMessage: async () => null })
+    await start(api)
+    const event = mention({ thread_ts: '1731500000.000050', text: '<@UBOT> inspect this' })
+    await svc.handleSlackEvent({ ...event, type: 'app_mention' })
+    const message = { ...event, files: [png] }
+    await Promise.all([svc.handleSlackEvent(message), svc.handleSlackEvent(message)])
+    expect(deliver).toHaveBeenCalledTimes(2)
+    expect(deliver.mock.calls[0]![1].content).toContain('inspect this')
+    expect(deliver.mock.calls[1]![1].content).not.toContain('inspect this')
+    expect(deliver.mock.calls[1]![1]).toMatchObject({
+      source: { threadTs: event.thread_ts },
+      attachments: [expect.objectContaining({ name: 'shot.png' })],
+    })
+    expect(reactions(calls, 'addReaction').every((r) => !String(r[1]).endsWith(':files'))).toBe(true)
+    const thread = store.listSlackThread('C1', event.thread_ts!, { limit: 10 })
+    expect(thread).toHaveLength(1)
+    expect(thread[0]!.files).toEqual([png])
+    expect(store.listSlackReceipts('wsA')).toHaveLength(1)
+  })
+  it('discards a live mention if its channel moves while reading context; the new owner can recover it', async () => {
+    const event = mention({ thread_ts: '1731500000.000050' })
+    let move = true
+    const { api } = fakeApi({
+      readMessage: async () => event,
+      threadReplies: async () => {
+        if (move) {
+          move = false
+          await svc.linkSlackChannel('wsA', null)
+          await svc.linkSlackChannel('wsB', 'C1')
+        }
+        return []
+      },
+    })
+    await start(api)
+    await svc.handleSlackEvent(event)
+    expect(rows()).toEqual([])
+    await svc.recoverSlackMention(
+      'wsB',
+      'https://acme.slack.com/archives/C1/p1731500000000100?thread_ts=1731500000.000050',
+    )
+    await svc.drainSlackQueue('wsB')
+    expect(deliver).toHaveBeenCalledTimes(1)
+    expect(deliver.mock.calls[0]![0]).toBe('wsB')
+  })
   it('fetches context once for a mention inside an untracked thread', async () => {
     const replies: InboundEvent[] = [
       { type: 'message', channel: 'C1', ts: '1731500000.000100', user: 'U7', text: 'root text' },
@@ -1335,6 +1553,22 @@ describe('slack service working reactions', () => {
 
   afterEach(() => vi.restoreAllMocks())
 
+  it('shows thinking in the root thread of a delivered reply and clears it once when waiting for the user', async () => {
+    const { api, calls } = fakeApi()
+    await start(api)
+    status('executing')
+    const thread = '1731500000.000050'
+    await svc.handleSlackEvent(mention({ thread_ts: thread }))
+    later()
+    status('awaiting-user')
+    await svc.runSlackTick()
+    await svc.runSlackTick()
+    expect(calls.filter((c) => c.fn === 'setThreadThinking').map((c) => c.args)).toEqual([
+      ['C1', thread, true],
+      ['C1', thread, false],
+    ])
+  })
+
   it('keeps eyes while busy, swaps to white_check_mark once when idle', async () => {
     const { api, calls } = fakeApi()
     await start(api)
@@ -1356,7 +1590,7 @@ describe('slack service working reactions', () => {
   it.each([
     ['completed', 'white_check_mark'],
     ['error', 'warning'],
-    ['quota', 'warning'],
+    ['quota', 'no_entry_sign'],
   ])('status %s gives %s', async (s, name) => {
     const { api, calls } = fakeApi()
     await start(api)
@@ -1367,14 +1601,28 @@ describe('slack service working reactions', () => {
     expect(reactions(calls, 'addReaction')).toContainEqual(['C1', '1731500000.000100', name])
   })
 
-  it('awaiting-user leaves eyes', async () => {
+  it('replaces interim reactions as work progresses and skips repeated updates', async () => {
     const { api, calls } = fakeApi()
     await start(api)
     await svc.handleSlackEvent(mention())
-    status('awaiting-user')
     later()
-    await svc.runSlackTick()
-    expect(swaps(calls)).toEqual([])
+    const ts = mention().ts
+    let previous = 'eyes'
+    for (const [state, emoji] of [
+      ['brainstorming', 'thinking_face'],
+      ['compacting', 'package'],
+      ['awaiting-user', 'question'],
+      ['executing', 'eyes'],
+      ['completed', 'white_check_mark'],
+    ] as const) {
+      calls.length = 0
+      status(state)
+      await svc.runSlackTick()
+      await svc.runSlackTick()
+      expect(reactions(calls, 'removeReaction')).toEqual([['C1', ts, previous]])
+      expect(reactions(calls, 'addReaction')).toEqual([['C1', ts, emoji]])
+      previous = emoji
+    }
   })
 
   it('swaps every message delivered in the turn', async () => {
@@ -1421,22 +1669,34 @@ describe('slack service working reactions', () => {
     expect(swaps(calls)).toEqual([])
   })
 
-  it('a rejecting reaction call does not throw and is not retried', async () => {
+  it('retries the failed half of each reaction change and retains the terminal state', async () => {
+    let failRemove = true
+    let failAdd = true
     const { api, calls } = fakeApi({
-      removeReaction: async () => {
-        throw new Error('boom')
+      removeReaction: async (_c: never, _ts: never, name: never) => {
+        if (name === 'eyes' && failRemove) {
+          failRemove = false
+          throw new Error('test')
+        }
       },
-      addReaction: async (_c: never, _t: never, name: never) => {
-        if (name === 'white_check_mark') throw new Error('boom')
+      addReaction: async (_c: never, _ts: never, name: never) => {
+        if (name === 'white_check_mark' && failAdd) {
+          failAdd = false
+          throw new Error('test')
+        }
       },
     })
     await start(api)
     await svc.handleSlackEvent(mention())
-    status('idle')
+    status('completed')
     later()
-    await expect(svc.runSlackTick()).resolves.toBeUndefined()
     await svc.runSlackTick()
-    expect(reactions(calls, 'addReaction').filter((a) => a[2] === 'white_check_mark')).toHaveLength(1)
+    status('executing')
+    await svc.runSlackTick()
+    await svc.runSlackTick()
+    await svc.runSlackTick()
+    expect(reactions(calls, 'removeReaction').filter((a) => a[2] === 'eyes')).toHaveLength(2)
+    expect(reactions(calls, 'addReaction').filter((a) => a[2] === 'white_check_mark')).toHaveLength(2)
   })
 
   it('unlinking forgets the workspace list', async () => {

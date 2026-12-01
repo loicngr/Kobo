@@ -9,11 +9,13 @@ export interface InboundEvent {
   user?: string
   bot_id?: string
   subtype?: string
+  previousMessage?: { text: string; hasFiles: boolean }
   text?: string
   files?: SlackFileRef[]
 }
 
 export interface InboundContext {
+  requireMention?: boolean
   botUserId: string
   allowedUserIds: readonly string[]
   workspaceId: string | undefined
@@ -38,17 +40,26 @@ export function classifyInbound(event: InboundEvent, ctx: InboundContext): Inbou
   const raw = event.text ?? ''
   const mentioned = new RegExp(tag.source).test(raw)
   const tracked = ctx.isTrackedThread(event.channel, threadTs)
-  if (!mentioned && !tracked) return IGNORE
+  // A tracked thread can contain older messages that were only fetched as context.
+  const stripMentions = (text: string) =>
+    text
+      .replace(new RegExp(`^\\s*${tag.source}[ :,;]*`), '')
+      .replace(tag, '')
+      .trim()
+  const previous = event.previousMessage
+  if (
+    previous &&
+    (!mentioned || (new RegExp(tag.source).test(previous.text) && (previous.hasFiles || stripMentions(previous.text))))
+  )
+    return IGNORE
+  if (!mentioned && (ctx.requireMention || !tracked)) return IGNORE
   // Addressed to Kōbō from here on. Deciding it costs one local read and no Slack call.
   if (!ctx.allowedUserIds.includes(event.user)) return ignore('not-allowed')
   if (ctx.workspaceId === undefined)
     return mentioned ? { action: 'notify-unlinked', threadTs } : ignore('channel-not-linked')
 
   // Separators left right after a leading mention ('@Kobo : hi') are not part of the message.
-  const text = raw
-    .replace(new RegExp(`^\\s*${tag.source}[ :,;]*`), '')
-    .replace(tag, '')
-    .trim()
+  const text = stripMentions(raw)
   if (!text && !event.files?.length) return ignore('unsupported-message')
   const fetchContext = mentioned && event.thread_ts !== undefined && event.thread_ts !== event.ts && !tracked
   return { action: 'deliver', threadTs, text, fetchContext }

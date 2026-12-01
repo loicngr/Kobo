@@ -58,8 +58,8 @@ describe('runMigrations(db)', () => {
     db.close()
   })
 
-  it('exporte SCHEMA_VERSION = 65', () => {
-    expect(SCHEMA_VERSION).toBe(65)
+  it('exporte SCHEMA_VERSION = 67', () => {
+    expect(SCHEMA_VERSION).toBe(67)
   })
 
   it('migration v33 records and backfills the engine on agent sessions', () => {
@@ -2633,7 +2633,7 @@ describe('persistent memory schema migration v51', () => {
     const beforeUpgrade = memoryObjects(old)
     expect(beforeUpgrade.objects).toEqual([])
     expect(getMigrationHistory(old).at(-1)?.version).toBe(50)
-    expect(getPendingMigrations(old)).toEqual([51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65])
+    expect(getPendingMigrations(old)).toEqual([51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67])
 
     runMigrations(old)
     migrations.find((entry) => entry.version === 51)!.migrate(old)
@@ -2773,7 +2773,7 @@ describe('durable final reviews v52', () => {
       INSERT INTO pending_review_returns VALUES('w','review','original','{"engine":"codex"}','{"engine":"claude-code"}','c');`)
     for (const migration of migrations.filter((m) => m.version <= 51))
       old.prepare('INSERT INTO schema_migrations VALUES(?,?,?)').run(migration.version, migration.name, 'v51')
-    expect(getPendingMigrations(old)).toEqual([52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65])
+    expect(getPendingMigrations(old)).toEqual([52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67])
     runMigrations(old)
     migrations.find((m) => m.version === 52)!.migrate(old)
     expect(old.prepare('SELECT * FROM pending_review_returns').get()).toEqual({
@@ -2927,7 +2927,7 @@ describe('Mistral memory engine migration v55', () => {
       const column = table === 'memory_contexts' || table === 'memory_budget_contexts' ? 'engine' : 'source_engine'
       expect(() => db.exec(`UPDATE ${table} SET ${column} = 'mistral-vibe'`)).toThrow(/CHECK/)
     }
-    expect(getPendingMigrations(db)).toEqual([55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65])
+    expect(getPendingMigrations(db)).toEqual([55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67])
     runMigrations(db)
     expect({ ...rows(db), schema_migrations: before.schema_migrations }).toEqual({
       ...before,
@@ -2948,13 +2948,13 @@ describe('Mistral memory engine migration v55', () => {
     expect(
       db
         .prepare(
-          "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name NOT IN ('parallel_reviews', 'pinned_messages', 'browser_sessions', 'sprints', 'slack_messages', 'slack_questions') AND name NOT IN ('idx_workspaces_sprint_id', 'idx_workspaces_slack_channel') AND name NOT IN ('idx_search_fragments_workspace_id', 'idx_progress_bars_session_id', 'idx_memory_operations_source_session_id', 'idx_memory_entries_source_workspace_id', 'idx_memory_entries_source_session_id', 'idx_memory_proposals_source_workspace_id', 'idx_memory_proposals_source_session_id') ORDER BY name",
+          "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name NOT IN ('parallel_reviews', 'pinned_messages', 'browser_sessions', 'sprints', 'slack_messages', 'slack_questions', 'slack_ignored_receipts','slack_delivery_receipts') AND name NOT IN ('idx_workspaces_sprint_id', 'idx_workspaces_slack_channel') AND name NOT IN ('idx_search_fragments_workspace_id', 'idx_progress_bars_session_id', 'idx_memory_operations_source_session_id', 'idx_memory_entries_source_workspace_id', 'idx_memory_entries_source_session_id', 'idx_memory_proposals_source_workspace_id', 'idx_memory_proposals_source_session_id') ORDER BY name",
         )
         .all(),
     ).toEqual(indexes)
     expect(getMigrationHistory(db).at(-1)).toMatchObject({
       version: SCHEMA_VERSION,
-      name: 'workspace-notification-prefs',
+      name: 'slack-delivery-receipts',
     })
     const fresh = new Database(':memory:')
     initSchema(fresh)
@@ -2996,7 +2996,7 @@ describe('Mistral memory engine migration v55', () => {
     spy.mockRestore()
     expect(rows(db)).toEqual(before)
     expect(db.prepare('SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY name').all()).toEqual(schema)
-    expect(getPendingMigrations(db)).toEqual([55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65])
+    expect(getPendingMigrations(db)).toEqual([55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67])
     expect(db.pragma('foreign_key_check')).toEqual([])
     runMigrations(db)
     expect(getPendingMigrations(db)).toEqual([])
@@ -3325,8 +3325,11 @@ describe('workspace notification prefs migration v65', () => {
       name: 'W',
       notification_prefs: null,
     })
-    expect(SCHEMA_VERSION).toBe(65)
-    expect(getMigrationHistory(old).at(-1)).toMatchObject({ version: 65, name: 'workspace-notification-prefs' })
+    expect(SCHEMA_VERSION).toBe(67)
+    expect(getMigrationHistory(old).find((m) => m.version === 65)).toMatchObject({
+      version: 65,
+      name: 'workspace-notification-prefs',
+    })
     const fresh = new Database(':memory:')
     initSchema(fresh)
     expect(old.prepare('PRAGMA table_info(workspaces)').all()).toEqual(
@@ -3340,4 +3343,35 @@ describe('workspace notification prefs migration v65', () => {
     old.close()
     fresh.close()
   })
+})
+
+it('upgrades v65 preserving workspaces and creates the fresh Slack receipt schema', () => {
+  const db = new Database(':memory:')
+  runMigrations(db)
+  const schema = () =>
+    db.prepare("SELECT sql FROM sqlite_master WHERE tbl_name='slack_ignored_receipts' ORDER BY name").all()
+  const fresh = schema()
+  db.exec(
+    "INSERT INTO workspaces(id,name,project_path,source_branch,working_branch,created_at,updated_at) VALUES ('w','W','/tmp','main','work','now','now'); DROP TABLE slack_ignored_receipts; DELETE FROM schema_migrations WHERE version=66",
+  )
+  expect(getPendingMigrations(db)).toEqual([66])
+  runMigrations(db)
+  expect(schema()).toEqual(fresh)
+  expect(db.prepare("SELECT name FROM workspaces WHERE id='w'").pluck().get()).toBe('W')
+  db.close()
+})
+
+it('upgrades v66 without removing Slack messages and matches the fresh delivery receipt schema', () => {
+  const db = new Database(':memory:')
+  runMigrations(db)
+  const shape = () => db.prepare("SELECT sql FROM sqlite_master WHERE tbl_name='slack_delivery_receipts'").all()
+  const fresh = shape()
+  db.exec(`INSERT INTO workspaces(id,name,project_path,source_branch,working_branch,created_at,updated_at) VALUES ('w','W','/tmp','main','work','now','now');
+    INSERT INTO slack_messages(workspace_id,channel_id,ts,thread_ts,direction,state,text,created_at,updated_at) VALUES ('w','C1','1','1','in','delivered','hello','now','now');
+    DROP TABLE slack_delivery_receipts; DELETE FROM schema_migrations WHERE version=67`)
+  expect(getPendingMigrations(db)).toEqual([67])
+  runMigrations(db)
+  expect(shape()).toEqual(fresh)
+  expect(db.prepare('SELECT text FROM slack_messages').pluck().get()).toBe('hello')
+  db.close()
 })

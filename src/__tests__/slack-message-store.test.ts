@@ -95,7 +95,7 @@ describe('slack message store', () => {
     store.insertSlackMessage(msg({ ts: '2.1', state: 'queued' }))
     expect(store.reconcileSlackMessages().map((r) => r.ts)).toEqual(['1.1'])
     expect(store.nextQueuedSlackMessage('wsA')?.ts).toBe('2.1')
-    store.setSlackMessageState('C1', '2.1', 'delivered')
+    store.setSlackMessageState('C1', '2.1', 'wsA', 'queued', 'delivered')
     expect(store.countQueuedSlackMessages('wsA')).toBe(0)
   })
 
@@ -143,7 +143,7 @@ describe('slack message store', () => {
     expect(store.getSlackMessageState('C1', msg().ts)).toBe('dispatching')
     expect(store.claimSlackMessageForDispatch('C1', msg().ts, 'wsA')).toBe(false)
     store.insertSlackMessage(msg({ ts: '2' }))
-    store.setSlackMessageState('C1', '2', 'rejected')
+    store.setSlackMessageState('C1', '2', 'wsA', 'queued', 'rejected')
     expect(store.claimSlackMessageForDispatch('C1', '2', 'wsA')).toBe(false)
     store.insertSlackMessage(msg({ ts: '3' }))
     getDb().prepare("UPDATE workspaces SET slack_channel_id = NULL WHERE id = 'wsA'").run()
@@ -152,12 +152,19 @@ describe('slack message store', () => {
     expect(store.getSlackMessageState('C1', 'missing')).toBeUndefined()
   })
 
+  it('a stale dispatch failure cannot change another workspace’s receipt or overwrite confirmed delivery', () => {
+    store.insertSlackMessage(msg({ workspaceId: 'wsB', state: 'dispatching' }))
+    expect(store.setSlackMessageState('C1', msg().ts, 'wsA', 'dispatching', 'unknown')).toBe(false)
+    expect(store.markSlackMessageDelivered('C1', msg().ts, 'wsB')).toBe(true)
+    expect(store.setSlackMessageState('C1', msg().ts, 'wsB', 'dispatching', 'unknown')).toBe(false)
+    expect(store.getSlackMessageState('C1', msg().ts)).toBe('delivered')
+  })
   it('marks delivered only from dispatching', () => {
     store.insertSlackMessage(msg({ state: 'rejected' }))
-    expect(store.markSlackMessageDelivered('C1', msg().ts)).toBe(false)
+    expect(store.markSlackMessageDelivered('C1', msg().ts, 'wsA')).toBe(false)
     expect(store.getSlackMessageState('C1', msg().ts)).toBe('rejected')
-    store.setSlackMessageState('C1', msg().ts, 'dispatching')
-    expect(store.markSlackMessageDelivered('C1', msg().ts)).toBe(true)
+    store.setSlackMessageState('C1', msg().ts, 'wsA', 'rejected', 'dispatching')
+    expect(store.markSlackMessageDelivered('C1', msg().ts, 'wsA')).toBe(true)
     expect(store.getSlackMessageState('C1', msg().ts)).toBe('delivered')
   })
 
@@ -256,7 +263,7 @@ describe('slack message store', () => {
       store.recordSlackClick(click({ ts: '3.1-U1', multiple: true }), '2.0', true)
       store.recordSlackClick(click({ ts: '3.2-U1', multiple: true }), '2.0', true)
       store.recordSlackClick(click({ ts: '3.3-U1', multiple: true, clickOf: '2.1' }), '2.1', true)
-      store.setSlackMessageState('C1', '3.2-U1', 'dispatching')
+      store.setSlackMessageState('C1', '3.2-U1', 'wsA', 'queued', 'dispatching')
       const state = (ts: string) => getDb().prepare('SELECT state FROM slack_messages WHERE ts = ?').get(ts)
       expect(store.closeSlackButtonMessage('C1', '2.0', 'wsA')).toEqual(['3.1-U1'])
       expect([state('3.1-U1'), state('3.2-U1'), state('3.3-U1')]).toEqual([
@@ -278,7 +285,7 @@ describe('slack message store', () => {
       const at = '2026-11-16T10:00:00.000Z'
       const rejected = store.closeSlackButtonMessage('C1', '2.0', 'wsA', at)
       expect(rejected).toEqual(['3.1-U1', '3.2-U1'])
-      store.setSlackMessageState('C1', '3.2-U1', 'unknown') // changed meanwhile: left alone
+      store.setSlackMessageState('C1', '3.2-U1', 'wsA', 'rejected', 'unknown') // changed meanwhile: left alone
       store.reopenSlackButtonMessage('C1', '2.0', 'wsA', at, rejected ?? [])
       expect([state('3.1-U1'), state('3.2-U1')]).toEqual(['queued', 'unknown'])
       expect(store.getSlackButtonMessage('C1', '2.0')?.answered).toBe(false)
@@ -309,7 +316,7 @@ describe('slack message store', () => {
       store.recordSlackClick(click({ state: 'rejected' }), '2.0', false)
       store.recordSlackClick(click({ ts: '3.1-U1' }), '2.0', true)
       expect(store.countThreadMessagesBefore('C1', '1.0', '9')).toBe(1)
-      store.setSlackMessageState('C1', '3.1-U1', 'delivered')
+      store.setSlackMessageState('C1', '3.1-U1', 'wsA', 'queued', 'delivered')
       expect(store.countThreadMessagesBefore('C1', '1.0', '9')).toBe(2)
       expect(store.listSlackThread('C1', '1.0', { limit: 10 }).map((r) => r.text)).toEqual(['hi', 'Clicked: A'])
     })

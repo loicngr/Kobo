@@ -52,6 +52,8 @@ function fakeApi(): { api: SlackApi; reactions: string[][] } {
     postMessage: async () => '1731600000.000001',
     postQuestion: async () => '1731600000.000002',
     replaceButtons: async () => undefined,
+    readMessage: async () => null,
+    setThreadThinking: async () => undefined,
     addReaction: async (channel, ts, name) => {
       reactions.push([channel, ts, name])
     },

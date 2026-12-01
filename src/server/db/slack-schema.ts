@@ -84,3 +84,25 @@ export function initSlackQuestionsSchema(db: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_slack_questions_state ON slack_questions(state);
   `)
 }
+
+export function initSlackIgnoredReceipts(db: Database.Database): void {
+  db.exec(`CREATE TABLE IF NOT EXISTS slack_ignored_receipts (
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    channel_id TEXT NOT NULL,
+    ts TEXT NOT NULL,
+    thread_ts TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    received_at TEXT NOT NULL,
+    PRIMARY KEY (workspace_id, channel_id, ts)
+  )`)
+}
+
+export function initSlackDeliveryReceipts(db: Database.Database): void {
+  db.exec(`CREATE TABLE IF NOT EXISTS slack_delivery_receipts (
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    channel_id TEXT NOT NULL,
+    ts TEXT NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('delivered', 'unknown')),
+    PRIMARY KEY (workspace_id, channel_id, ts)
+  ) WITHOUT ROWID`)
+}

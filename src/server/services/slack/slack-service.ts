@@ -54,8 +54,11 @@ import {
   listWorkspacesWithQueuedSlackMessages,
   markSlackMessageDelivered,
   nextQueuedSlackMessage,
+  priorSlackDelivery,
   promoteSlackContextMessage,
+  queueLateFiles,
   reconcileSlackMessages,
+  recordIgnoredReceipt,
   recordSlackClick,
   reopenSlackButtonMessage,
   type SlackFileRef,
@@ -179,17 +182,22 @@ function saw(outcome: SlackInboundOutcome['outcome'], reason?: SlackIgnoreReason
 function settled(row: ReactableRow, outcome: SlackInboundOutcome['outcome']): void {
   if (lastInbound && lastInboundRow === rowKey(row)) lastInbound = { ...lastInbound, outcome }
 }
-/** The reaction that replaces `eyes` once the agent has finished; other statuses keep `eyes`. */
+/** Terminal reactions end tracking for this delivery. */
 const FINAL_REACTION: Record<string, string> = {
   idle: 'white_check_mark',
   completed: 'white_check_mark',
   error: 'warning',
-  quota: 'warning',
+  quota: 'no_entry_sign',
 }
-// shortcut: in-memory only, a restart leaves eyes on messages being worked on; persist if that matters.
-/** Delivered inbound rows still carrying `eyes`, per workspace, with their delivery time. */
+const ACTIVE_REACTION: Partial<Record<WorkspaceStatus, string>> = {
+  brainstorming: 'thinking_face',
+  compacting: 'package',
+  'awaiting-user': 'question',
+}
+// shortcut: in-memory only, a restart leaves the last reaction in place; persist if that matters.
+/** Delivered inbound messages whose workspace status is still being reflected in Slack. */
 const MAX_WORKING = 200
-const working = new Map<string, { channelId: string; ts: string; at: number }[]>()
+const working = new Map<string, WorkingMessage[]>()
 
 /** Logs carry only a code or an error name: Slack payloads, tokens and URLs never reach them. */
 function errorCode(err: unknown): string {
@@ -224,6 +232,37 @@ const react = (channelId: string, ts: string, name: string) =>
   bestEffort('reaction', (a) => a.addReaction(channelId, ts, name))
 const unreact = (channelId: string, ts: string, name: string) =>
   bestEffort('reaction', (a) => a.removeReaction(channelId, ts, name))
+
+type WorkingMessage = {
+  channelId: string
+  ts: string
+  at: number
+  reaction: string | null
+  changing: boolean
+  thinkingThread?: string
+  final?: string
+}
+
+async function changeReaction(row: WorkingMessage, next: string): Promise<boolean> {
+  const a = api
+  if (!a) return false
+  try {
+    if (row.reaction && row.reaction !== next) {
+      await a.removeReaction(row.channelId, row.ts, row.reaction)
+      row.reaction = null
+    }
+    if (row.reaction !== next) {
+      await a.addReaction(row.channelId, row.ts, next)
+      row.reaction = next
+    }
+    return true
+  } catch (error) {
+    console.warn(`[slack] reaction failed: ${errorCode(error)}`)
+    return false
+  } finally {
+    row.changing = false
+  }
+}
 
 async function safeUserName(a: SlackApi, userId: string): Promise<string> {
   try {
@@ -291,9 +330,13 @@ async function doStart(createApi: typeof createSlackApi, gen: number): Promise<v
   if (!reconciled) {
     // Only rows left by a previous process can be dispatching before the first start.
     reconciled = true
+
+    // An open question has not submitted its collected answers. A submitting one is uncertain.
+    for (const row of closeStaleSlackQuestions()) {
+      await failTextAnswers(row, row.answers)
+      await replaceControls(row, QUESTION_TEXT.restarted)
+    }
     for (const row of reconcileSlackMessages()) await notice(row.channelId, row.threadTs, NOTICE.uncertain)
-    // Pending inputs are memory-only: a question still shown belongs to a previous process.
-    for (const row of closeStaleSlackQuestions()) await replaceControls(row, QUESTION_TEXT.restarted)
   }
   unsubscribePending ??= onPendingInputsChanged((workspaceId) => void scheduleQuestionMirror(workspaceId))
   unsubscribeStatus ??= onWorkspaceStatusChanged((ws) => {
@@ -355,6 +398,11 @@ export function restartSlack(): Promise<void> {
   })
 }
 
+export function getSlackTeamUrl(): string | null {
+  const url = identity?.teamUrl
+  return url && /^https:\/\/[a-z0-9-]+\.slack\.com\/?$/i.test(url) ? new URL(url).origin : null
+}
+
 export function getSlackStatus(): SlackStatus {
   const settings = getGlobalSettings()
   const enabled = settings.slackEnabled === true
@@ -378,11 +426,42 @@ export function handleSlackEvent(event: InboundEvent): Promise<void> {
   )
 }
 
-async function processEvent(event: InboundEvent, a: SlackApi, bot: SlackIdentity): Promise<void> {
+async function processEvent(
+  event: InboundEvent,
+  a: SlackApi,
+  bot: SlackIdentity,
+  recoveryWorkspace?: string,
+): Promise<void> {
   const settings = getGlobalSettings()
   if (!settings.slackEnabled) return
   const workspaceId = getWorkspaceIdForSlackChannel(event.channel)
+  const current = () =>
+    api === a &&
+    !stopping &&
+    getGlobalSettings().slackEnabled &&
+    getWorkspaceIdForSlackChannel(event.channel) === workspaceId &&
+    (!recoveryWorkspace || workspaceId === recoveryWorkspace)
+  if (!current()) return
+  let incompleteFiles = false
+  if (
+    event.type === 'app_mention' &&
+    workspaceId &&
+    event.user &&
+    settings.slackAllowedUserIds.includes(event.user) &&
+    !event.bot_id &&
+    event.user !== bot.botUserId
+  ) {
+    const state = getSlackMessageState(event.channel, event.ts)
+    if ((state && state !== 'context') || priorSlackDelivery(workspaceId, event.channel, event.ts)) return
+    if (!event.files?.length) {
+      const reply = await a.readMessage(event.channel, event.ts, event.thread_ts ?? null).catch(() => null)
+      if (!current() || !getGlobalSettings().slackAllowedUserIds.includes(event.user)) return
+      if (reply && reply.user === event.user) event = reply
+      else incompleteFiles = true
+    }
+  }
   const decision = classifyInbound(event, {
+    requireMention: !!recoveryWorkspace,
     botUserId: bot.botUserId,
     allowedUserIds: settings.slackAllowedUserIds,
     workspaceId,
@@ -391,7 +470,11 @@ async function processEvent(event: InboundEvent, a: SlackApi, bot: SlackIdentity
   if (decision.action === 'ignore') {
     // Only messages addressed to Kōbō carry a reason: chatter, edits, joins, other bots and the bot's own posts
     // must not hide the outcome of the last message sent to it.
-    if (decision.reason) saw('ignored', decision.reason)
+    if (decision.reason) {
+      saw('ignored', decision.reason)
+      if (workspaceId)
+        recordIgnoredReceipt(workspaceId, event.channel, event.ts, event.thread_ts ?? event.ts, decision.reason)
+    }
     return
   }
   if (decision.action === 'notify-unlinked') {
@@ -400,19 +483,40 @@ async function processEvent(event: InboundEvent, a: SlackApi, bot: SlackIdentity
   }
   const userId = event.user as string // classifyInbound only delivers authored messages
   const userName = await safeUserName(a, userId)
+  if (!current() || !getGlobalSettings().slackAllowedUserIds.includes(userId)) return
   const ws = workspaceId ? getWorkspace(workspaceId) : null
   if (!ws) {
     saw('ignored', 'channel-not-linked')
     return notifyUnlinked(event, decision.threadTs)
   }
   const files = event.files ?? []
+  if (event.type === 'message' && !event.previousMessage && !recoveryWorkspace) {
+    if (files.length && queueLateFiles({ workspaceId: ws.id, channelId: event.channel, ts: event.ts, userId, files })) {
+      await drainSlackQueue(ws.id)
+      return
+    }
+  }
   if (
+    !recoveryWorkspace &&
     !ws.archivedAt &&
     !ws.worktreePurgedAt &&
     decision.text &&
     (await takeTextAnswer(event, decision, ws.id, userName))
-  )
-    return saw('delivered')
+  ) {
+    const state = getSlackMessageState(event.channel, event.ts)
+    return saw(
+      state === 'rejected'
+        ? 'rejected'
+        : state === 'unknown'
+          ? 'uncertain'
+          : state === 'delivered'
+            ? 'delivered'
+            : 'queued',
+      undefined,
+      { channelId: event.channel, ts: event.ts },
+    )
+  }
+  if (!current()) return
   const reason =
     ws.archivedAt || ws.worktreePurgedAt
       ? NOTICE.archived
@@ -441,12 +545,39 @@ async function processEvent(event: InboundEvent, a: SlackApi, bot: SlackIdentity
     return
   }
   const context = decision.fetchContext ? await fetchContext(a, row) : []
+  if (!current()) return
   // One synchronous segment: no drain can see the queued row before its context rows exist.
   // (channel, ts) is the single dedupe point between redeliveries.
-  if (!store({ ...row, state: 'queued' })) return
-  for (const contextRow of context) insertSlackMessage(contextRow)
+  const accepted = getDb().transaction(() => {
+    if (!store({ ...row, state: 'queued' })) return false
+    if (incompleteFiles)
+      insertSlackMessage({
+        ...row,
+        ts: `${row.ts}:files`,
+        state: 'awaiting-files',
+        text: `Attachments for the earlier Slack message ${row.ts}.`,
+      })
+    for (const contextRow of context) insertSlackMessage(contextRow)
+    return true
+  })()
+  if (!accepted) {
+    // A concurrent app_mention can reserve the attachment slot while this event fetches context.
+    if (files.length && event.type === 'message' && !event.previousMessage && !recoveryWorkspace && queueLateFiles(row))
+      await drainSlackQueue(ws.id)
+    return
+  }
   saw('queued', undefined, row)
-  await drainSlackQueue(ws.id)
+  const drain = drainSlackQueue(ws.id)
+  if (incompleteFiles && getSlackMessageState(row.channelId, `${row.ts}:files`) === 'awaiting-files')
+    void track(
+      notice(
+        row.channelId,
+        row.threadTs,
+        'Slack could not confirm the attachments on this mention. Kōbō will forward them if Slack sends the full message.',
+      ),
+    )
+  if (recoveryWorkspace) return // Durable acceptance is enough for the operator request.
+  await drain
   if (getSlackMessageState(row.channelId, row.ts) === 'queued') await hourglass(row)
 }
 
@@ -512,7 +643,9 @@ async function processClick(click: SlackClick, a: SlackApi): Promise<void> {
 }
 
 /** A context row may hold this ts when a later message's thread fetch ran first. */
-const store = (row: Omit<SlackMessageRow, 'createdAt'>) => insertSlackMessage(row) || promoteSlackContextMessage(row)
+const store = (row: Omit<SlackMessageRow, 'createdAt'>) =>
+  !priorSlackDelivery(row.workspaceId, row.channelId, row.ts) &&
+  (insertSlackMessage(row) || promoteSlackContextMessage(row))
 
 async function notifyUnlinked(event: InboundEvent, threadTs: string): Promise<void> {
   const key = `${event.channel}:${event.ts}`
@@ -609,7 +742,7 @@ function splitFiles(files: SlackFileRef[]): { accepted: SlackFileRef[]; skipped:
 type ReactableRow = { channelId: string; ts: string; clickOf?: string }
 
 async function hourglass(row: ReactableRow): Promise<void> {
-  if (row.clickOf !== undefined) return
+  if (row.clickOf !== undefined || row.ts.endsWith(':files')) return
   const key = rowKey(row)
   if (hourglassed.has(key)) return
   hourglassed.add(key)
@@ -626,7 +759,7 @@ function forget(row: { channelId: string; ts: string }): void {
 async function leftQueue(row: ReactableRow, outcome: 'rejected' | 'uncertain' = 'rejected'): Promise<void> {
   forget(row)
   settled(row, outcome)
-  if (row.clickOf === undefined) await unreact(row.channelId, row.ts, HOURGLASS)
+  if (row.clickOf === undefined && !row.ts.endsWith(':files')) await unreact(row.channelId, row.ts, HOURGLASS)
 }
 
 async function block(row: SlackMessageRow): Promise<'blocked'> {
@@ -635,7 +768,7 @@ async function block(row: SlackMessageRow): Promise<'blocked'> {
 }
 
 async function reject(row: SlackMessageRow, text: string): Promise<'done'> {
-  setSlackMessageState(row.channelId, row.ts, 'rejected')
+  if (!setSlackMessageState(row.channelId, row.ts, row.workspaceId, 'queued', 'rejected')) return 'done'
   await leftQueue(row)
   await notice(row.channelId, row.threadTs, text)
   return 'done'
@@ -653,7 +786,7 @@ const headerValue = (value: string) =>
 async function deliverRow(a: SlackApi, row: SlackMessageRow): Promise<'done' | 'blocked'> {
   // Removed from the allow-list while queued: rejected in silence, like any unlisted author.
   if (!getGlobalSettings().slackAllowedUserIds.includes(row.userId ?? '')) {
-    setSlackMessageState(row.channelId, row.ts, 'rejected')
+    if (!setSlackMessageState(row.channelId, row.ts, row.workspaceId, 'queued', 'rejected')) return 'done'
     await leftQueue(row)
     return 'done'
   }
@@ -665,6 +798,11 @@ async function deliverRow(a: SlackApi, row: SlackMessageRow): Promise<'done' | '
   // Auto-loop may have been enabled while the message waited; it would otherwise block the queue.
   if (ws.autoLoop && row.files.length) return reject(row, NOTICE.autoLoop)
 
+  if (row.ts.endsWith(':files') && getSlackMessageState(row.channelId, row.ts.slice(0, -6)) !== 'delivered')
+    return reject(
+      row,
+      'Attachments were not forwarded because delivery of the original Slack message was not confirmed.',
+    )
   const { accepted, skipped } = splitFiles(row.files)
   // Immediate delivery refuses these statuses: do not download the files again on every retry.
   if (accepted.length && (ws.status === 'compacting' || ws.status === 'awaiting-user')) return block(row)
@@ -743,7 +881,7 @@ async function deliverRow(a: SlackApi, row: SlackMessageRow): Promise<'done' | '
             // The engine already has the message, so the chat event is kept even if the row was
             // deleted by an unlink meanwhile; the state only moves from dispatching.
             const persisted = persistWorkspaceEvent(row.workspaceId, 'user:message', payload, sessionId)
-            markSlackMessageDelivered(row.channelId, row.ts)
+            markSlackMessageDelivered(row.channelId, row.ts, row.workspaceId)
             return persisted
           })()
           delivered = true
@@ -761,7 +899,7 @@ async function deliverRow(a: SlackApi, row: SlackMessageRow): Promise<'done' | '
       }
       if (!dispatched) return block(row)
       // Possibly delivered: never retried automatically.
-      setSlackMessageState(row.channelId, row.ts, 'unknown')
+      if (!setSlackMessageState(row.channelId, row.ts, row.workspaceId, 'dispatching', 'unknown')) return 'done'
       await leftQueue(row, 'uncertain')
       await notice(row.channelId, row.threadTs, NOTICE.uncertain)
       return 'done'
@@ -773,18 +911,29 @@ async function deliverRow(a: SlackApi, row: SlackMessageRow): Promise<'done' | '
       forget(row)
       return 'done'
     }
-    markSlackMessageDelivered(row.channelId, row.ts)
+    markSlackMessageDelivered(row.channelId, row.ts, row.workspaceId)
   }
+  if (getWorkspaceIdForSlackChannel(row.channelId) !== row.workspaceId) return 'done'
   forget(row)
   settled(row, 'delivered')
-  if (row.clickOf === undefined) {
+  if (row.clickOf === undefined && !row.ts.endsWith(':files')) {
     const list = working.get(row.workspaceId) ?? []
-    list.push({ channelId: row.channelId, ts: row.ts, at: Date.now() })
+    const thinkingThread = ws.autoLoop ? undefined : row.threadTs
+    const message = {
+      channelId: row.channelId,
+      ts: row.ts,
+      thinkingThread,
+      reaction: HOURGLASS,
+      at: Date.now(),
+      changing: true,
+    }
+    list.push(message)
     if (list.length > MAX_WORKING) list.shift() // the oldest simply keeps eyes
     working.set(row.workspaceId, list)
-    await unreact(row.channelId, row.ts, HOURGLASS)
-    await react(row.channelId, row.ts, 'eyes')
-  } else if (row.multiple) await react(row.channelId, row.clickOf, 'eyes') // idempotent on the bot message
+    if (thinkingThread)
+      void track(bestEffort('thinking status', (a) => a.setThreadThinking(row.channelId, thinkingThread, true)))
+    await changeReaction(message, 'eyes')
+  } else if (row.multiple && row.clickOf) await react(row.channelId, row.clickOf, 'eyes') // idempotent on the bot message
   if (skipped.length)
     await notice(row.channelId, row.threadTs, `Ignored files (unsupported type or too large): ${skipped.join(', ')}`)
   return 'done'
@@ -811,7 +960,7 @@ export async function runSlackTick(): Promise<void> {
   }
 }
 
-/** Swaps `eyes` for the final reaction once the workspace is no longer busy. Best effort, never retried. */
+/** Reflect status changes on delivered messages without repeating unchanged reactions. */
 async function settleWorkingReactions(): Promise<void> {
   // A row delivered within the last tick may have restarted an idle agent that is not busy yet.
   const cutoff = Date.now() - TICK_MS
@@ -827,17 +976,34 @@ async function settleWorkingReactions(): Promise<void> {
       continue
     }
     const final = FINAL_REACTION[ws.status]
-    if (!final) continue
-    const done = list.filter((r) => r.at <= cutoff)
-    if (!done.length) continue
-    const rest = list.filter((r) => r.at > cutoff)
-    if (rest.length) working.set(workspaceId, rest)
-    else working.delete(workspaceId)
-    for (const r of done) {
-      // Rows not swapped yet keep eyes, like after a restart.
+    const next = final ?? ACTIVE_REACTION[ws.status] ?? 'eyes'
+    const ready = list.filter((r) => r.at <= cutoff && !r.changing)
+    if (!ready.length) continue
+    if (final || ws.status === 'awaiting-user') {
+      const channel = ws.slackChannelId
+      const threads = new Set(ready.map((r) => r.thinkingThread))
+      for (const r of list) if (r.at > cutoff) threads.delete(r.thinkingThread)
+      for (const r of ready) r.thinkingThread = undefined
+      for (const thread of threads) {
+        if (thread && channel)
+          void track(bestEffort('thinking status', (a) => a.setThreadThinking(channel, thread, false)))
+      }
+    }
+    for (const r of ready) {
       if (stopping) return
-      await unreact(r.channelId, r.ts, 'eyes')
-      await react(r.channelId, r.ts, final)
+      if (r.changing || !working.get(workspaceId)?.includes(r)) continue
+      r.final ??= final
+      const desired = r.final ?? next
+      if (r.reaction === desired && !r.final) continue
+      r.changing = true
+      if ((await changeReaction(r, desired)) && r.final) {
+        const current = working.get(workspaceId)
+        const index = current?.indexOf(r) ?? -1
+        if (current && index >= 0) {
+          current.splice(index, 1)
+          if (!current.length) working.delete(workspaceId)
+        }
+      }
     }
   }
 }
@@ -882,6 +1048,61 @@ function linkedChannel(workspaceId: string): { channelId: string; a: SlackApi; b
   if (stopping || !getGlobalSettings().slackEnabled || !a || !bot || !connected || !channelId)
     throw new Error('Slack is not available for this workspace')
   return { channelId, a, bot }
+}
+
+export async function recoverSlackMention(workspaceId: string, link: unknown) {
+  const url = typeof link === 'string' && link.length <= 2048 && URL.canParse(link) ? new URL(link) : null
+  const path = url?.pathname.match(/^\/archives\/([CG][A-Z0-9]+)\/p(\d{10})(\d{6})\/?$/)
+  const thread = url?.searchParams.get('thread_ts') ?? null
+  if (
+    !url ||
+    !path ||
+    url.protocol !== 'https:' ||
+    url.username ||
+    url.password ||
+    url.port ||
+    !/^[a-z0-9-]+\.slack\.com$/i.test(url.hostname) ||
+    (thread !== null && !/^\d{10}\.\d{6}$/.test(thread))
+  )
+    return 'invalid'
+  const { channelId, a, bot } = linkedChannel(workspaceId)
+  if (channelId !== path[1] || url.origin !== getSlackTeamUrl()) return 'wrongChannel'
+  const ts = `${path[2]}.${path[3]}`
+  const state = priorSlackDelivery(workspaceId, channelId, ts) ?? getSlackMessageState(channelId, ts)
+  if (state && state !== 'context') {
+    if (state === 'unknown') return 'uncertain'
+    if (state === 'rejected') return 'rejected'
+    return state === 'delivered' ? 'alreadyDelivered' : state === 'sent' ? 'notMention' : 'queued'
+  }
+  const event = await a.readMessage(channelId, ts, thread)
+  if (!event) return 'missing'
+  if (stopping || api !== a || identity !== bot || getWorkspaceIdForSlackChannel(channelId) !== workspaceId)
+    return 'wrongChannel'
+  const decision = classifyInbound(event, {
+    botUserId: bot.botUserId,
+    allowedUserIds: getGlobalSettings().slackAllowedUserIds,
+    workspaceId,
+    isTrackedThread,
+    requireMention: true,
+  })
+  if (decision.action !== 'deliver')
+    return decision.action === 'ignore' && decision.reason === 'not-allowed' ? 'notAllowed' : 'notMention'
+  await track(processEvent(event, a, bot, workspaceId))
+  if (getWorkspaceIdForSlackChannel(channelId) !== workspaceId) return 'wrongChannel'
+  const after = priorSlackDelivery(workspaceId, channelId, ts) ?? getSlackMessageState(channelId, ts)
+  switch (after) {
+    case 'queued':
+    case 'dispatching':
+      return 'queued'
+    case 'delivered':
+      return 'delivered'
+    case 'unknown':
+      return 'uncertain'
+    case 'rejected':
+      return 'rejected'
+    default:
+      return 'unavailable'
+  }
 }
 
 /** Settles with `p`, or rejects as soon as a stop begins; an abandoned `p` keeps a no-op catch. */
@@ -1171,8 +1392,10 @@ async function syncQuestions(workspaceId: string): Promise<void> {
   for (const row of listOpenSlackQuestions(workspaceId)) {
     const current =
       head && row.channelId === channelId && row.sessionId === head.agentSessionId && row.toolCallId === head.toolCallId
-    if (!current && closeSlackQuestion(row, 'open', 'closed'))
+    if (!current && closeSlackQuestion(row, 'open', 'closed')) {
+      await failTextAnswers(row, row.answers)
       void track(replaceControls(row, QUESTION_TEXT.handledElsewhere))
+    }
   }
   if (!ws || !channelId || !head) return
   const key = { workspaceId, sessionId: head.agentSessionId, toolCallId: head.toolCallId }
@@ -1296,7 +1519,7 @@ async function takeTextAnswer(
         userName,
         text: decision.text,
         direction: 'in',
-        state: 'delivered',
+        state: 'dispatching',
         files: [],
       })
       if (!stored) return 'duplicate' as const
@@ -1315,9 +1538,23 @@ async function takeTextAnswer(
   return true
 }
 
-/** Takes the `eyes` reaction back from text answers that never reached the agent. Best effort. */
-async function unreactTextAnswers(channelId: string, collected: CollectedAnswer[]): Promise<void> {
-  for (const c of collected) if (c.text && c.ts) await unreact(channelId, c.ts, 'eyes')
+function settleTextAnswers(
+  row: SlackQuestionRow,
+  collected: CollectedAnswer[],
+  state: 'delivered' | 'rejected' | 'unknown',
+): void {
+  for (const answer of collected) {
+    if (!answer.text || !answer.ts) continue
+    const ts = answer.ts
+    if (state === 'delivered') markSlackMessageDelivered(row.channelId, ts, row.workspaceId)
+    else setSlackMessageState(row.channelId, ts, row.workspaceId, 'dispatching', state)
+    settled({ channelId: row.channelId, ts }, state === 'unknown' ? 'uncertain' : state)
+  }
+}
+
+async function failTextAnswers(row: SlackQuestionRow, collected: CollectedAnswer[], uncertain = false): Promise<void> {
+  settleTextAnswers(row, collected, uncertain ? 'unknown' : 'rejected')
+  for (const c of collected) if (c.text && c.ts) await unreact(row.channelId, c.ts, 'eyes')
 }
 
 /** After a won compare-and-set: show the answer, then ask the next question or submit them all once. */
@@ -1351,8 +1588,8 @@ async function answered(
     } catch (err) {
       console.warn(`[slack] next question post failed: ${errorCode(err)}`)
       if (closeSlackQuestion(row, 'open', 'closed')) {
+        await failTextAnswers(row, collected)
         await notice(row.channelId, threadTs, QUESTION_TEXT.failed)
-        await unreactTextAnswers(row.channelId, collected)
       }
     }
     return
@@ -1366,12 +1603,13 @@ async function answered(
       selections,
       source,
     })
+    settleTextAnswers(row, collected, 'delivered')
     closeSlackQuestion(row, 'submitting', 'answered')
   } catch (err) {
     closeSlackQuestion(row, 'submitting', 'closed')
     const outcome = answerFailure(err)
     // The stored reply rows stay (dedupe keys); only the reaction stops claiming a hand-over.
-    await unreactTextAnswers(row.channelId, collected)
+    await failTextAnswers(row, collected, outcome === 'failed')
     // After the "Answered" update, so that line cannot overwrite this one.
     if (outcome === 'gone') void track(shown.then(() => replaceControls(row, QUESTION_TEXT.handledElsewhere)))
     else if (outcome === 'invalid') await notice(row.channelId, threadTs, QUESTION_TEXT.notAccepted)

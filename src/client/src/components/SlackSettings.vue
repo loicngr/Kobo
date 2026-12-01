@@ -179,10 +179,11 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { SLACK_APP_MANIFEST } from '../../../shared/slack-manifest'
 import { useSettingsStore } from '../stores/settings'
-import { type SlackErrorCode, type SlackIgnoreReason, type SlackInboundOutcome, useSlackStore } from '../stores/slack'
+import { type SlackErrorCode, useSlackStore } from '../stores/slack'
 import { ApiError } from '../utils/api'
 import { copyToClipboard } from '../utils/clipboard'
 import { useTimeAgo } from '../utils/formatters'
+import { slackOutcomeKey } from '../utils/slack-outcome'
 
 const $q = useQuasar()
 const { t } = useI18n()
@@ -262,25 +263,10 @@ const statusLine = computed(() => {
   return s.error ? t(`slack.error.${s.error satisfies SlackErrorCode}`) : t('slack.status.disconnected')
 })
 
-// `satisfies`: a new server value fails the type check instead of rendering a raw key.
-const IGNORED_KEYS = {
-  'not-allowed': 'ignoredNotAllowed',
-  'channel-not-linked': 'ignoredChannelNotLinked',
-  'unsupported-message': 'ignoredUnsupported',
-} satisfies Record<SlackIgnoreReason, string>
-const OUTCOME_KEYS = {
-  delivered: 'delivered',
-  queued: 'queued',
-  rejected: 'rejected',
-  uncertain: 'uncertain',
-} satisfies Record<Exclude<SlackInboundOutcome['outcome'], 'ignored'>, string>
-
 const lastInboundLine = computed(() => {
   const last = slack.status?.lastInbound
   if (!last) return t('slack.lastInbound.none')
-  const key =
-    last.outcome === 'ignored' ? IGNORED_KEYS[last.reason ?? 'unsupported-message'] : OUTCOME_KEYS[last.outcome]
-  return t('slack.lastInbound.line', { time: timeAgo(last.at), outcome: t(`slack.lastInbound.${key}`) })
+  return t('slack.lastInbound.line', { time: timeAgo(last.at), outcome: t(slackOutcomeKey(last)) })
 })
 
 async function refreshStatus() {

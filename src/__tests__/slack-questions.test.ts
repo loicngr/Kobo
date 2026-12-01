@@ -56,6 +56,8 @@ function fakeApi(over: Partial<Record<keyof SlackApi, (...args: never[]) => unkn
     postMessage: async () => nextTs(),
     postQuestion: async () => nextTs(),
     replaceButtons: async () => undefined,
+    readMessage: async () => null,
+    setThreadThinking: async () => undefined,
     addReaction: async () => undefined,
     removeReaction: async () => undefined,
     listMembers: async () => [],
@@ -694,8 +696,20 @@ describe('answering from Slack', () => {
     await idle()
     expect(ofFn(calls, 'removeReaction')).toEqual([['C1', '1731600900.000001', 'eyes']])
     expect(getDb().prepare("SELECT state FROM slack_messages WHERE ts = '1731600900.000001'").get()).toEqual({
-      state: 'delivered',
+      state: 'rejected',
     })
+  })
+
+  it('records an ambiguous engine failure as uncertain and does not resubmit a redelivery', async () => {
+    answer.mockRejectedValueOnce(new Error('engine disconnected'))
+    await mirrored([question([claudeMulti])])
+    await svc.handleSlackEvent(reply('Olives'))
+    await svc.handleSlackEvent(reply('Olives'))
+    await idle()
+    expect(answer).toHaveBeenCalledTimes(1)
+    const { listSlackReceipts } = await import('../server/services/slack/slack-message-store.js')
+    expect(listSlackReceipts('wsA')).toMatchObject([{ outcome: 'uncertain' }])
+    expect(deliver).not.toHaveBeenCalled()
   })
 
   it('a reply goes to the newest open question of its thread, not to a stale row in the same thread', async () => {

@@ -3,10 +3,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const webCtor = vi.hoisted(() => vi.fn())
 const web = vi.hoisted(() => ({
   auth: { test: vi.fn() },
-  chat: { postMessage: vi.fn(), update: vi.fn() },
+  chat: { getPermalink: vi.fn(), postMessage: vi.fn(), update: vi.fn() },
   reactions: { add: vi.fn(), remove: vi.fn() },
   users: { list: vi.fn(), conversations: vi.fn(), info: vi.fn() },
-  conversations: { replies: vi.fn() },
+  conversations: { replies: vi.fn(), history: vi.fn() },
   filesUploadV2: vi.fn(),
 }))
 const sock = await vi.hoisted(async () => {
@@ -88,6 +88,47 @@ beforeEach(() => {
   socketState.startHangs = false
 })
 
+it('reads only the linked message, including a reply after the thread root', async () => {
+  const api = createSlackApi(creds)
+  web.conversations.history.mockResolvedValue({ messages: [{ ts: '1.2', user: 'U1', text: 'root' }] })
+  expect(await api.readMessage('C1', '1.2', null)).toMatchObject({ ts: '1.2', text: 'root' })
+  expect(web.conversations.history).toHaveBeenCalledWith({
+    channel: 'C1',
+    oldest: '1.2',
+    latest: '1.2',
+    inclusive: true,
+    limit: 2,
+  })
+  web.conversations.replies.mockResolvedValue({
+    messages: [{ ts: '1.2' }, { ts: '1.3', thread_ts: '1.2', user: 'U2', text: 'reply' }],
+  })
+  expect(await api.readMessage('C1', '1.3', '1.2')).toMatchObject({ ts: '1.3', thread_ts: '1.2', user: 'U2' })
+  expect(await api.readMessage('C1', '1.4', '1.2')).toBeNull()
+})
+
+it('resolves a bare reply link through its Slack permalink and checks the exact reply', async () => {
+  const api = createSlackApi(creds)
+  web.conversations.history.mockResolvedValue({ messages: [] })
+  web.chat.getPermalink.mockResolvedValue({
+    permalink: 'https://acme.slack.com/archives/C1/p1000000003?thread_ts=1.000002',
+  })
+  web.conversations.replies.mockResolvedValue({
+    messages: [{ ts: '1.000003', thread_ts: '1.000002', user: 'U1', text: 'reply' }],
+  })
+  expect(await api.readMessage('C1', '1.000003', null)).toMatchObject({ ts: '1.000003', thread_ts: '1.000002' })
+  expect(web.chat.getPermalink).toHaveBeenCalledWith({ channel: 'C1', message_ts: '1.000003' })
+  expect(web.conversations.replies).toHaveBeenCalledWith({
+    channel: 'C1',
+    oldest: '1.000003',
+    latest: '1.000003',
+    inclusive: true,
+    limit: 2,
+    ts: '1.000002',
+  })
+  web.chat.getPermalink.mockRejectedValueOnce(platformError('message_not_found'))
+  expect(await api.readMessage('C1', '1.000004', null)).toBeNull()
+})
+
 describe('connect', () => {
   it('resolves with the bot identity from auth.test and reflects connection state', async () => {
     const { identity, conn } = await connected()
@@ -137,6 +178,32 @@ describe('connect', () => {
       },
     })
     await vi.waitFor(() => expect(order).toEqual(['ack', 'event']))
+  })
+
+  it('maps a human edit using the original message timestamp and author', async () => {
+    const { events } = await connected()
+    const message = { ts: '2.2', user: 'U1', text: '<@UBOT> hello', edited: { user: 'U1' } }
+    const event = {
+      type: 'message',
+      subtype: 'message_changed',
+      channel: 'C1',
+      ts: '3.3',
+      message,
+      previous_message: { ts: '2.2', user: 'U1', text: 'hello' },
+    }
+    await listener()({ ack: vi.fn(), type: 'events_api', body: { event } })
+    expect(events[0]).toMatchObject({
+      ts: '2.2',
+      user: 'U1',
+      previousMessage: { text: 'hello', hasFiles: false },
+      text: '<@UBOT> hello',
+    })
+    await listener()({
+      ack: vi.fn(),
+      type: 'events_api',
+      body: { event: { ...event, message: { ...message, edited: { user: 'U9' } } } },
+    })
+    expect(events).toHaveLength(1)
   })
 
   it('maps fields and drops files without url', async () => {
@@ -506,12 +573,21 @@ describe('final review fixes', () => {
     }
   })
 
-  it('I3: an app_mention envelope is acked and not forwarded', async () => {
+  it('keeps the channel message as the source for top-level mentions', async () => {
     const { events } = await connected()
     const env = envelope({ type: 'app_mention', channel: 'C1', ts: '3.3', user: 'U1', text: '<@UBOT> hi' })
     await listener()(env)
     expect(env.ack).toHaveBeenCalledOnce()
     expect(events).toEqual([])
+  })
+
+  it('forwards a thread mention with the reply timestamp and original thread', async () => {
+    const { events } = await connected()
+    const event = { type: 'app_mention', channel: 'C1', ts: '3.3', thread_ts: '1.1', user: 'U1', text: '<@UBOT> help' }
+    const env = envelope(event)
+    await listener()(env)
+    expect(env.ack).toHaveBeenCalledOnce()
+    expect(events).toMatchObject([event])
   })
 
   it('C1/C2: the socket client never reconnects on its own and bounds its HTTP calls', async () => {

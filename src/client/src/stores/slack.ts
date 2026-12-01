@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { apiFetch } from 'src/utils/api'
-import type { SlackIgnoreReason, SlackInboundOutcome } from '../../../shared/slack-inbound-outcome'
+import type { SlackIgnoreReason, SlackInboundOutcome, SlackReceipt } from '../../../shared/slack-inbound-outcome'
 import type { SlackQuestionMirror } from '../../../shared/slack-question-mirror'
 
 export type SlackErrorCode =
@@ -39,6 +39,19 @@ export const useSlackStore = defineStore('slack', {
     /** `null` removes the stored credentials. */
     async saveCredentials(value: { botToken: string; appToken: string } | null) {
       this.status = await apiFetch<SlackStatus>('/api/slack/credentials', { method: 'PUT', body: value ?? 'null' })
+    },
+    async recoverMention(workspaceId: string, link: string) {
+      return (
+        await apiFetch<{ result: string }>(`/api/slack/workspaces/${encodeURIComponent(workspaceId)}/recover-mention`, {
+          method: 'POST',
+          body: { link },
+        })
+      ).result
+    },
+    fetchReceipts(workspaceId: string) {
+      return apiFetch<{ receipts: SlackReceipt[]; teamUrl: string | null }>(
+        `/api/slack/workspaces/${encodeURIComponent(workspaceId)}/receipts`,
+      )
     },
     async fetchMembers() {
       return (await apiFetch<{ members: { id: string; name: string }[] }>('/api/slack/members')).members

@@ -10,7 +10,13 @@ import { initProgressBarSchema } from './progress-bar-schema.js'
 import { initReviewReturnSchema } from './review-return-schema.js'
 import { initSearchSchema } from './search-schema.js'
 import { initSessionHandoffSchema } from './session-handoff-schema.js'
-import { initSlackButtonsSchema, initSlackQuestionsSchema, initSlackSchema } from './slack-schema.js'
+import {
+  initSlackButtonsSchema,
+  initSlackDeliveryReceipts,
+  initSlackIgnoredReceipts,
+  initSlackQuestionsSchema,
+  initSlackSchema,
+} from './slack-schema.js'
 import { initWorkspaceMessageBatchSchema } from './workspace-message-batch-schema.js'
 import { initWorkspaceNotificationPrefsSchema } from './workspace-notification-schema.js'
 
@@ -266,6 +272,8 @@ export function initSchema(db: Database.Database): void {
   initPinnedMessageSchema(db)
   initBrowserSessionSchema(db)
   initSlackSchema(db)
+  initSlackIgnoredReceipts(db)
+  initSlackDeliveryReceipts(db)
   initSlackButtonsSchema(db)
   initSlackQuestionsSchema(db)
   initWorkspaceNotificationPrefsSchema(db)

@@ -12,7 +12,13 @@ import { initReviewReturnSchema, migrateDurableReviewReturns } from './review-re
 import { initSchema } from './schema.js'
 import { initSearchSchema } from './search-schema.js'
 import { initSessionHandoffSchema } from './session-handoff-schema.js'
-import { initSlackButtonsSchema, initSlackQuestionsSchema, initSlackSchema } from './slack-schema.js'
+import {
+  initSlackButtonsSchema,
+  initSlackDeliveryReceipts,
+  initSlackIgnoredReceipts,
+  initSlackQuestionsSchema,
+  initSlackSchema,
+} from './slack-schema.js'
 import { initWorkspaceMessageBatchSchema } from './workspace-message-batch-schema.js'
 import { initWorkspaceNotificationPrefsSchema } from './workspace-notification-schema.js'
 
@@ -898,6 +904,8 @@ export const migrations: Migration[] = [
   { version: 63, name: 'slack-buttons', migrate: initSlackButtonsSchema },
   { version: 64, name: 'slack-question-mirror', migrate: initSlackQuestionsSchema },
   { version: 65, name: 'workspace-notification-prefs', migrate: initWorkspaceNotificationPrefsSchema },
+  { version: 66, name: 'slack-ignored-receipts', migrate: initSlackIgnoredReceipts },
+  { version: 67, name: 'slack-delivery-receipts', migrate: initSlackDeliveryReceipts },
 ]
 
 /** Current schema version — always equals the highest migration version. */

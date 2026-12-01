@@ -1,6 +1,15 @@
+import type { SlackIgnoreReason, SlackReceipt } from '../../../shared/slack-inbound-outcome.js'
 import { getDb } from '../../db/index.js'
 
-export type SlackMessageState = 'queued' | 'dispatching' | 'delivered' | 'rejected' | 'unknown' | 'context' | 'sent'
+export type SlackMessageState =
+  | 'queued'
+  | 'dispatching'
+  | 'delivered'
+  | 'rejected'
+  | 'unknown'
+  | 'awaiting-files'
+  | 'context'
+  | 'sent'
 
 export interface SlackFileRef {
   id: string
@@ -118,10 +127,20 @@ export function insertSlackMessage(row: Omit<SlackMessageRow, 'createdAt'>): boo
   )
 }
 
-export function setSlackMessageState(channelId: string, ts: string, state: SlackMessageState): void {
-  getDb()
-    .prepare('UPDATE slack_messages SET state = ?, updated_at = ? WHERE channel_id = ? AND ts = ?')
-    .run(state, new Date().toISOString(), channelId, ts)
+export function setSlackMessageState(
+  channelId: string,
+  ts: string,
+  workspaceId: string,
+  from: SlackMessageState,
+  state: SlackMessageState,
+): boolean {
+  return (
+    getDb()
+      .prepare(
+        'UPDATE slack_messages SET state = ?, updated_at = ? WHERE channel_id = ? AND ts = ? AND workspace_id=? AND state=?',
+      )
+      .run(state, new Date().toISOString(), channelId, ts, workspaceId, from).changes === 1
+  )
 }
 
 export function getSlackMessageState(channelId: string, ts: string): SlackMessageState | undefined {
@@ -129,6 +148,13 @@ export function getSlackMessageState(channelId: string, ts: string): SlackMessag
     | { state: SlackMessageState }
     | undefined
   return r?.state
+}
+
+export function priorSlackDelivery(workspaceId: string, channelId: string, ts: string) {
+  return getDb()
+    .prepare('SELECT state FROM slack_delivery_receipts WHERE workspace_id=? AND channel_id=? AND ts=?')
+    .pluck()
+    .get(workspaceId, channelId, ts) as 'delivered' | 'unknown' | undefined
 }
 
 /**
@@ -148,13 +174,32 @@ export function claimSlackMessageForDispatch(channelId: string, ts: string, work
 }
 
 /** dispatching -> delivered; never overwrites any other state. */
-export function markSlackMessageDelivered(channelId: string, ts: string): boolean {
-  return (
-    getDb()
-      .prepare(
-        "UPDATE slack_messages SET state = 'delivered', updated_at = ? WHERE channel_id = ? AND ts = ? AND state = 'dispatching'",
+export function markSlackMessageDelivered(channelId: string, ts: string, workspaceId: string): boolean {
+  const db = getDb()
+  const changed = db
+    .prepare(
+      "UPDATE slack_messages SET state = 'delivered', updated_at = ? WHERE channel_id = ? AND ts = ? AND workspace_id=? AND state = 'dispatching'",
+    )
+    .run(new Date().toISOString(), channelId, ts, workspaceId).changes
+  if (changed) {
+    if (ts.endsWith(':files'))
+      db.prepare(`UPDATE slack_messages SET files=(SELECT files FROM slack_messages
+        WHERE channel_id=? AND ts=? AND workspace_id=?) WHERE channel_id=? AND ts=? AND workspace_id=? AND state='delivered'`).run(
+        channelId,
+        ts,
+        workspaceId,
+        channelId,
+        ts.slice(0, -6),
+        workspaceId,
       )
-      .run(new Date().toISOString(), channelId, ts).changes === 1
+    return true
+  }
+  return (
+    db
+      .prepare(
+        "UPDATE slack_delivery_receipts SET state='delivered' WHERE channel_id=? AND ts=? AND workspace_id=? AND state='unknown'",
+      )
+      .run(channelId, ts, workspaceId).changes === 1
   )
 }
 
@@ -345,7 +390,7 @@ export function countThreadMessagesBefore(channelId: string, threadTs: string, t
   const r = getDb()
     .prepare(
       `SELECT COUNT(*) AS n FROM slack_messages WHERE channel_id = ? AND thread_ts = ? AND ts < ?
-       AND state IN ('delivered', 'sent', 'context')`,
+       AND ts NOT LIKE '%:files' AND state IN ('delivered', 'sent', 'context')`,
     )
     .get(channelId, threadTs, ts) as { n: number }
   return r.n
@@ -363,7 +408,7 @@ export function listSlackThread(
   const rows = getDb()
     .prepare(
       `SELECT * FROM slack_messages WHERE channel_id = ? AND thread_ts = ? AND (? IS NULL OR ts < ?)
-       AND state IN ('delivered', 'sent', 'context')
+       AND ts NOT LIKE '%:files' AND state IN ('delivered', 'sent', 'context')
        ORDER BY ts DESC LIMIT ?`,
     )
     .all(channelId, threadTs, opts.before ?? null, opts.before ?? null, opts.limit) as DbRow[]
@@ -424,8 +469,69 @@ export function setWorkspaceSlackChannel(workspaceId: string, channelId: string 
         .prepare("SELECT * FROM slack_messages WHERE workspace_id = ? AND state = 'queued' ORDER BY ts ASC")
         .all(workspaceId) as DbRow[]
     ).map(toRow)
+    // Keep only the deduplication key when removing channel traffic. An in-flight send may already have reached the engine.
+    db.prepare(`INSERT OR IGNORE INTO slack_delivery_receipts(workspace_id,channel_id,ts,state)
+      SELECT workspace_id,channel_id,ts,CASE WHEN state='delivered' THEN 'delivered' ELSE 'unknown' END
+      FROM slack_messages WHERE workspace_id=? AND direction='in' AND click_of IS NULL AND state IN ('delivered','dispatching','unknown')`).run(
+      workspaceId,
+    )
+    db.prepare('DELETE FROM slack_ignored_receipts WHERE workspace_id = ?').run(workspaceId)
     db.prepare('DELETE FROM slack_messages WHERE workspace_id = ?').run(workspaceId)
     db.prepare('UPDATE workspaces SET slack_channel_id = ? WHERE id = ?').run(channelId, workspaceId)
     return queued
   })()
+}
+
+const RECEIPT_LIMIT = 30
+
+export function recordIgnoredReceipt(
+  workspaceId: string,
+  channel: string,
+  ts: string,
+  threadTs: string,
+  reason: SlackIgnoreReason,
+) {
+  const db = getDb()
+  db.transaction(() => {
+    db.prepare(`INSERT INTO slack_ignored_receipts(workspace_id,channel_id,ts,thread_ts,reason,received_at)
+      VALUES (?,?,?,?,?,?) ON CONFLICT(workspace_id,channel_id,ts) DO UPDATE SET reason=excluded.reason`).run(
+      workspaceId,
+      channel,
+      ts,
+      threadTs,
+      reason,
+      new Date().toISOString(),
+    )
+    db.prepare(`DELETE FROM slack_ignored_receipts WHERE rowid IN (SELECT rowid FROM slack_ignored_receipts
+      WHERE workspace_id=? ORDER BY received_at DESC, ts DESC LIMIT -1 OFFSET ?)`).run(workspaceId, RECEIPT_LIMIT)
+  })()
+}
+
+export function listSlackReceipts(workspaceId: string): SlackReceipt[] {
+  return getDb()
+    .prepare(`SELECT channel_id AS channelId, ts, thread_ts AS threadTs, created_at AS at,
+    CASE state WHEN 'dispatching' THEN 'queued' WHEN 'unknown' THEN 'uncertain' ELSE state END AS outcome, NULL AS reason
+    FROM slack_messages WHERE workspace_id=? AND direction='in' AND state!='context' AND ts NOT LIKE '%:files' AND click_of IS NULL
+    UNION ALL SELECT channel_id, ts, thread_ts, received_at, 'ignored', reason FROM slack_ignored_receipts i
+    WHERE workspace_id=? AND NOT EXISTS (SELECT 1 FROM slack_messages m WHERE m.channel_id=i.channel_id
+      AND m.ts=i.ts AND m.workspace_id=i.workspace_id AND m.state!='context')
+    ORDER BY at DESC, ts DESC LIMIT ?`)
+    .all(workspaceId, workspaceId, RECEIPT_LIMIT) as SlackReceipt[]
+}
+
+export function queueLateFiles(row: {
+  workspaceId: string
+  channelId: string
+  ts: string
+  userId: string
+  files: SlackFileRef[]
+}): boolean {
+  const now = new Date().toISOString()
+  return (
+    getDb()
+      .prepare(`UPDATE slack_messages SET files=?,state='queued',created_at=?,updated_at=? WHERE workspace_id=?
+    AND channel_id=? AND ts=? AND state='awaiting-files' AND user_id=?`)
+      .run(JSON.stringify(row.files), now, now, row.workspaceId, row.channelId, `${row.ts}:files`, row.userId)
+      .changes === 1
+  )
 }

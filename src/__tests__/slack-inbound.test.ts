@@ -14,6 +14,22 @@ function ev(over: Partial<InboundEvent> = {}): InboundEvent {
 }
 
 describe('classifyInbound', () => {
+  it('accepts only newly addressed edits from an allowed author', () => {
+    expect(classifyInbound(ev({ previousMessage: { text: 'hello', hasFiles: false } }), ctx()).action).toBe('deliver')
+    expect(classifyInbound(ev({ previousMessage: { text: '<@UBOT|kobo> hello', hasFiles: false } }), ctx())).toEqual(
+      SILENT,
+    )
+    expect(
+      classifyInbound(ev({ previousMessage: { text: 'hello', hasFiles: false } }), ctx({ isTrackedThread: () => true }))
+        .action,
+    ).toBe('deliver')
+    expect(classifyInbound(ev({ previousMessage: { text: '<@UBOT>', hasFiles: true } }), ctx())).toEqual(SILENT)
+    expect(classifyInbound(ev({ previousMessage: { text: 'hello', hasFiles: false }, user: 'U9' }), ctx())).toEqual({
+      action: 'ignore',
+      reason: 'not-allowed',
+    })
+  })
+
   it('ignores own, bot and filtered subtypes', () => {
     expect(classifyInbound(ev({ user: BOT }), ctx())).toEqual(SILENT)
     expect(classifyInbound(ev({ bot_id: 'B1' }), ctx())).toEqual(SILENT)
