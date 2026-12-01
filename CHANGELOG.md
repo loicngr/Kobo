@@ -4,6 +4,10 @@ All notable changes to Kōbō are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/). Each release is an `## <version>`
 section — the in-app "What's new" dialog reads released version sections.
 
+## 2.1.52
+
+- feat(slack): recover missed mentions and track message delivery
+
 ## 2.1.51
 
 - feat: add workspace questions via MCP and update engine defaults
