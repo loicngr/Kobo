@@ -67,4 +67,7 @@ watch(
   margin-inline-start: var(--kobo-space-md);
   border-inline-start: 1px solid var(--kobo-border);
 }
+.wl-children:not(:last-child) {
+  margin-bottom: var(--kobo-space-xs);
+}
 </style>
