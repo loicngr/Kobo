@@ -4,6 +4,10 @@ All notable changes to Kōbō are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/). Each release is an `## <version>`
 section — the in-app "What's new" dialog reads released version sections.
 
+## 2.1.55
+
+- feat: reset memory reading budgets and preserve expired question answers
+
 ## 2.1.54
 
 - fix(workspaces): keep expanded children clear of the next card
