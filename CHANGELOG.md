@@ -4,6 +4,10 @@ All notable changes to Kōbō are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/). Each release is an `## <version>`
 section — the in-app "What's new" dialog reads released version sections.
 
+## 2.1.57
+
+- feat(slack): route bot messages and decision cards across shared channels
+
 ## 2.1.56
 
 - feat(chat): show session context usage and support manual compaction
