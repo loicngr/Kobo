@@ -15,12 +15,14 @@ vi.mock('quasar', async () => ({
   useQuasar: () => ({
     screen: { lt: { sm: device.narrow, md: device.narrow } },
     platform: { is: { mobile: device.mobile } },
-    notify: vi.fn(),
+    notify,
   }),
 }))
+const notify = vi.hoisted(() => vi.fn())
 const wrappers: VueWrapper[] = []
 let fetchMock: ReturnType<typeof vi.fn>
 beforeEach(() => {
+  notify.mockClear()
   device.narrow = false
   device.mobile = false
   setActivePinia(createPinia())
@@ -116,10 +118,10 @@ async function setup(status: Workspace['status'] = 'idle') {
         QTooltip: true,
         QIcon: true,
         QSpinnerDots: true,
-        QItemSection: true,
-        QItem: true,
-        QList: true,
-        QMenu: true,
+        QItemSection: { template: '<span><slot /></span>' },
+        QItem: { props: ['disable'], template: '<div :aria-disabled="!!disable"><slot /></div>' },
+        QList: { template: '<div><slot /></div>' },
+        QMenu: { name: 'QMenu', props: ['modelValue'], template: '<div v-if="modelValue"><slot /></div>' },
         QSpace: true,
         QuotaFooter: true,
         SlashSuggestionsPopup: true,
@@ -131,6 +133,103 @@ async function setup(status: Workspace['status'] = 'idle') {
   await flushPromises()
   return { store, wrapper }
 }
+
+it('shows only the viewed session’s context before the quota meters and follows live changes', async () => {
+  const { store, wrapper } = await setup()
+  const reading = { usedTokens: 12345, maxTokens: 100000, measuredAt: '2026-01-01T10:00:00Z', revision: 1 }
+  store.contextUsageByWorkspace = {
+    a: { session: reading, reviewer: { ...reading, usedTokens: 0 } },
+    b: { session: { ...reading, usedTokens: 95000 } },
+  }
+  await flushPromises()
+  const meter = () => wrapper.get('[role="meter"]')
+  expect(meter().text()).toContain('12%')
+  expect(meter().attributes('aria-valuetext')).toContain('12,345')
+  expect(meter().element.closest('button')?.nextElementSibling?.tagName).toBe('QUOTA-FOOTER-STUB')
+
+  store.selectedSessionId = 'reviewer'
+  await flushPromises()
+  expect(meter().text()).toContain('0%')
+  store.contextUsageByWorkspace.a!.session = { ...reading, usedTokens: 88000 }
+  await flushPromises()
+  expect(meter().text()).toContain('0%')
+  store.selectedSessionId = 'session'
+  await flushPromises()
+  expect(meter().text()).toContain('88%')
+  store.selectedWorkspaceId = 'b'
+  await flushPromises()
+  expect(wrapper.find('[role="meter"]').exists()).toBe(false)
+  await wrapper.setProps({ workspaceId: 'b' })
+  expect(meter().text()).toContain('95%')
+  store.selectedSessionId = 'unmeasured'
+  await flushPromises()
+  expect(wrapper.find('[role="meter"]').exists()).toBe(false)
+})
+
+it('compacts the viewed conversation once, keeping the draft and the reported meter on failure', async () => {
+  const { store, wrapper } = await setup()
+  const session = store.sessions[0]!
+  session.engineSessionId = 'native'
+  const reading = { usedTokens: 500, maxTokens: 1000, measuredAt: '2026-01-01T10:00:00Z', revision: 1 }
+  store.contextUsageByWorkspace = { a: { session: reading, other: reading } }
+  await wrapper.get('textarea').setValue('keep this draft')
+  await flushPromises()
+  const trigger = wrapper.get('button[aria-haspopup="menu"]')
+  const openMenu = async () => {
+    trigger.getComponent({ name: 'QMenu' }).vm.$emit('update:modelValue', true)
+    await flushPromises()
+  }
+  await openMenu()
+  const action = wrapper.get('[role="menuitem"]')
+  expect(action.text()).toContain('Compact context')
+  let respond!: (response: Response) => void
+  fetchMock.mockImplementationOnce(
+    () =>
+      new Promise<Response>((resolve) => {
+        respond = resolve
+      }),
+  )
+  await action.trigger('click')
+  expect(fetchMock).toHaveBeenCalledWith(
+    '/api/workspaces/a/sessions/session/compact',
+    expect.objectContaining({ method: 'POST' }),
+  )
+  expect(trigger.attributes('aria-busy')).toBe('true')
+  await openMenu()
+  expect(wrapper.get('[role="menuitem"]').attributes('aria-disabled')).toBe('true')
+  await wrapper.get('[role="menuitem"]').trigger('click')
+  expect(fetchMock.mock.calls.filter(([url]) => url.endsWith('/compact'))).toHaveLength(1)
+  respond(Response.json({ error: 'Session changed' }, { status: 409 }))
+  await flushPromises()
+  expect(notify).toHaveBeenCalledWith(expect.objectContaining({ message: 'Session changed' }))
+  expect(wrapper.get('textarea').element.value).toBe('keep this draft')
+  expect(wrapper.get('[role="meter"]').text()).toContain('50%')
+  expect(wrapper.get('[role="menuitem"]').attributes('aria-disabled')).toBe('false')
+  store.sessions.push({ ...session, id: 'other', engine: 'codex', status: 'running' })
+  await flushPromises()
+  expect(wrapper.get('[role="menuitem"]').attributes('aria-disabled')).toBe('true')
+  store.selectedSessionId = 'other'
+  await flushPromises()
+  expect(wrapper.find('[role="menuitem"]').exists()).toBe(false)
+  await openMenu()
+  expect(wrapper.get('[role="menuitem"]').attributes('aria-disabled')).toBe('true')
+  store.sessions[1]!.status = 'completed'
+  await flushPromises()
+  fetchMock.mockResolvedValueOnce(
+    Response.json({ error: 'provider detail', code: 'engine-executable-busy' }, { status: 503 }),
+  )
+  await wrapper.get('[role="menuitem"]').trigger('click')
+  expect(fetchMock).toHaveBeenCalledWith(
+    '/api/workspaces/a/sessions/other/compact',
+    expect.objectContaining({ method: 'POST' }),
+  )
+  await flushPromises()
+  expect(notify).toHaveBeenCalledWith({
+    type: 'warning',
+    message: 'The agent executable is busy. Wait a few seconds, then choose “Compact context” again.',
+  })
+  expect(fetchMock.mock.calls.filter(([url]) => url.endsWith('/sessions/other/compact'))).toHaveLength(1)
+})
 
 it.each([
   { name: 'desktop', narrow: false, mobile: false, autoFocus: true },

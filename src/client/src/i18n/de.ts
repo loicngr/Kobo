@@ -877,6 +877,12 @@ export default {
   'terminal.reconnect': 'Neu verbinden',
 
   // Chat Input
+  'chatInput.context': 'Kontext',
+  'chatInput.compactContext': 'Kontext komprimieren',
+  'chatInput.compactAfterTurn': 'Nach Abschluss des Codex-Durchlaufs verfügbar.',
+  'chatInput.compactEngineBusy': 'Das Agentenprogramm ist belegt. Warte einige Sekunden und wähle erneut „{action}“.',
+  'chatInput.compactFailed': 'Der Kontext konnte nicht komprimiert werden.',
+  'chatInput.contextDetail': '{used} von {max} Tokens verwendet ({percent})',
   'chatInput.placeholder': 'Nachricht... (/ für Skills)',
   'chatInput.fileSearchHint': 'Datei suchen',
   'chatInput.skills': 'Skills',

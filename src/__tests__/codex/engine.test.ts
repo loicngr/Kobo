@@ -146,6 +146,42 @@ function resetChild() {
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
+describe('createCodexEngine — native context compaction', () => {
+  it('resumes the selected thread and runs only the compaction turn', async () => {
+    resetChild()
+    const events: AgentEvent[] = []
+    const proc = await createCodexEngine().start(
+      { ...BASE_OPTIONS, compactOnly: true, resumeFromEngineSessionId: 'target' },
+      (event) => events.push(event),
+    )
+    await flush(5)
+    pushInitializeResponse()
+    await flush(5)
+    pushThreadStartResponse('target')
+    await flush(5)
+    const requests = _child._written.map((line) => JSON.parse(line))
+    expect(requests.map((request) => request.method)).toEqual(['initialize', 'thread/resume', 'thread/compact/start'])
+    expect(requests.at(-1)?.params).toEqual({ threadId: 'target' })
+    pushLine({ jsonrpc: '2.0', id: 3, result: {} })
+    await proc.ready
+    pushNotification('turn/started', { threadId: 'target', turn: { id: 'compact' } })
+    const item = { threadId: 'target', turnId: 'compact', item: { id: 'summary', type: 'contextCompaction' } }
+    pushNotification('item/started', item)
+    pushNotification('turn/completed', { threadId: 'other', turn: { id: 'other', status: 'completed' } })
+    pushNotification('thread/tokenUsage/updated', {
+      threadId: 'target',
+      turnId: 'compact',
+      tokenUsage: { last: { totalTokens: 10 }, modelContextWindow: 100 },
+    })
+    pushNotification('item/completed', item)
+    pushNotification('turn/completed', { threadId: 'target', turn: { id: 'compact', status: 'completed' } })
+    await proc.closed
+    expect(events).toContainEqual({ kind: 'session:context-usage', usedTokens: 10, maxTokens: 100 })
+    expect(events).toContainEqual({ kind: 'session:compacted', compactionId: 'summary' })
+    expect(events.at(-1)).toMatchObject({ kind: 'session:ended', reason: 'completed' })
+  })
+})
+
 describe('createCodexEngine — resolved default model', () => {
   it.each([
     { model: 'auto', resume: false, mode: 'plan' as const },
@@ -1410,7 +1446,11 @@ describe('createCodexEngine — audit remediation', () => {
   it('ignores token usage reported for a sub-agent thread', async () => {
     const events = await startTurn('thr_parent_usage')
     const last = { totalTokens: 9, inputTokens: 5, cachedInputTokens: 1, outputTokens: 2, reasoningOutputTokens: 1 }
-    pushNotification('thread/tokenUsage/updated', { threadId: 'thr_child', turnId: 'turn_c', tokenUsage: { last } })
+    pushNotification('thread/tokenUsage/updated', {
+      threadId: 'thr_child',
+      turnId: 'turn_c',
+      tokenUsage: { last, modelContextWindow: 100 },
+    })
     await flush(10)
     expect(events.filter((event) => event.kind === 'usage')).toHaveLength(0)
     pushNotification('thread/tokenUsage/updated', {
@@ -1420,6 +1460,7 @@ describe('createCodexEngine — audit remediation', () => {
     })
     await flush(10)
     expect(events.filter((event) => event.kind === 'usage')).toHaveLength(1)
+    expect(events.filter((event) => event.kind === 'session:context-usage')).toHaveLength(0)
     pushNotification('turn/completed', {
       threadId: 'thr_parent_usage',
       turn: { id: 'turn_1', status: 'completed', startedAt: null, completedAt: null, durationMs: null, error: null },
@@ -1452,6 +1493,8 @@ describe('createCodexEngine — token usage', () => {
 
     // Token usage notification
     pushNotification('thread/tokenUsage/updated', {
+      threadId: 'thr_usage',
+      turnId: 'turn_1',
       tokenUsage: {
         total: {
           totalTokens: 1000,
@@ -1487,6 +1530,7 @@ describe('createCodexEngine — token usage', () => {
     // outputTokens = outputTokens + reasoningOutputTokens = 150 + 50 = 200
     expect(usageEvent?.outputTokens).toBe(200)
     expect(usageEvent?.cacheRead).toBe(50)
+    expect(events).toContainEqual({ kind: 'session:context-usage', usedTokens: 500, maxTokens: 128000 })
   })
 })
 

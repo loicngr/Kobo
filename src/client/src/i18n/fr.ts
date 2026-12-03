@@ -877,6 +877,13 @@ export default {
   'terminal.reconnect': 'Reconnecter',
 
   // Chat Input
+  'chatInput.context': 'Contexte',
+  'chatInput.compactContext': 'Compacter le contexte',
+  'chatInput.compactAfterTurn': 'Disponible à la fin du tour Codex.',
+  'chatInput.compactEngineBusy':
+    'L’exécutable de l’agent est occupé. Patiente quelques secondes, puis sélectionne à nouveau « {action} ».',
+  'chatInput.compactFailed': 'Le compactage du contexte a échoué.',
+  'chatInput.contextDetail': '{used} tokens utilisés sur {max} ({percent})',
   'chatInput.placeholder': 'Message... (/ pour les skills)',
   'chatInput.fileSearchHint': 'chercher un fichier',
   'chatInput.skills': 'Skills',

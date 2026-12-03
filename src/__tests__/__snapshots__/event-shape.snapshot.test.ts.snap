@@ -86,6 +86,11 @@ exports[`AgentEvent shape snapshot > matches the snapshot > agent-event-shape 1`
       "b"
     ]
   },
+  "session:context-usage": {
+    "kind": "session:context-usage",
+    "usedTokens": 42000,
+    "maxTokens": 200000
+  },
   "usage": {
     "kind": "usage",
     "inputTokens": 10,

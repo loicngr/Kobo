@@ -17,6 +17,8 @@ import { isSubagentTask } from '../../../../../shared/subagent-classification.js
 import { isWorkspacePermissionAllowed } from '../../../workspace-permission-policy-service.js'
 import { createStreamingBatcher } from '../../streaming-batcher.js'
 import { createTurnLiveness } from '../../turn-liveness.js'
+import { contextUsageEvent } from '../context-usage.js'
+import { observeNativeSpawn } from '../native-spawn.js'
 import {
   AGENT_NO_LONGER_RUNNING_TEXT,
   type AgentEngine,
@@ -127,16 +129,18 @@ class ClaudeInputStream implements AsyncIterable<SDKUserMessage> {
     void this.initialPromptAccepted.catch(() => {})
   }
 
-  send(text: string): void {
+  send(text: string): string {
     if (this.closed) throw new Error('Claude input stream is closed')
     if (this.queuedForcedMessages >= MAX_PENDING_USER_MESSAGES) {
       throw new Error(`Claude input queue is full (max ${MAX_PENDING_USER_MESSAGES} messages)`)
     }
-    this.messages.push({ message: this.toUserMessage(text), forced: true })
+    const message = this.toUserMessage(text)
+    this.messages.push({ message, forced: true })
     this.queuedForcedMessages++
     const wake = this.waiting
     this.waiting = undefined
     wake?.()
+    return message.uuid!
   }
 
   close(): void {
@@ -145,6 +149,10 @@ class ClaudeInputStream implements AsyncIterable<SDKUserMessage> {
     const wake = this.waiting
     this.waiting = undefined
     wake?.()
+  }
+
+  isAwaitingResult(uuid: string): boolean {
+    return this.unansweredMessages.has(uuid) || this.messages.some(({ message }) => message.uuid === uuid)
   }
 
   hasUnansweredInput(): boolean {
@@ -231,6 +239,8 @@ export function createClaudeCodeEngine(): AgentEngine {
     displayName: 'Claude Code',
     capabilities: CLAUDE_CODE_CAPABILITIES,
     async start(options: StartOptions, onEvent): Promise<EngineProcess> {
+      if (options.compactOnly && !options.resumeFromEngineSessionId)
+        throw new Error('Compaction requires a native session to resume')
       const abortController = new AbortController()
       const mapperState = createMapperState()
       // Active sub-agents keyed by their canonical id (SDK task id when known,
@@ -464,7 +474,7 @@ export function createClaudeCodeEngine(): AgentEngine {
         resumeFromEngineSessionId: options.resumeFromEngineSessionId,
         workingDir: options.workingDir,
         mcpServers: toMcpServersMap(options.mcpServers),
-        hooks,
+        hooks: options.compactOnly ? { SessionStart: hooks.SessionStart } : hooks,
         canUseTool,
         stderr: (data: string) => {
           // QUOTA_PATTERN covers the canonical surfaces (rate_limit,
@@ -500,7 +510,10 @@ export function createClaudeCodeEngine(): AgentEngine {
       let runtimeRunning = false
       let runtimeClosed: Promise<void> = Promise.resolve()
       sdkOptions.spawnClaudeCodeProcess = ({ command, args, cwd, env, signal }) => {
-        const child = spawn(command, args, { cwd, env, signal, windowsHide: true, stdio: 'pipe' })
+        const child = observeNativeSpawn(
+          () => spawn(command, args, { cwd, env, signal, windowsHide: true, stdio: 'pipe' }),
+          options.onNativeSpawn,
+        )
         runtimeRunning = true
         runtimeClosed = new Promise<void>((resolve) => {
           const exited = () => {
@@ -525,7 +538,7 @@ export function createClaudeCodeEngine(): AgentEngine {
       const explicitBinary = resolveClaudeBinaryPath()
       if (explicitBinary) sdkOptions.pathToClaudeCodeExecutable = explicitBinary
 
-      const inputStream = new ClaudeInputStream(effectivePrompt)
+      const inputStream = new ClaudeInputStream(options.compactOnly ? '/compact' : effectivePrompt)
       const q = query({ prompt: inputStream, options: sdkOptions })
       let queryCloseRequested = false
       const terminateQuery = (): void => {
@@ -615,8 +628,33 @@ export function createClaudeCodeEngine(): AgentEngine {
       // Guard so the post-result drain watchdog and the natural loop exit (or
       // catch block) never both emit `session:ended` for the same run.
       let sessionEndedEmitted = false
+      let manualCompact: { uuid: string; confirmed: boolean; resolve(): void; reject(error: Error): void } | undefined
       let isCompacting = false
       let settlementPending = false
+      let readingContext = false
+      let contextChanged = false
+      async function refreshContext(): Promise<void> {
+        if (!q.getContextUsage) return
+        contextChanged = true
+        if (readingContext) return
+        readingContext = true
+        try {
+          while (contextChanged && !sessionEndedEmitted && !queryCloseRequested) {
+            contextChanged = false
+            try {
+              const summary = await q.getContextUsage({ detail: 'summary' })
+              const event = contextUsageEvent(summary.totalTokens, summary.maxTokens)
+              // A newer response or compaction took place while the SDK was answering.
+              if (event && !contextChanged && !sessionEndedEmitted && !queryCloseRequested) safeEmit(event)
+            } catch {
+              // Telemetry can be unavailable while the CLI is starting or closing.
+            }
+          }
+        } finally {
+          readingContext = false
+        }
+      }
+
       const emitSessionEnded = (
         reason: 'completed' | 'error' | 'killed' | 'watchdog',
         exitCode: number | null,
@@ -887,6 +925,7 @@ export function createClaudeCodeEngine(): AgentEngine {
               // Older SDKs can emit only compact_boundary, without a trailing
               // status update. This boundary marks compaction as complete.
               else if (ev.kind === 'session:compacted') {
+                if (manualCompact && isForeground) manualCompact.confirmed = true
                 isCompacting = false
                 clearCompactionStallTimer()
                 if (settlementPending) armContinuationGrace(RESULT_CONTINUATION_GRACE_MS)
@@ -929,6 +968,19 @@ export function createClaudeCodeEngine(): AgentEngine {
               if (ev.kind === 'session:started') discoveredSessionId = ev.engineSessionId
               safeEmit(ev)
             }
+            const compacted = events.some((ev) => ev.kind === 'session:compacted')
+            if (options.compactOnly) {
+              // Read the new occupancy before this one-command session closes.
+              if (isForeground && compacted) await refreshContext()
+            } else if (
+              isForeground &&
+              (compacted ||
+                msg.type === 'assistant' ||
+                msg.type === 'result' ||
+                events.some((ev) => ev.kind === 'session:started' || (ev.kind === 'session:compacting' && !ev.active)))
+            ) {
+              void refreshContext()
+            }
             // Transport metadata is not forward progress. In particular a
             // stream of trailing notifications must not defeat shutdown.
             if (
@@ -954,6 +1006,11 @@ export function createClaudeCodeEngine(): AgentEngine {
               turnLiveness.setTimeoutMs(CLAUDE_STREAM_IDLE_TIMEOUT_MS)
               completedResponses++
               inputStream.acknowledgeResult(msg as { user_message_uuid?: string; user_message_uuids?: string[] })
+              if (manualCompact && !inputStream.isAwaitingResult(manualCompact.uuid)) {
+                if (manualCompact.confirmed) manualCompact.resolve()
+                else manualCompact.reject(new Error('Claude did not confirm context compaction'))
+                manualCompact = undefined
+              }
               // A queued forced message starts the next response on this same SDK stream.
               if (!inputStream.hasUnansweredInput()) {
                 if (activeSubagentTaskIds.size === 0) {
@@ -999,6 +1056,7 @@ export function createClaudeCodeEngine(): AgentEngine {
             emitSessionEnded('error', null)
           }
         } finally {
+          manualCompact?.reject(new Error('Claude ended before confirming context compaction'))
           streamingBatcher.close()
           // The post-result drain watchdog (if armed) is moot once the
           // iterator has exited — clear it so a healthy run never triggers a
@@ -1043,6 +1101,16 @@ export function createClaudeCodeEngine(): AgentEngine {
             throw new Error(`Claude ${AGENT_NO_LONGER_RUNNING_TEXT}`)
           inputStream.send(text)
           armSubagentStallWatchdog()
+        },
+        async compactContext() {
+          if (!iteratorRunning || queryCloseRequested || settledCloseRequested || sessionEndedEmitted)
+            throw new Error(`Claude ${AGENT_NO_LONGER_RUNNING_TEXT}`)
+          if (manualCompact || isCompacting) throw new Error('Context compaction is already in progress')
+          const uuid = inputStream.send('/compact')
+          armSubagentStallWatchdog()
+          await new Promise<void>((resolve, reject) => {
+            manualCompact = { uuid, confirmed: false, resolve, reject }
+          })
         },
         sendWakeupIfWaiting(text: string): boolean {
           if (

@@ -3,6 +3,8 @@ import { getPackageVersion } from '../../../../utils/paths.js'
 import { isWorkspacePermissionAllowed } from '../../../workspace-permission-policy-service.js'
 import { createStreamingBatcher } from '../../streaming-batcher.js'
 import { createTurnLiveness } from '../../turn-liveness.js'
+import { contextUsageEvent } from '../context-usage.js'
+import { observeNativeSpawn } from '../native-spawn.js'
 import {
   AGENT_NO_LONGER_RUNNING_TEXT,
   type AgentEngine,
@@ -104,6 +106,8 @@ export function createCodexEngine(): AgentEngine {
     capabilities: CODEX_CAPABILITIES,
 
     async start(options: StartOptions, onEvent: (ev: AgentEvent) => void): Promise<EngineProcess> {
+      if (options.compactOnly && !options.resumeFromEngineSessionId)
+        throw new Error('Compaction requires a native session to resume')
       const { threadParams, input, isResume, collaborationMode, koboInstructions } = buildCodexOptions({
         prompt: options.prompt,
         model: options.model,
@@ -163,7 +167,10 @@ export function createCodexEngine(): AgentEngine {
       })
       void childFailurePromise.catch(() => {})
 
-      const child = spawnAppServer({ cwd: options.workingDir, env: options.env, signal: abortController.signal })
+      const child = observeNativeSpawn(
+        () => spawnAppServer({ cwd: options.workingDir, env: options.env, signal: abortController.signal }),
+        options.onNativeSpawn,
+      )
       let childExited = false
       let resolveChildExited!: () => void
       const childExitedPromise = new Promise<void>((resolve) => {
@@ -373,6 +380,10 @@ export function createCodexEngine(): AgentEngine {
             }
             return
           }
+          if (method === 'turn/started' && options.compactOnly && notification?.threadId === discoveredSessionId) {
+            activeTurnId = (params as { turn?: { id?: string } }).turn?.id
+            return
+          }
           if (method === 'thread/started' || method === 'remoteControl/status/changed' || method === 'turn/started') {
             return
           }
@@ -475,8 +486,11 @@ export function createCodexEngine(): AgentEngine {
           if (method === 'thread/tokenUsage/updated') {
             const p = params as {
               threadId?: string
+              turnId?: string
               tokenUsage: {
+                modelContextWindow?: number | null
                 last: {
+                  totalTokens: number
                   inputTokens: number
                   outputTokens: number
                   reasoningOutputTokens: number
@@ -487,6 +501,10 @@ export function createCodexEngine(): AgentEngine {
             // Sub-agent threads report their own usage; keep the parent gauge clean.
             if (p?.tokenUsage?.last && isParentTurn(p.threadId)) {
               const last = p.tokenUsage.last
+              if (p.threadId && isParentTurn(p.threadId, p.turnId)) {
+                const context = contextUsageEvent(last.totalTokens, p.tokenUsage.modelContextWindow)
+                if (context) safeEmit(context)
+              }
               safeEmit({
                 kind: 'usage',
                 inputTokens: last.inputTokens,
@@ -592,17 +610,20 @@ export function createCodexEngine(): AgentEngine {
           }
 
           for (const ev of emitSessionStarted(discoveredSessionId!, mapperState)) safeEmit(ev)
-
-          // collaborationMode is sticky server-side — always send it explicitly,
-          // never omit (would leave a Bypass turn stuck in a previous Plan mode).
-          const initialTurn = await waitForChild(
-            client.startTurn({
-              threadId: discoveredSessionId!,
-              input,
-              collaborationMode: { ...collaborationMode, settings: { ...collaborationMode.settings, model } },
-            }),
-          )
-          activeTurnId = initialTurn.turn.id
+          if (options.compactOnly) {
+            await waitForChild(client.compactThread(discoveredSessionId!))
+          } else {
+            // collaborationMode is sticky server-side — always send it explicitly,
+            // never omit (would leave a Bypass turn stuck in a previous Plan mode).
+            const initialTurn = await waitForChild(
+              client.startTurn({
+                threadId: discoveredSessionId!,
+                input,
+                collaborationMode: { ...collaborationMode, settings: { ...collaborationMode.settings, model } },
+              }),
+            )
+            activeTurnId = initialTurn.turn.id
+          }
           turnLiveness.activity()
           readySettled = true
           resolveReady()

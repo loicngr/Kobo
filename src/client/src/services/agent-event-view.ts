@@ -409,6 +409,7 @@ function foldRange(
       case 'mcp:status':
       case 'message:raw':
       case 'skills:discovered':
+      case 'session:context-usage':
       case 'usage':
       case 'rate_limit':
       case 'subagent:progress':

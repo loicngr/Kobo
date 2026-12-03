@@ -64,6 +64,126 @@ describe('claude-code engine (SDK)', () => {
     expect(proc.engineSessionId).toBe('sess-1')
   })
 
+  it.each([
+    { compactOnly: true, confirmed: true },
+    { compactOnly: false, confirmed: true },
+    { compactOnly: false, confirmed: false },
+  ])('runs the native SDK compact command and requires a boundary: %j', async ({ compactOnly, confirmed }) => {
+    const { query } = await import('@anthropic-ai/claude-agent-sdk')
+    const inputs: unknown[] = []
+    const events: AgentEvent[] = []
+    vi.mocked(query).mockImplementationOnce(({ prompt, options }) => {
+      expect(options?.resume).toBe('target')
+      const input = (prompt as AsyncIterable<any>)[Symbol.asyncIterator]()
+      return {
+        getContextUsage: async () => ({ totalTokens: 9, maxTokens: 100 }),
+        async *[Symbol.asyncIterator]() {
+          let current = (await input.next()).value
+          inputs.push(current.message.content)
+          yield { type: 'system', subtype: 'init', session_id: 'target', model: 'm' }
+          if (!compactOnly) {
+            yield { type: 'result', subtype: 'success', user_message_uuid: current.uuid }
+            current = (await input.next()).value
+            inputs.push(current.message.content)
+          }
+          if (confirmed) yield { type: 'system', subtype: 'compact_boundary', compact_metadata: {} }
+          yield { type: 'result', subtype: 'success', user_message_uuid: current.uuid }
+        },
+      } as unknown as ReturnType<typeof query>
+    })
+    const proc = await createClaudeCodeEngine().start(
+      {
+        workspaceId: 'ws',
+        workingDir: '/tmp',
+        prompt: 'initial request',
+        compactOnly,
+        resumeFromEngineSessionId: 'target',
+        backendUrl: 'http://localhost:3000',
+        koboHome: '/tmp/kobo',
+        settings: {} as any,
+      },
+      (event) => events.push(event),
+    )
+    if (!compactOnly) {
+      const completed = proc.compactContext!()
+      await expect(proc.compactContext!()).rejects.toThrow('already in progress')
+      if (confirmed) await completed
+      else await expect(completed).rejects.toThrow('did not confirm')
+    }
+    await proc.closed
+    expect(inputs.at(-1)).toBe('/compact')
+    expect(inputs).toHaveLength(compactOnly ? 1 : 2)
+    expect(events).toContainEqual({ kind: 'session:context-usage', usedTokens: 9, maxTokens: 100 })
+    expect(events.some((event) => event.kind === 'session:compacted')).toBe(confirmed)
+  })
+
+  it('refreshes foreground context on init, assistant output, compaction and result', async () => {
+    const { query } = await import('@anthropic-ai/claude-agent-sdk')
+    const getContextUsage = vi.fn(async () => ({ totalTokens: 10, maxTokens: 100 }))
+    let resume!: () => void
+    let finish!: () => void
+    const gate = new Promise<void>((resolve) => {
+      resume = resolve
+    })
+    const close = new Promise<void>((resolve) => {
+      finish = resolve
+    })
+    vi.mocked(query).mockImplementationOnce(
+      () =>
+        ({
+          getContextUsage,
+          async *[Symbol.asyncIterator]() {
+            yield { type: 'system', subtype: 'init', session_id: 'context', model: 'm' }
+            await gate
+            yield { type: 'assistant', parent_tool_use_id: 'child', message: { id: 'm1', content: [] } }
+            yield { type: 'assistant', message: { id: 'm2', content: [] } }
+            yield { type: 'system', subtype: 'compact_boundary', compact_metadata: {} }
+            yield { type: 'result', subtype: 'success', usage: { input_tokens: 1, output_tokens: 1 } }
+            await close
+          },
+        }) as unknown as ReturnType<typeof query>,
+    )
+    const events: AgentEvent[] = []
+    const proc = await createClaudeCodeEngine().start(
+      {
+        workspaceId: 'ws-context',
+        workingDir: '/tmp',
+        prompt: 'hello',
+        backendUrl: 'http://localhost:3000',
+        koboHome: '/tmp/kobo',
+        settings: { dangerouslySkipPermissions: true } as any,
+      },
+      (ev) => events.push(ev),
+    )
+    try {
+      await vi.waitFor(() =>
+        expect(events).toContainEqual({ kind: 'session:context-usage', usedTokens: 10, maxTokens: 100 }),
+      )
+      let releaseSnapshot!: (summary: { totalTokens: number; maxTokens: number }) => void
+      const delayed = new Promise<{ totalTokens: number; maxTokens: number }>((resolve) => {
+        releaseSnapshot = resolve
+      })
+      getContextUsage
+        .mockRejectedValueOnce(new Error('unsupported'))
+        .mockReturnValueOnce(delayed)
+        .mockResolvedValueOnce({ totalTokens: 3, maxTokens: 100 })
+      resume()
+      // The result was processed even while the preceding SDK read was pending.
+      await vi.waitFor(() => expect(events.some((ev) => ev.kind === 'usage')).toBe(true))
+      expect(getContextUsage).toHaveBeenCalledTimes(3)
+      releaseSnapshot({ totalTokens: 99, maxTokens: 100 })
+      await vi.waitFor(() => expect(getContextUsage).toHaveBeenCalledTimes(4))
+      expect(events).not.toContainEqual({ kind: 'session:context-usage', usedTokens: 99, maxTokens: 100 })
+      expect(getContextUsage.mock.calls).toEqual(Array(4).fill([{ detail: 'summary' }]))
+      expect(events).toContainEqual({ kind: 'session:context-usage', usedTokens: 3, maxTokens: 100 })
+      expect(events.some((ev) => ev.kind === 'error')).toBe(false)
+    } finally {
+      resume()
+      finish()
+      await proc.closed
+    }
+  })
+
   it('REGRESSION — bypass + MCP servers: query() receives the right options for MCP to be auto-allowed', async () => {
     // This test pins the contract that, when the user enables
     // `dangerouslySkipPermissions` AND there are MCP servers configured, the

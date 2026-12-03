@@ -18,6 +18,7 @@ import type { AutoLoopFinalReviewStatus, AutoLoopReviewConfiguration } from '../
 import type { AutoLoopRuntime, QueuedAutoLoopMessage } from '../../../shared/auto-loop-types'
 import { codexEffortAllowed } from '../../../shared/codex-models'
 import type { MergeMethod } from '../../../shared/forge-merge'
+import { isSessionContextUsage, type SessionContextUsage } from '../../../shared/session-context-usage'
 import type { SlackQuestionMirror } from '../../../shared/slack-question-mirror'
 import { isSubagentTask } from '../../../shared/subagent-classification'
 import type { WorkflowPolicy } from '../../../shared/workflow-policy'
@@ -117,6 +118,7 @@ export interface Task {
 }
 
 export interface AgentSession {
+  contextUsage?: SessionContextUsage
   role?: 'primary' | 'parallel-review'
   id: string
   workspaceId: string
@@ -522,6 +524,7 @@ export const useWorkspaceStore = defineStore('workspace', {
     loadingSessions: {} as Record<string, boolean>,
     sessionsErrors: {} as Record<string, string>,
     selectedSessionId: null as string | null,
+    contextUsageByWorkspace: {} as Record<string, Record<string, SessionContextUsage>>,
     archivedWorkspaces: [] as Workspace[],
     archivedLoaded: false,
     restoringWorktreeIds: [] as string[],
@@ -703,6 +706,7 @@ export const useWorkspaceStore = defineStore('workspace', {
 
   actions: {
     clearWorkspaceLocalState(id: string) {
+      delete this.contextUsageByWorkspace[id]
       delete this.chatComposerDrafts[id]
       delete this.activityFeeds[id]
       delete this.activityFeedIds[id]
@@ -1816,6 +1820,20 @@ export const useWorkspaceStore = defineStore('workspace', {
       return details
     },
 
+    applySessionContextUsage(workspaceId: string, sessionId: string, sample: unknown) {
+      if (!isSessionContextUsage(sample)) return
+      this.contextUsageByWorkspace[workspaceId] ??= {}
+      const sessions = this.contextUsageByWorkspace[workspaceId]!
+      if ((sessions[sessionId]?.revision ?? 0) < sample.revision) sessions[sessionId] = sample
+    },
+
+    async refreshSessionContextUsage(workspaceId: string) {
+      // Reconnect only restores meters; it must not supersede a session selection already in flight.
+      const sessions = await apiFetch<AgentSession[]>(`/api/workspaces/${workspaceId}/sessions`)
+      if (workspaceId !== this.selectedWorkspaceId) return
+      for (const session of sessions) this.applySessionContextUsage(workspaceId, session.id, session.contextUsage)
+    },
+
     async fetchSessions(workspaceId: string, forceSelectId?: string | null) {
       const selectionAtStart = this.selectedSessionId
       const reads = sessionReads(this)
@@ -1839,6 +1857,7 @@ export const useWorkspaceStore = defineStore('workspace', {
         if (this.selectedWorkspaceId !== workspaceId || _sessionsRequestVersions.get(workspaceId) !== requestVersion)
           return
 
+        for (const session of sessions) this.applySessionContextUsage(workspaceId, session.id, session.contextUsage)
         this.sessions = sessions
 
         // A cancelled first transfer has history, but no conversation to restore.
@@ -1947,6 +1966,7 @@ export const useWorkspaceStore = defineStore('workspace', {
       const res = await apiFetchResponse(`/api/workspaces/${workspaceId}/sessions/${sessionId}`, { method: 'DELETE' })
       const body = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(body.error ?? `HTTP ${res.status}`)
+      if (this.contextUsageByWorkspace[workspaceId]) delete this.contextUsageByWorkspace[workspaceId]![sessionId]
       const wasSelected = this.selectedSessionId === sessionId
       const updated = body.workspace as Workspace | undefined
       if (updated) {

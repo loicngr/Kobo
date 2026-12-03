@@ -907,6 +907,15 @@ export const migrations: Migration[] = [
   { version: 66, name: 'slack-ignored-receipts', migrate: initSlackIgnoredReceipts },
   { version: 67, name: 'slack-delivery-receipts', migrate: initSlackDeliveryReceipts },
   { version: 68, name: 'workspace-parent', migrate: initWorkspaceParentSchema },
+  {
+    version: 69,
+    name: 'session-context-usage',
+    migrate(db) {
+      const columns = db.pragma('table_info(agent_sessions)') as { name: string }[]
+      if (columns.length && !columns.some((column) => column.name === 'context_usage'))
+        db.exec('ALTER TABLE agent_sessions ADD COLUMN context_usage TEXT')
+    },
+  },
 ]
 
 /** Current schema version — always equals the highest migration version. */

@@ -59,6 +59,8 @@ export interface EngineProcess {
    */
   readonly closed?: Promise<void>
   sendMessage(text: string): void | Promise<void>
+  /** Compact the live native conversation if supported without interrupting its work. */
+  compactContext?(): Promise<void>
   /** Atomically queue a wakeup only after a turn ended waiting on background work. */
   sendWakeupIfWaiting?(text: string): boolean
   interrupt(): void
@@ -91,6 +93,7 @@ export interface EngineProcess {
 }
 
 export interface StartOptions {
+  onNativeSpawn?: (state: 'busy' | 'started') => void
   /** Global inactivity watchdog opt-in. Undefined/false leaves long silent work running. */
   watchdogEnabled?: boolean
   /** Authorizes a live Claude Plan exit and synchronizes backend capabilities. */
@@ -118,6 +121,8 @@ export interface StartOptions {
   /** Application-owned instructions prepared by the actual engine builder, before dispatch. */
   onPromptPrepared?: (instructions: KoboLaunchInstructions) => void
   resumeFromEngineSessionId?: string
+  /** Run only native compaction on the existing conversation. Requires its resume id. */
+  compactOnly?: boolean
   backendUrl: string
   koboHome: string
   settings: EffectiveSettings
@@ -262,6 +267,7 @@ type AgentEventPayload =
       durationMs?: number
     }
   // Meta
+  | { kind: 'session:context-usage'; usedTokens: number; maxTokens: number }
   | { kind: 'skills:discovered'; skills: string[] }
   | {
       kind: 'usage'
@@ -300,6 +306,7 @@ export const ALL_AGENT_EVENT_KINDS = [
   'subagent:progress',
   'skills:discovered',
   'usage',
+  'session:context-usage',
   'rate_limit',
   'error',
 ] as const

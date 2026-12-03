@@ -1,4 +1,5 @@
 import { nanoid } from 'nanoid'
+import type { SessionContextUsage } from '../../shared/session-context-usage.js'
 import { isSlackQuestionMirror, type SlackQuestionMirror } from '../../shared/slack-question-mirror.js'
 import { parseTaskVerification, type TaskRole, type TaskVerification } from '../../shared/task-verification.js'
 import {
@@ -1194,6 +1195,7 @@ export function changeWorkspaceTags(id: string, tags: unknown, operation: 'add' 
 
 /** A persisted record of an agent engine invocation for a workspace. */
 export interface AgentSession {
+  contextUsage?: SessionContextUsage
   role: 'primary' | 'parallel-review'
   id: string
   workspaceId: string
@@ -1210,6 +1212,7 @@ export interface AgentSession {
 }
 
 interface AgentSessionRow {
+  context_usage: string | null
   role: 'primary' | 'parallel-review'
   id: string
   workspace_id: string
@@ -1226,6 +1229,7 @@ interface AgentSessionRow {
 
 function mapSession(row: AgentSessionRow): AgentSession {
   return {
+    ...(row.context_usage && { contextUsage: JSON.parse(row.context_usage) as SessionContextUsage }),
     role: row.role,
     id: row.id,
     workspaceId: row.workspace_id,

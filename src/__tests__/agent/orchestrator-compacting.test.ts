@@ -1,4 +1,6 @@
+import { ChildProcess } from 'node:child_process'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { observeNativeSpawn } from '../../server/services/agent/engines/native-spawn.js'
 import type { AgentEvent } from '../../server/services/agent/engines/types.js'
 import { DEFAULT_MEMORY_LIMITS } from '../../shared/memory-limits.js'
 import { resetDb } from '../helpers/reset-db.js'
@@ -18,6 +20,8 @@ async function fixture() {
   const orch = await import('../../server/services/agent/orchestrator.js')
   const { _registerEngineForTest } = await import('../../server/services/agent/engines/registry.js')
   const send = vi.fn()
+  const compact = vi.fn(async () => {})
+  const starts: import('../../server/services/agent/engines/types.js').StartOptions[] = []
   let alive = true
   const callbacks: Array<(event: AgentEvent) => void> = []
   _registerEngineForTest({
@@ -34,12 +38,14 @@ async function fixture() {
       supportsSubagents: false,
       supportsQuotaStatus: false,
     },
-    async start(_options, onEvent) {
+    async start(options, onEvent) {
+      starts.push(options)
       callbacks.push(onEvent)
       return {
         pid: undefined,
         engineSessionId: undefined,
         sendMessage: send,
+        compactContext: compact,
         interrupt() {},
         async stop() {},
         isAlive: () => alive,
@@ -63,6 +69,8 @@ async function fixture() {
     workspace,
     send,
     callbacks,
+    compact,
+    starts,
     emit: (event: AgentEvent) => callbacks.at(-1)!(event),
     status: () => workspace.getWorkspace(ws.id)?.status,
     die: () => {
@@ -77,6 +85,128 @@ describe('workspace compaction lifecycle', () => {
     vi.clearAllMocks()
     await resetDb()
   })
+
+  it('only compacts the requested live session and rejects concurrent requests and pending questions', async () => {
+    const f = await fixture()
+    const sessionId = f.orch.getActiveSessionId(f.ws.id)!
+    const { default: routes } = await import('../../server/routes/workspaces.js')
+    const compact = (id: string) => routes.request(`/${f.ws.id}/sessions/${id}/compact`, { method: 'POST' })
+    expect((await compact('stale')).status).toBe(404)
+    let finish!: () => void
+    f.compact.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        finish = resolve
+      }),
+    )
+    const request = compact(sessionId)
+    await vi.waitFor(() => expect(f.compact).toHaveBeenCalledOnce())
+    expect((await compact(sessionId)).status).toBe(409)
+    finish()
+    expect((await request).status).toBe(202)
+    f.emit({
+      kind: 'session:user-input-requested',
+      requestKind: 'question',
+      toolCallId: 'q',
+      toolName: 'AskUserQuestion',
+      payload: {},
+    })
+    await expect(f.orch.compactSessionContext(f.ws.id, sessionId)).rejects.toMatchObject({ status: 409 })
+    expect(f.compact).toHaveBeenCalledTimes(1)
+    expect(f.send).not.toHaveBeenCalled()
+  })
+
+  it('compacts the exact stopped conversation without reactivating the session or workspace', async () => {
+    const f = await fixture()
+    const sessionId = f.orch.getActiveSessionId(f.ws.id)!
+    f.emit({ kind: 'session:started', engineSessionId: 'original-native-id' })
+    f.emit({ kind: 'session:ended', reason: 'completed', exitCode: 0 })
+    await vi.waitFor(() => expect(f.orch.hasController(f.ws.id)).toBe(false))
+    const [before] = f.workspace.listSessions(f.ws.id)
+    const wsStatus = f.status()
+    const request = f.orch.compactSessionContext(f.ws.id, sessionId)
+    expect(f.starts.at(-1)).toMatchObject({
+      compactOnly: true,
+      resumeFromEngineSessionId: 'original-native-id',
+      prompt: '',
+      readOnly: true,
+    })
+    expect(() => f.orch.startAgent(f.ws.id, '/tmp', 'intruder')).toThrow()
+    await expect(f.orch.compactSessionContext(f.ws.id, sessionId)).rejects.toThrow()
+    f.emit({ kind: 'session:compacting', active: true })
+    f.emit({ kind: 'session:compacted' })
+    f.emit({ kind: 'session:context-usage', usedTokens: 25, maxTokens: 200 })
+    f.emit({ kind: 'session:ended', reason: 'completed', exitCode: 0 })
+    await request
+    expect(f.workspace.listSessions(f.ws.id)).toEqual([
+      { ...before, contextUsage: expect.objectContaining({ usedTokens: 25 }) },
+    ])
+    expect(f.status()).toBe(wsStatus)
+    expect(f.orch.hasController(f.ws.id)).toBe(false)
+    expect(f.orch.agentCountForUpdate()).toBe(0)
+  })
+
+  it('refuses to report success without a native compaction boundary and releases the worktree on closure', async () => {
+    const f = await fixture()
+    const sessionId = f.orch.getActiveSessionId(f.ws.id)!
+    f.emit({ kind: 'session:started', engineSessionId: 'original-native-id' })
+    f.emit({ kind: 'session:ended', reason: 'completed', exitCode: 0 })
+    await vi.waitFor(() => expect(f.orch.hasController(f.ws.id)).toBe(false))
+    const request = f.orch.compactSessionContext(f.ws.id, sessionId)
+    f.emit({ kind: 'session:ended', reason: 'error', exitCode: 1 })
+    await expect(request).rejects.toThrow('without confirming compaction')
+    expect(f.orch.agentCountForUpdate()).toBe(0)
+    expect(f.status()).toBe('completed')
+  })
+
+  it.each(['sync', 'async', 'exhausted', 'started', 'stop', 'unrelated'] as const)(
+    'handles a busy native executable during stopped compaction (%s)',
+    async (mode) => {
+      const f = await fixture()
+      const sessionId = f.orch.getActiveSessionId(f.ws.id)!
+      f.emit({ kind: 'session:started', engineSessionId: 'original-native-id' })
+      f.emit({ kind: 'session:ended', reason: 'completed', exitCode: 0 })
+      await vi.waitFor(() => expect(f.orch.hasController(f.ws.id)).toBe(false))
+      const { resolveEngine } = await import('../../server/services/agent/engines/registry.js')
+      const engine = resolveEngine('claude-code')
+      const normalStart = engine.start.bind(engine)
+      const error = Object.assign(new Error('spawn ETXTBSY'), { code: 'ETXTBSY', syscall: 'spawn' })
+      let attempts = 0
+      vi.spyOn(engine, 'start').mockImplementation(async (options, onEvent) => {
+        attempts++
+        if (mode === 'exhausted' || attempts === 1) {
+          if (mode === 'unrelated') throw error
+          if (mode === 'started') options.onNativeSpawn?.('started')
+          if (mode !== 'async')
+            observeNativeSpawn(() => {
+              throw error
+            }, options.onNativeSpawn)
+          const child = observeNativeSpawn(() => new ChildProcess(), options.onNativeSpawn)
+          child.emit('error', error)
+          onEvent({ kind: 'error', category: 'spawn_failed', message: error.message })
+        } else onEvent({ kind: 'session:compacted' })
+        onEvent({ kind: 'session:ended', reason: 'completed', exitCode: 0 })
+        return normalStart(options, onEvent)
+      })
+      const { default: routes } = await import('../../server/routes/workspaces.js')
+      const response = routes.request(`/${f.ws.id}/sessions/${sessionId}/compact`, { method: 'POST' })
+      if (mode === 'stop') {
+        await vi.waitFor(() => expect(attempts).toBe(1))
+        await f.orch.stopAgentAndWait(f.ws.id, 1000, 'shutdown')
+      }
+      const result = await response
+      if (mode === 'sync' || mode === 'async') {
+        expect(result.status).toBe(202)
+        expect(attempts).toBe(2)
+      } else if (mode === 'exhausted') {
+        expect(result.status).toBe(503)
+        expect(await result.json()).toMatchObject({ code: 'engine-executable-busy' })
+        expect(attempts).toBe(4)
+      } else {
+        expect(result.status).toBe(mode === 'stop' ? 409 : 500)
+        expect(attempts).toBe(1)
+      }
+    },
+  )
 
   it.each<AgentEvent>([{ kind: 'session:compacting', active: false }, { kind: 'session:compacted' }])(
     'restores the previous state after $kind, even with duplicate starts',

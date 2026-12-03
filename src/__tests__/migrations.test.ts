@@ -58,8 +58,8 @@ describe('runMigrations(db)', () => {
     db.close()
   })
 
-  it('exporte SCHEMA_VERSION = 68', () => {
-    expect(SCHEMA_VERSION).toBe(68)
+  it('exporte SCHEMA_VERSION = 69', () => {
+    expect(SCHEMA_VERSION).toBe(69)
   })
 
   it('migration v33 records and backfills the engine on agent sessions', () => {
@@ -2442,7 +2442,8 @@ it('upgrades v46 with session activation order without rewriting history', () =>
   const old = new Database(':memory:')
   const fresh = new Database(':memory:')
   runMigrations(old)
-  old.exec(`ALTER TABLE agent_sessions DROP COLUMN role;
+  old.exec(`ALTER TABLE agent_sessions DROP COLUMN context_usage;
+    ALTER TABLE agent_sessions DROP COLUMN role;
     ALTER TABLE agent_sessions DROP COLUMN activation_order;
     DELETE FROM schema_migrations WHERE version > 46;
     INSERT INTO workspaces (id, name, project_path, source_branch, working_branch, created_at, updated_at)
@@ -2633,7 +2634,9 @@ describe('persistent memory schema migration v51', () => {
     const beforeUpgrade = memoryObjects(old)
     expect(beforeUpgrade.objects).toEqual([])
     expect(getMigrationHistory(old).at(-1)?.version).toBe(50)
-    expect(getPendingMigrations(old)).toEqual([51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68])
+    expect(getPendingMigrations(old)).toEqual([
+      51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69,
+    ])
 
     runMigrations(old)
     migrations.find((entry) => entry.version === 51)!.migrate(old)
@@ -2773,7 +2776,7 @@ describe('durable final reviews v52', () => {
       INSERT INTO pending_review_returns VALUES('w','review','original','{"engine":"codex"}','{"engine":"claude-code"}','c');`)
     for (const migration of migrations.filter((m) => m.version <= 51))
       old.prepare('INSERT INTO schema_migrations VALUES(?,?,?)').run(migration.version, migration.name, 'v51')
-    expect(getPendingMigrations(old)).toEqual([52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68])
+    expect(getPendingMigrations(old)).toEqual([52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69])
     runMigrations(old)
     migrations.find((m) => m.version === 52)!.migrate(old)
     expect(old.prepare('SELECT * FROM pending_review_returns').get()).toEqual({
@@ -2927,11 +2930,15 @@ describe('Mistral memory engine migration v55', () => {
       const column = table === 'memory_contexts' || table === 'memory_budget_contexts' ? 'engine' : 'source_engine'
       expect(() => db.exec(`UPDATE ${table} SET ${column} = 'mistral-vibe'`)).toThrow(/CHECK/)
     }
-    expect(getPendingMigrations(db)).toEqual([55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68])
+    expect(getPendingMigrations(db)).toEqual([55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69])
     runMigrations(db)
     expect({ ...rows(db), schema_migrations: before.schema_migrations }).toEqual({
       ...before,
-      agent_sessions: before.agent_sessions.map((row: unknown) => ({ ...(row as object), role: 'primary' })),
+      agent_sessions: before.agent_sessions.map((row: unknown) => ({
+        ...(row as object),
+        role: 'primary',
+        context_usage: null,
+      })),
       workspaces: before.workspaces.map((row: unknown) => {
         const { comparison_id: _removed, ...workspace } = row as Record<string, unknown>
         return {
@@ -2955,7 +2962,7 @@ describe('Mistral memory engine migration v55', () => {
     ).toEqual(indexes)
     expect(getMigrationHistory(db).at(-1)).toMatchObject({
       version: SCHEMA_VERSION,
-      name: 'workspace-parent',
+      name: 'session-context-usage',
     })
     const fresh = new Database(':memory:')
     initSchema(fresh)
@@ -2997,7 +3004,7 @@ describe('Mistral memory engine migration v55', () => {
     spy.mockRestore()
     expect(rows(db)).toEqual(before)
     expect(db.prepare('SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY name').all()).toEqual(schema)
-    expect(getPendingMigrations(db)).toEqual([55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68])
+    expect(getPendingMigrations(db)).toEqual([55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69])
     expect(db.pragma('foreign_key_check')).toEqual([])
     runMigrations(db)
     expect(getPendingMigrations(db)).toEqual([])
@@ -3011,7 +3018,7 @@ describe('parallel review migration v56', () => {
     const old = new Database(':memory:')
     runMigrations(old)
     old.exec(
-      'DROP TABLE parallel_reviews; ALTER TABLE agent_sessions DROP COLUMN role; DELETE FROM schema_migrations WHERE version=56',
+      'DROP TABLE parallel_reviews; ALTER TABLE agent_sessions DROP COLUMN context_usage; ALTER TABLE agent_sessions DROP COLUMN role; DELETE FROM schema_migrations WHERE version IN (56, 69)',
     )
     old.exec(
       "INSERT INTO workspaces(id,name,project_path,source_branch,working_branch,worktree_path,created_at,updated_at) VALUES('w','Existing','/tmp','main','work','/tmp','now','now')",
@@ -3019,7 +3026,7 @@ describe('parallel review migration v56', () => {
     old.exec(
       "INSERT INTO agent_sessions(id,workspace_id,engine,status,engine_session_id,started_at) VALUES('s','w','codex','completed','native-conversation','now')",
     )
-    expect(getPendingMigrations(old)).toEqual([56])
+    expect(getPendingMigrations(old)).toEqual([56, 69])
     runMigrations(old)
     expect(old.prepare('SELECT id, engine_session_id, role FROM agent_sessions').get()).toEqual({
       id: 's',
@@ -3411,4 +3418,27 @@ it('upgrades v67 with an indexed nullable workspace parent and preserves existin
     parent_workspace_id: null,
   })
   db.close()
+})
+
+it('upgrades v68 without inventing context usage for existing sessions', () => {
+  const db = new Database(':memory:')
+  try {
+    runMigrations(db)
+    const fresh = db.pragma('table_info(agent_sessions)')
+    db.exec(`ALTER TABLE agent_sessions DROP COLUMN context_usage;
+      DELETE FROM schema_migrations WHERE version=69;
+      INSERT INTO workspaces(id,name,project_path,source_branch,working_branch,created_at,updated_at)
+      VALUES ('w','Existing','/repo','main','work','now','now');
+      INSERT INTO agent_sessions(id,workspace_id,started_at,name) VALUES ('s','w','now','Original')`)
+    expect(getPendingMigrations(db)).toEqual([69])
+    runMigrations(db)
+    expect(getMigrationHistory(db).at(-1)?.version).toBe(SCHEMA_VERSION)
+    expect(db.pragma('table_info(agent_sessions)')).toEqual(fresh)
+    expect(db.prepare('SELECT name,context_usage FROM agent_sessions').get()).toEqual({
+      name: 'Original',
+      context_usage: null,
+    })
+  } finally {
+    db.close()
+  }
 })

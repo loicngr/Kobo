@@ -174,7 +174,9 @@ watch(
 )
 
 // Persisted status also restores the banner when opening a compacting workspace.
-const isCompacting = computed(() => websocketStore.isCompacting(props.workspaceId, workspaceStore.selectedSessionId))
+const isCompacting = computed(() =>
+  websocketStore.isViewingCompaction(props.workspaceId, workspaceStore.selectedSessionId),
+)
 
 // Resolve the engine_session_id of the selected session to also accept legacy
 // events tagged with the engine UUID (before the v6 backfill migration).

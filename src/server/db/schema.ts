@@ -110,7 +110,8 @@ export function initSchema(db: Database.Database): void {
       task_progress_baseline TEXT,
       end_reason TEXT,
       activation_order INTEGER NOT NULL DEFAULT 0,
-      role TEXT NOT NULL DEFAULT 'primary'
+      role TEXT NOT NULL DEFAULT 'primary',
+      context_usage TEXT
     );
 
     CREATE TABLE IF NOT EXISTS ws_events (

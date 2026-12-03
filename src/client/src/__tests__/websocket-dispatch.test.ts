@@ -433,6 +433,17 @@ describe('websocket dispatch — AgentEvent side-effects to workspace store', ()
     expect(stream.isCompacting('w1')).toBe(false)
   })
 
+  it('shows manual compaction only in the targeted historical session while guarding workspace sends', async () => {
+    const { dispatchAgentEvent, useWebSocketStore } = await import('../stores/websocket.js')
+    const socket = useWebSocketStore()
+    dispatchAgentEvent('w1', { kind: 'session:compacting', active: true }, undefined, undefined, 'historical')
+    expect(socket.isViewingCompaction('w1', 'historical')).toBe(true)
+    expect(socket.isViewingCompaction('w1', 'other')).toBe(false)
+    expect(socket.isCompacting('w1', 'other')).toBe(true)
+    dispatchAgentEvent('w1', { kind: 'session:compacted' }, undefined, undefined, 'historical')
+    expect(socket.isViewingCompaction('w1', 'historical')).toBe(false)
+  })
+
   it('clears the compacting flag when the session ends mid-compaction', async () => {
     const { useAgentStreamStore } = await import('../stores/agent-stream.js')
     const stream = useAgentStreamStore()
@@ -2111,6 +2122,39 @@ it('does not reconcile an external message with an identical pending human messa
   expect(workspaces.activityFeeds.w1).toHaveLength(2)
   expect(workspaces.activityFeeds.w1[0]?.id).toBe('pending')
   expect(workspaces.activityFeeds.w1[1]?.meta?.source).toEqual(source)
+})
+
+it('retains the newest context sample per session across a late sessions response', async () => {
+  setActivePinia(createPinia())
+  const { useWorkspaceStore } = await import('../stores/workspace')
+  const { useWebSocketStore } = await import('../stores/websocket')
+  const store = useWorkspaceStore()
+  store.selectedWorkspaceId = 'w1'
+  store.selectedSessionId = 'a'
+  const sample = { usedTokens: 30, maxTokens: 100, measuredAt: '2026-12-03T10:00:00Z', revision: 3 }
+  const socket = useWebSocketStore()
+  socket._routeMessage({ type: 'session:context-usage', workspaceId: 'w1', sessionId: 'a', payload: sample })
+  socket._routeMessage({
+    type: 'session:context-usage',
+    workspaceId: 'w1',
+    sessionId: 'a',
+    payload: { ...sample, maxTokens: 0, revision: 4 },
+  })
+  expect(store.contextUsageByWorkspace.w1?.a).toEqual(sample)
+  const fetch = vi.spyOn(await import('../utils/api'), 'apiFetchResponse').mockResolvedValue(
+    Response.json([
+      { id: 'a', workspaceId: 'w1', contextUsage: { ...sample, usedTokens: 80, revision: 2 } },
+      { id: 'b', workspaceId: 'w1', contextUsage: { ...sample, usedTokens: 10, revision: 1 } },
+    ]),
+  )
+  try {
+    await store.fetchSessions('w1')
+    expect(store.contextUsageByWorkspace.w1?.a).toEqual(sample)
+    expect(store.contextUsageByWorkspace.w1?.b?.usedTokens).toBe(10)
+    expect(store.selectedSessionId).toBe('a')
+  } finally {
+    fetch.mockRestore()
+  }
 })
 
 describe('session progress dispatch', () => {

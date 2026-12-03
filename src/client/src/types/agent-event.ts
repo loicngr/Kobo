@@ -93,6 +93,7 @@ type AgentEventPayload =
       durationMs?: number
     }
   // Meta
+  | { kind: 'session:context-usage'; usedTokens: number; maxTokens: number }
   | { kind: 'skills:discovered'; skills: string[] }
   | {
       kind: 'usage'
@@ -131,6 +132,7 @@ export const ALL_AGENT_EVENT_KINDS = [
   'subagent:progress',
   'skills:discovered',
   'usage',
+  'session:context-usage',
   'rate_limit',
   'mcp:status',
   'error',

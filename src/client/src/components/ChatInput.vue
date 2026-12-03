@@ -91,7 +91,7 @@
       {{ $t(handoffs.isActive(workspaceId) ? 'handoff.progress' : 'handoff.blocked') }}
     </div>
 
-    <div v-if="isCompacting" class="row items-center q-pa-xs q-px-sm text-caption text-kobo-2">
+    <div v-if="compactionRequested || wsStore.isViewingCompaction(workspaceId, store.selectedSessionId)" class="row items-center q-pa-xs q-px-sm text-caption text-kobo-2">
       <q-spinner-dots size="14px" color="primary" class="q-mr-sm" />
       <span>{{ $t('chatInput.compactingBanner') }}</span>
     </div>
@@ -225,11 +225,37 @@
         </q-btn>
       </div>
       <q-space />
-      <div class="chat-hint__status row items-center no-wrap">
+      <div class="chat-hint__status row items-center">
         <div v-if="isTranscribing" class="row items-center text-caption text-amber-6 q-mr-sm">
           <q-spinner-dots size="14px" color="amber-6" class="q-mr-xs" />
           <span>{{ $t('voice.transcribing') }}</span>
         </div>
+        <button
+          v-if="contextGauge" type="button" class="chat-context-button q-mr-sm"
+          :aria-label="t('chatInput.context') + ' · ' + contextGauge.detail"
+          aria-haspopup="menu" :aria-expanded="contextMenuOpen" :aria-busy="compactionRequested" :title="contextGauge.detail"
+        >
+          <span
+            class="chat-context-meter" role="meter" :aria-label="t('chatInput.context')"
+            aria-valuemin="0" aria-valuemax="100" :aria-valuenow="contextGauge.percent" :aria-valuetext="contextGauge.detail"
+          >
+            <q-spinner v-if="compactionRequested" size="xs" aria-hidden="true" />
+            {{ t('chatInput.context') }}
+            <q-linear-progress :value="contextGauge.ratio" :color="usagePctColor(contextGauge.percent)" track-color="kobo-surface-2" class="chat-context-meter__bar" aria-hidden="true" />
+            <span>{{ contextGauge.label }}</span>
+            <span>{{ contextGauge.used }} / {{ contextGauge.max }}</span>
+          </span>
+          <q-menu v-model="contextMenuOpen" anchor="top right" self="bottom right">
+            <q-list dense role="menu">
+              <q-item clickable role="menuitem" :disable="!canCompactContext" @click="compactContext">
+                <q-item-section>
+                  {{ t('chatInput.compactContext') }}
+                  <q-item-label v-if="codexTurnRunning" caption>{{ t('chatInput.compactAfterTurn') }}</q-item-label>
+                </q-item-section>
+              </q-item>
+            </q-list>
+          </q-menu>
+        </button>
         <QuotaFooter v-if="quotaStatusVisible" class="q-mr-md" />
       </div>
       <q-btn
@@ -271,9 +297,10 @@ import { useSettingsStore } from 'src/stores/settings'
 import { useTemplatesStore } from 'src/stores/templates'
 import { useWebSocketStore } from 'src/stores/websocket'
 import { useWorkspaceStore } from 'src/stores/workspace'
-import { apiFetchOk, apiFetchResponse, apiResponseError } from 'src/utils/api'
+import { ApiError, apiFetchOk, apiFetchResponse, apiResponseError } from 'src/utils/api'
 import { buildTemplateVars, expandTemplate } from 'src/utils/expand-template'
 import { KOBO_COMMANDS } from 'src/utils/kobo-commands'
+import { usagePctColor } from 'src/utils/rate-limit-labels'
 import { registerUnsavedScope, unregisterUnsavedScope } from 'src/utils/unsaved-guard'
 import { isBusyStatus } from 'src/utils/workspace-status'
 import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, ref, watch } from 'vue'
@@ -284,7 +311,7 @@ const props = defineProps<{
   workspaceId: string
 }>()
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const $q = useQuasar()
 const { isMobile } = useIsMobile()
 const store = useWorkspaceStore()
@@ -297,6 +324,8 @@ let composerMounted = true
 const sendingMessage = ref(false)
 const interrupting = ref(false)
 const forcingQueue = ref(false)
+const contextMenuOpen = ref(false)
+const compactionRequests = ref(new Set<string>())
 
 const currentSession = computed(() => store.sessions.find((s) => s.id === store.selectedSessionId) ?? null)
 const parallelReviews = useParallelReviewStore()
@@ -315,6 +344,19 @@ const reviewClosing = computed(
 const showInterrupt = computed(() =>
   reviewer.value ? reviewRunning.value || reviewClosing.value : isBusyStatus(store.selectedWorkspace?.status),
 )
+
+const contextGauge = computed(() => {
+  const id = store.selectedSessionId
+  if (!id || store.selectedWorkspaceId !== props.workspaceId) return null
+  const reading = store.contextUsageByWorkspace[props.workspaceId]?.[id]
+  if (!reading) return null
+  const ratio = Math.min(1, reading.usedTokens / reading.maxTokens)
+  const percent = Math.round(ratio * 100)
+  const label = ratio.toLocaleString(locale.value, { style: 'percent' })
+  const used = reading.usedTokens.toLocaleString(locale.value)
+  const max = reading.maxTokens.toLocaleString(locale.value)
+  return { ratio, percent, label, used, max, detail: t('chatInput.contextDetail', { used, max, percent: label }) }
+})
 
 // The footer discovers optional provider accounts independently of quota snapshots.
 const quotaStatusVisible = computed(() =>
@@ -344,7 +386,12 @@ async function handleInterrupt() {
 const isAgentBusy = computed(() =>
   reviewer.value ? reviewRunning.value : isBusyStatus(store.selectedWorkspace?.status),
 )
-const isCompacting = computed(() => wsStore.isCompacting(props.workspaceId, store.selectedSessionId))
+const compactionRequested = computed(
+  () => !!currentSession.value && compactionRequests.value.has(currentSession.value.id),
+)
+const isCompacting = computed(
+  () => compactionRequested.value || wsStore.isCompacting(props.workspaceId, store.selectedSessionId),
+)
 const handoffs = useSessionHandoffStore()
 const isHandoffBlocking = computed(() => handoffs.isBlocking(props.workspaceId))
 
@@ -623,6 +670,7 @@ watch(
 )
 
 watch([() => props.workspaceId, () => store.selectedSessionId], () => {
+  contextMenuOpen.value = false
   void stopVoiceCapture()
 })
 
@@ -760,6 +808,53 @@ const isDisabled = computed(() => {
     isHandoffBlocking.value
   )
 })
+
+const contextEngine = computed(() => currentSession.value?.engine ?? 'claude-code')
+const codexTurnRunning = computed(() => contextEngine.value === 'codex' && currentSession.value?.status === 'running')
+const canCompactContext = computed(() => {
+  const session = currentSession.value
+  const workspace = store.selectedWorkspace
+  if (
+    !session ||
+    session.workspaceId !== props.workspaceId ||
+    workspace?.id !== props.workspaceId ||
+    isDisabled.value ||
+    workspace.worktreePurgedAt ||
+    isCompacting.value ||
+    reviewClosing.value ||
+    store.peekPending(workspace.id, session.id)
+  )
+    return false
+  if (contextEngine.value !== 'claude-code' && contextEngine.value !== 'codex') return false
+  if (session.status === 'running') return !codexTurnRunning.value
+  return !!session.engineSessionId && !reviewer.value && !store.sessions.some((s) => s.status === 'running')
+})
+
+async function compactContext() {
+  const session = currentSession.value
+  if (!session || !canCompactContext.value) return
+  contextMenuOpen.value = false
+  compactionRequests.value.add(session.id)
+  try {
+    await apiFetchOk(`/api/workspaces/${session.workspaceId}/sessions/${session.id}/compact`, {
+      method: 'POST',
+      timeoutMs: 0,
+    })
+  } catch (error) {
+    if (composerMounted && store.selectedSessionId === session.id && props.workspaceId === session.workspaceId) {
+      if (error instanceof ApiError && error.status === 503 && error.code === 'engine-executable-busy') {
+        $q.notify({
+          type: 'warning',
+          message: t('chatInput.compactEngineBusy', { action: t('chatInput.compactContext') }),
+        })
+      } else {
+        $q.notify({ type: 'negative', message: error instanceof Error ? error.message : t('chatInput.compactFailed') })
+      }
+    }
+  } finally {
+    compactionRequests.value.delete(session.id)
+  }
+}
 
 const voiceEnabled = computed(() => settingsStore.global.voiceEnabled && !isDisabled.value)
 
@@ -1332,6 +1427,7 @@ function onKeydown(event: KeyboardEvent) {
 }
 
 .chat-hint {
+  width: 100%;
   font-size: 10px;
   text-align: left;
   padding: 2px 4px 0;
@@ -1339,7 +1435,8 @@ function onKeydown(event: KeyboardEvent) {
 
   &__shortcuts { flex: 1 1 auto; min-width: 0; overflow: hidden; }
   &__primary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  &__status, &__interrupt { flex: 0 0 auto; }
+  &__status { flex: 0 1 auto; min-width: 0; justify-content: flex-end; }
+  &__interrupt { flex: 0 0 auto; }
 
   kbd {
     background-color: var(--kobo-hover);
@@ -1348,6 +1445,30 @@ function onKeydown(event: KeyboardEvent) {
     font-family: var(--kobo-font-mono);
     font-size: 9px;
   }
+}
+
+.chat-context-button {
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  padding: 2px 0;
+  cursor: pointer;
+}
+.chat-context-button:hover, .chat-context-button:focus-visible { background: var(--kobo-hover); }
+.chat-context-meter {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.chat-context-meter__bar {
+  width: 32px;
+  height: 7px;
+  border: 1px solid var(--kobo-border-strong);
+  border-radius: 4px;
 }
 
 .chat-shortcuts-menu { min-width: 190px; font-size: 12px; }

@@ -2041,6 +2041,12 @@ This made no paid call. **Real-provider end-to-end compatibility remains unverif
 its separately opt-in scenario has not been run. Commands and exact limits are in
 [the compatibility record](./src/__tests__/fixtures/mistral-acp/README.md).
 
+### View and compact a session’s context
+
+The **Context** meter to the left of the quota bars shows the last measured token usage and window size for the selected session. Claude uses the SDK’s context summary, including after compaction. Codex uses the main thread’s latest token usage and reported model window. Switching sessions displays that session’s own reading. Older sessions without a measurement have no meter.
+
+Click **Context** and choose **Compact context** to ask the engine to summarize that conversation. Your chat draft stays in place. A finished primary session can be compacted once the workspace’s agents have stopped, provided its native conversation can still be resumed. For Codex, wait for the current turn to finish.
+
 ### Switch Claude Code and Codex accounts with ccswap
 
 The usage popover in the chat footer can show the current **managed account**

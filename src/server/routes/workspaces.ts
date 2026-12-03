@@ -2462,11 +2462,24 @@ app.patch('/:id/sessions/:sessionId', async (c) => {
   }
 })
 
+app.post('/:id/sessions/:sessionId/compact', migrationGuard, async (c) => {
+  try {
+    await agentManager.compactSessionContext(c.req.param('id'), c.req.param('sessionId'))
+    return c.json({ ok: true }, 202)
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    if (err instanceof agentManager.SessionCompactionError)
+      return c.json({ error: message, ...(err.code && { code: err.code }) }, err.status)
+    return c.json({ error: message }, workspaceErrorStatus(err))
+  }
+})
+
 // DELETE /api/workspaces/:id/sessions/:sessionId — remove a stopped session and its history.
 app.delete('/:id/sessions/:sessionId', migrationGuard, (c) => {
   try {
     const workspaceId = c.req.param('id')
     const sessionId = c.req.param('sessionId')
+    assertWorkspaceLifecycleAvailable(workspaceId)
     const deleted = workspaceService.deleteSession(sessionId, workspaceId)
     if (!deleted) return c.json({ error: `Session '${sessionId}' not found` }, 404)
     wsService.broadcastAll('pins:changed', { workspaceId })
@@ -2475,7 +2488,9 @@ app.delete('/:id/sessions/:sessionId', migrationGuard, (c) => {
     const message = err instanceof Error ? err.message : String(err)
     return c.json(
       { error: message },
-      message.includes('active session') || err instanceof workspaceService.ReviewSessionInUseError ? 409 : 500,
+      message.includes('active session') || err instanceof workspaceService.ReviewSessionInUseError
+        ? 409
+        : workspaceErrorStatus(err),
     )
   }
 })

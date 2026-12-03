@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import Database from 'better-sqlite3'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { initSchema } from '../server/db/schema.js'
 
 // We use a fresh in-memory DB for each test by resetting the singleton
@@ -36,6 +36,36 @@ afterEach(async () => {
   if (tmpDir && fs.existsSync(tmpDir)) {
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }
+})
+
+it('persists and broadcasts only the latest context measurement for its owning session', async ({ onTestFinished }) => {
+  const socket = await import('../server/services/websocket-service.js')
+  const broadcast = vi.spyOn(socket, 'emitEphemeral')
+  onTestFinished(() => {
+    broadcast.mockRestore()
+  })
+  const { createWorkspace, createIdleSession, listSessions } = await import('../server/services/workspace-service.js')
+  const { routeEvent } = await import('../server/services/agent/event-router.js')
+  const { getDb } = await import('../server/db/index.js')
+  const input = { name: 'Context', projectPath: '/project', sourceBranch: 'main', workingBranch: 'context' }
+  const workspace = createWorkspace(input)
+  const otherWorkspace = createWorkspace({ ...input, workingBranch: 'other' })
+  const session = createIdleSession(workspace.id)
+  const sibling = createIdleSession(workspace.id)
+  const report = (workspaceId: string, usedTokens: number, maxTokens = 200_000) =>
+    routeEvent(workspaceId, session.id, { kind: 'session:context-usage', usedTokens, maxTokens })
+  broadcast.mockClear()
+  report(workspace.id, 100_000)
+  report(workspace.id, 10_000)
+  report(otherWorkspace.id, 50)
+  report(workspace.id, -1)
+  report(workspace.id, 1, 0)
+  const latest = listSessions(workspace.id).find(({ id }) => id === session.id)?.contextUsage
+  expect(latest).toEqual({ revision: 2, usedTokens: 10_000, maxTokens: 200_000, measuredAt: expect.any(String) })
+  expect(broadcast).toHaveBeenCalledTimes(2)
+  expect(broadcast).toHaveBeenLastCalledWith(workspace.id, 'session:context-usage', latest, session.id)
+  expect(listSessions(workspace.id).find(({ id }) => id === sibling.id)?.contextUsage).toBeUndefined()
+  expect(getDb().prepare('SELECT count(*) FROM ws_events WHERE session_id=?').pluck().get(session.id)).toBe(0)
 })
 
 describe('createWorkspace()', () => {

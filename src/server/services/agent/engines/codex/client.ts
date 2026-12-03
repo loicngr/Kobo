@@ -39,6 +39,7 @@ export interface AppServerClient {
   connect(): Promise<InitializeResponse>
   startThread(params: ThreadStartParams): Promise<ThreadStartResponse>
   resumeThread(params: ThreadResumeParams): Promise<ThreadStartResponse>
+  compactThread(threadId: string): Promise<void>
   startTurn(params: TurnStartParams): Promise<TurnStartResponse>
   steerTurn(params: TurnSteerParams): Promise<TurnSteerResponse>
   interruptTurn(params: TurnInterruptParams): Promise<void>
@@ -71,6 +72,9 @@ export function createAppServerClient(opts: AppServerClientOptions): AppServerCl
     },
     resumeThread(params) {
       return peer.request<ThreadStartResponse>('thread/resume', params, CODEX_THREAD_TIMEOUT_MS)
+    },
+    async compactThread(threadId) {
+      await peer.request('thread/compact/start', { threadId })
     },
     startTurn(params) {
       // Default deadline: starting a turn is the model's own latency budget.

@@ -872,6 +872,13 @@ export default {
   'terminal.reconnect': 'Riconnetti',
 
   // Chat Input
+  'chatInput.context': 'Contesto',
+  'chatInput.compactContext': 'Compatta il contesto',
+  'chatInput.compactAfterTurn': 'Disponibile al termine del turno di Codex.',
+  'chatInput.compactEngineBusy':
+    'L’eseguibile dell’agente è occupato. Attendi qualche secondo, poi seleziona di nuovo «{action}».',
+  'chatInput.compactFailed': 'La compattazione del contesto non è riuscita.',
+  'chatInput.contextDetail': '{used} token utilizzati su {max} ({percent})',
   'chatInput.placeholder': 'Messaggio... (/ per le skill)',
   'chatInput.fileSearchHint': 'cercare un file',
   'chatInput.skills': 'Skill',

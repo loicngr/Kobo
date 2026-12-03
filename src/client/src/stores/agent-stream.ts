@@ -33,7 +33,7 @@ export const useAgentStreamStore = defineStore('agent-stream', () => {
   // Transient "engine is compacting context right now" flag per workspace. Not
   // part of the persisted event stream — driven by ephemeral session:compacting
   // events and cleared when compaction ends. Reactive via `version`.
-  const compacting = shallowRef<Map<string, boolean>>(new Map())
+  const compacting = shallowRef<Map<string, string | null>>(new Map())
   // Per-workspace index of persisted ws_events ids. `append` used to scan the
   // whole id array (`idList.includes`) on EVERY event: with Codex emitting 50
   // to 200 deltas per message on a 5 000-entry buffer, that is up to a million
@@ -85,12 +85,24 @@ export const useAgentStreamStore = defineStore('agent-stream', () => {
 
   function isCompacting(workspaceId: string): boolean {
     track(workspaceId)
-    return compacting.value.get(workspaceId) ?? false
+    return compacting.value.has(workspaceId)
   }
 
-  function setCompacting(workspaceId: string, value: boolean): void {
-    if ((compacting.value.get(workspaceId) ?? false) === value) return
-    compacting.value.set(workspaceId, value)
+  function compactingSessionId(workspaceId: string): string | null {
+    track(workspaceId)
+    return compacting.value.get(workspaceId) ?? null
+  }
+
+  function setCompacting(workspaceId: string, value: boolean, sessionId?: string | null): void {
+    const current = compacting.value.get(workspaceId)
+    if (value) {
+      const owner = sessionId ?? current ?? null
+      if (current === owner) return
+      compacting.value.set(workspaceId, owner)
+    } else {
+      if (sessionId && current && current !== sessionId) return
+      if (!compacting.value.delete(workspaceId)) return
+    }
     touch(workspaceId)
   }
 
@@ -424,6 +436,7 @@ export const useAgentStreamStore = defineStore('agent-stream', () => {
     oldestIdFor,
     hasMoreOlderFor,
     isCompacting,
+    compactingSessionId,
     setCompacting,
     append,
     merge,

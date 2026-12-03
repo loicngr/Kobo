@@ -35,6 +35,7 @@ const EXAMPLES: Record<string, AgentEvent> = {
     durationMs: 1500,
   },
   'skills:discovered': { kind: 'skills:discovered', skills: ['a', 'b'] },
+  'session:context-usage': { kind: 'session:context-usage', usedTokens: 42000, maxTokens: 200000 },
   usage: { kind: 'usage', inputTokens: 10, outputTokens: 20, cacheRead: 5, cacheWrite: 1, costUsd: 0.01 },
   rate_limit: {
     kind: 'rate_limit',

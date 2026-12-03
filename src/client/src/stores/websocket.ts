@@ -299,7 +299,7 @@ export function dispatchAgentEvent(
         reviews.setStatus(workspaceId, { ...status, compacting: event.active })
       return
     }
-    if (!_replayingNotifications && isCurrentSession) agentStream.setCompacting(workspaceId, event.active)
+    if (!_replayingNotifications && isCurrentSession) agentStream.setCompacting(workspaceId, event.active, sessionId)
     return
   }
 
@@ -313,7 +313,7 @@ export function dispatchAgentEvent(
     isCurrentSession &&
     (event.kind === 'session:compacted' || event.kind === 'message:text' || event.kind === 'tool:call')
   ) {
-    agentStream.setCompacting(workspaceId, false)
+    agentStream.setCompacting(workspaceId, false, sessionId)
   }
 
   const workspaceStore = useWorkspaceStore()
@@ -494,7 +494,7 @@ export function dispatchAgentEvent(
       }
       return
     }
-    if (!_replayingNotifications) agentStream.setCompacting(workspaceId, false)
+    if (!_replayingNotifications) agentStream.setCompacting(workspaceId, false, sessionId)
     if (sessionId) {
       workspaceStore.clearActiveAgentSession(workspaceId, sessionId)
     } else {
@@ -740,6 +740,8 @@ export const useWebSocketStore = defineStore('websocket', {
       const handoffWorkspaces = new Set(Object.keys(handoffs.current))
       if (workspaceStore.selectedWorkspaceId) handoffWorkspaces.add(workspaceStore.selectedWorkspaceId)
       await Promise.allSettled([
+        workspaceStore.selectedWorkspaceId &&
+          workspaceStore.refreshSessionContextUsage(workspaceStore.selectedWorkspaceId),
         workspaceStore.fetchAutoLoopStates(),
         useProgressBarsStore().refresh(),
         usePinnedMessagesStore().refresh(),
@@ -845,6 +847,17 @@ export const useWebSocketStore = defineStore('websocket', {
         store.workspaces.find((item) => item.id === workspaceId) ??
         store.archivedWorkspaces.find((item) => item.id === workspaceId)
       return workspace?.status === 'compacting' || useAgentStreamStore().isCompacting(workspaceId)
+    },
+
+    isViewingCompaction(workspaceId: string, sessionId: string | null): boolean {
+      if (!this.isCompacting(workspaceId, sessionId)) return false
+      const store = useWorkspaceStore()
+      if (!sessionId || store.isParallelReviewSession(workspaceId, sessionId)) return true
+      const owner =
+        useAgentStreamStore().compactingSessionId(workspaceId) ??
+        store.activeAgentSessionIds[workspaceId] ??
+        store.agentLiveness[workspaceId]?.agentSessionId
+      return !owner || owner === sessionId
     },
 
     sendChatMessage(
@@ -1057,6 +1070,11 @@ export const useWebSocketStore = defineStore('websocket', {
           })
           break
         }
+        case 'session:context-usage':
+          if (msg.workspaceId && msg.sessionId)
+            workspaceStore.applySessionContextUsage(msg.workspaceId, msg.sessionId, payload)
+          break
+
         case 'workspace:question-closed':
           if (wid && msg.sessionId && typeof payload.toolCallId === 'string')
             workspaceStore.dequeuePending(wid, payload.toolCallId, msg.sessionId)

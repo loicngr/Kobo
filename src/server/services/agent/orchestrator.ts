@@ -1,4 +1,5 @@
 import { readFileSync, writeFileSync } from 'node:fs'
+import { setTimeout as delay } from 'node:timers/promises'
 import { nanoid } from 'nanoid'
 import { parseQuestionSelections, type QuestionSelections } from '../../../shared/question-selections.js'
 import { renderWorkflowPolicy } from '../../../shared/workflow-policy.js'
@@ -12,7 +13,11 @@ import {
   getMcpServerSourcePath,
   getSkillsPath,
 } from '../../utils/paths.js'
-import { assertWorkspaceLifecycleAvailable, workspaceLifecycleReason } from '../../utils/workspace-lifecycle-guard.js'
+import {
+  assertWorkspaceLifecycleAvailable,
+  withWorkspaceLifecycleGuard,
+  workspaceLifecycleReason,
+} from '../../utils/workspace-lifecycle-guard.js'
 import {
   cancelAutoLoopFinalReview,
   getAutoLoopReviewLaunch,
@@ -158,6 +163,8 @@ const parallelReviewControllers = new Map<string, SessionController>()
 const parallelReviewDispatchAttempts = new Map<string, symbol>()
 const parallelPending = new Map<string, PendingItem[]>()
 const parallelCompacting = new WeakSet<SessionController>()
+const manualCompactions = new WeakSet<SessionController>()
+const stoppedSessionCompactions = new Map<string, SessionController>()
 const pendingTerminalControllers = new WeakSet<SessionController>()
 const finalizedControllers = new WeakSet<SessionController>()
 /** Replacements waiting for the previous controller to release its worktree. */
@@ -2348,6 +2355,139 @@ export function startAgent(...args: StartAgentArgs): StartAgentResult {
   }
 }
 
+export class SessionCompactionError extends Error {
+  constructor(
+    message: string,
+    readonly status: 404 | 409 | 503 = 409,
+    readonly code?: 'engine-executable-busy',
+  ) {
+    super(message)
+  }
+}
+
+export async function compactSessionContext(workspaceId: string, sessionId: string): Promise<void> {
+  const workspace = getWs(workspaceId)
+  const session = getDb()
+    .prepare('SELECT engine, engine_session_id, role, model, status FROM agent_sessions WHERE workspace_id=? AND id=?')
+    .get(workspaceId, sessionId) as
+    | (Pick<AgentSessionRow, 'engine' | 'engine_session_id'> & { role: string; model: string | null; status: string })
+    | undefined
+  if (!workspace || !session) throw new SessionCompactionError('Session not found in this workspace', 404)
+  assertWorkspaceLifecycleAvailable(workspaceId)
+  if (isShuttingDown() || workspace.archivedAt || workspace.worktreePurgedAt)
+    throw new SessionCompactionError('The workspace is unavailable for compaction')
+  const engineId = session.engine ?? 'claude-code'
+  if (engineId !== 'claude-code' && engineId !== 'codex') throw new SessionCompactionError('Unsupported engine')
+  const reviewer = session.role === 'parallel-review'
+  const queue = reviewer ? parallelPending : pendingQueue
+  if (queue.get(workspaceId)?.some((item) => item.agentSessionId === sessionId))
+    throw new SessionCompactionError('Answer the pending question or permission before compacting')
+
+  const live = (reviewer ? parallelReviewControllers : controllers).get(workspaceId)
+  if (live?.agentSessionId === sessionId) {
+    if (!live.engineProcess?.compactContext)
+      throw new SessionCompactionError('Wait for the current agent to finish before compacting this conversation')
+    if (
+      !live.runningLlm ||
+      pendingTerminalControllers.has(live) ||
+      pendingStarts.has(workspaceId) ||
+      manualCompactions.has(live) ||
+      (reviewer ? parallelCompacting.has(live) : ['awaiting-user', 'compacting'].includes(workspace.status))
+    )
+      throw new SessionCompactionError('The session is stopping, waiting for input, or already compacting')
+    manualCompactions.add(live)
+    try {
+      await live.engineProcess.compactContext()
+    } finally {
+      manualCompactions.delete(live)
+    }
+    return
+  }
+
+  const nativeId = session.engine_session_id
+  if (
+    reviewer ||
+    session.status === 'running' ||
+    !nativeId ||
+    controllers.has(workspaceId) ||
+    parallelReviewControllers.has(workspaceId) ||
+    pendingStarts.has(workspaceId)
+  )
+    throw new SessionCompactionError('Wait for workspace agents to finish before compacting this conversation')
+
+  // Maintenance owns the worktree until native closure, without reopening the session or firing end hooks.
+  await withWorkspaceLifecycleGuard(workspaceId, async () => {
+    let compacted = false
+    const engine = resolveEngine(engineId)
+    const options: StartOptions = {
+      workspaceId,
+      workingDir: workspace.worktreePath,
+      prompt: '',
+      model: session.model ?? undefined,
+      readOnly: true,
+      agentPermissionMode: 'plan',
+      compactOnly: true,
+      resumeFromEngineSessionId: nativeId,
+      backendUrl: `http://127.0.0.1:${backendPort}`,
+      koboHome: getKoboHome(),
+      settings: readEffectiveSettingsSafe(workspace.projectPath),
+      watchdogEnabled: true,
+    }
+    try {
+      for (let attempt = 0; ; attempt++) {
+        let busy = false
+        let started = false
+        let failure: string | undefined
+        const controller = new SessionController(workspaceId, sessionId, engine, (event) => {
+          if (
+            event.kind === 'session:started' ||
+            event.kind === 'session:compacting' ||
+            event.kind === 'session:compacted'
+          )
+            started = true
+          if (event.kind === 'error') failure = event.message
+          if (event.kind === 'session:compacted' && !compacted) {
+            compacted = true
+            advanceMemoryConversationEpoch(
+              allocateMemoryConversationKey({ sessionId, engine: engineId, nativeConversationId: nativeId }),
+            )
+            routeEvent(workspaceId, sessionId, event)
+          }
+          if (event.kind === 'session:compacting' || event.kind === 'session:context-usage')
+            routeEvent(workspaceId, sessionId, event)
+        })
+        stoppedSessionCompactions.set(workspaceId, controller)
+        try {
+          await controller.start({
+            ...options,
+            onNativeSpawn(state) {
+              if (state === 'started') started = true
+              else busy = true
+            },
+          })
+          await controller.closed
+          if (!compacted) throw new Error(failure ?? 'The engine closed without confirming compaction')
+          return
+        } catch (error) {
+          if (!busy || started) throw error
+          if (attempt < 3) await delay(150 * 2 ** attempt)
+          if (controller.status === 'stopping' || isShuttingDown())
+            throw new SessionCompactionError('Compaction was stopped')
+          if (attempt === 3)
+            throw new SessionCompactionError(
+              'The engine executable is being updated. Try again shortly.',
+              503,
+              'engine-executable-busy',
+            )
+        }
+      }
+    } finally {
+      stoppedSessionCompactions.delete(workspaceId)
+      routeEvent(workspaceId, sessionId, { kind: 'session:compacting', active: false })
+    }
+  })
+}
+
 /**
  * Soft-interrupt the running agent by sending SIGINT. The session remains
  * alive — the current tool call is aborted and the agent waits for the next
@@ -2505,6 +2645,8 @@ export async function stopAgentAndWait(
   /** Only `user` disables auto-loop; technical stops preserve its persisted intent. */
   cause: StopCause = 'user',
 ): Promise<StopAgentOutcome> {
+  const compact = stoppedSessionCompactions.get(workspaceId)
+  const compactStop = compact?.stop()
   const stopReviewer = ['user', 'delete', 'purge', 'archive', 'setup', 'shutdown'].includes(cause)
   const reviewer = stopReviewer ? parallelReviewControllers.get(workspaceId) : undefined
   const reviewStop = reviewer ? stopParallelReviewController(workspaceId, reviewer, cause) : Promise.resolve()
@@ -2547,8 +2689,8 @@ export async function stopAgentAndWait(
       : Promise.resolve()
 
   const outcome = await raceWithTimeout<StopAgentOutcome>(
-    Promise.all([pendingStop, controllerStop, reviewStop, cancelSchedules, disableLoop]).then(
-      () => (ctrl || pending || reviewer ? ('stopped' as const) : ('not-running' as const)),
+    Promise.all([pendingStop, controllerStop, reviewStop, compactStop, cancelSchedules, disableLoop]).then(
+      () => (ctrl || pending || reviewer || compact ? ('stopped' as const) : ('not-running' as const)),
       (err) => {
         console.error(`[orchestrator] controller.stop failed for '${workspaceId}':`, err)
         return 'failed' as const
@@ -2572,7 +2714,7 @@ export async function stopAgentAndWait(
  */
 export function stopAgent(workspaceId: string): void {
   const ctrl = controllers.get(workspaceId)
-  if (!ctrl && !parallelReviewControllers.has(workspaceId)) {
+  if (!ctrl && !parallelReviewControllers.has(workspaceId) && !stoppedSessionCompactions.has(workspaceId)) {
     throw new Error(`No agent running for workspace '${workspaceId}'`)
   }
   void stopAgentAndWait(workspaceId).catch((err) => {
@@ -2610,7 +2752,12 @@ export function getRunningLlms(workspaceId: string) {
 
 /** All three maps are keyed by workspace id: a primary and its parallel reviewer count once. */
 function agentWorkspaceIds(): Set<string> {
-  return new Set([...controllers.keys(), ...pendingStarts.keys(), ...parallelReviewControllers.keys()])
+  return new Set([
+    ...controllers.keys(),
+    ...pendingStarts.keys(),
+    ...parallelReviewControllers.keys(),
+    ...stoppedSessionCompactions.keys(),
+  ])
 }
 
 /**
