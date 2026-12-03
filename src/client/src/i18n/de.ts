@@ -282,7 +282,9 @@ export default {
     'Erinnerungen speichern explizite Notizen für künftige Agentensitzungen. Sie ersetzen weder den Verlauf des Anbieters noch den Chatverlauf.',
   'memory.limits.title': 'Speicherlimits',
   'memory.limits.hint':
-    'Konservative Schätzung (UTF-8-Bytes, keine Modell-Tokens). Änderungen gelten für folgende Aufrufe ohne Verbrauch zurückzusetzen. Erschöpfte Gespräche warten auf Kompaktierung oder ein neues Gespräch.',
+    'Konservative Schätzung (UTF-8-Bytes, keine Modell-Tokens). Änderungen gelten für folgende Aufrufe ohne Verbrauch zurückzusetzen. Das Zurücksetzen gibt Speicherlesevorgänge für Gespräche und externe MCP-Clients sofort wieder frei.',
+  'memory.limits.resetBudgets': 'Alle Lesebudgets zurücksetzen',
+  'memory.limits.budgetsReset': 'Zurückgesetzte Lesebudgets: {count}.',
   'memory.limits.invalid':
     'Grenzen prüfen: Ziel ≤ Obergrenze, Standardseite ≤ Maximum, Start/Antwort ≤ Gesamtbudget minus Reserve.',
   'memory.limits.reset': 'Standardwerte wiederherstellen',

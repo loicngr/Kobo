@@ -206,6 +206,20 @@ export function reserveMemoryBudget(input: {
     .immediate()
 }
 
+export function resetMemoryBudgets(): number {
+  // A denial is always the last receipt: further reads are suppressed until reset.
+  return getDb()
+    .prepare(`UPDATE memory_budget_contexts AS b SET
+    cumulative_estimated_tokens = 0, updated_at = ?,
+    delivered_json = CASE WHEN json_valid(delivered_json) THEN
+      CASE WHEN json_extract(delivered_json, '$[#-1].kind') = ? THEN json_remove(delivered_json, '$[#-1]')
+        ELSE delivered_json END ELSE '[]' END
+    WHERE cumulative_estimated_tokens > 0 AND
+      (kind = 'external' OR NOT EXISTS (SELECT 1 FROM memory_budget_contexts newer
+        WHERE newer.kind = 'internal' AND newer.conversation_key = b.conversation_key AND newer.epoch > b.epoch))`)
+    .run(now(), BUDGET_DENIAL_MARKER).changes
+}
+
 /** Spend one reserved terminal receipt; later exhausted calls are suppressed without output. */
 export function reserveMemoryBudgetDenial(budgetContextId: string, estimatedTokens: number): MemoryDenialReservation {
   const limits = getMemoryLimits()

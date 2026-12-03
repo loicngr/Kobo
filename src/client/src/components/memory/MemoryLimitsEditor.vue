@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { apiFetch } from 'src/utils/api'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   DEFAULT_MEMORY_LIMITS,
@@ -20,6 +21,21 @@ const invalid = computed(() => {
     return true
   }
 })
+const resetting = ref(false)
+const result = ref('')
+async function resetBudgets() {
+  if (resetting.value) return
+  resetting.value = true
+  result.value = ''
+  try {
+    const { resetCount } = await apiFetch<{ resetCount: number }>('/api/memory/budgets/reset', { method: 'POST' })
+    result.value = t('memory.limits.budgetsReset', { count: resetCount })
+  } catch (error) {
+    result.value = error instanceof Error ? error.message : String(error)
+  } finally {
+    resetting.value = false
+  }
+}
 function update(key: keyof MemoryLimits, event: Event) {
   emit('update:modelValue', { ...props.modelValue, [key]: (event.target as HTMLInputElement).valueAsNumber })
 }
@@ -52,6 +68,8 @@ function update(key: keyof MemoryLimits, event: Event) {
       :label="t('memory.limits.reset')"
       @click="emit('update:modelValue', { ...DEFAULT_MEMORY_LIMITS })"
     />
+    <q-btn outline no-caps icon="refresh" :loading="resetting" :label="t('memory.limits.resetBudgets')" @click="resetBudgets" />
+    <p role="status" v-show="result">{{ result }}</p>
   </section>
 </template>
 

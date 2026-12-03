@@ -120,6 +120,16 @@ describe('buildCodexOptions — MCP servers', () => {
     })
   })
 
+  it.each([false, true])('configures foreground questions for a managed launch (review: %s)', (review) => {
+    const { threadParams, input } = buildCodexOptions({
+      ...BASE_INPUT,
+      readOnly: review,
+      mcpServers: [{ name: 'kobo-tasks', command: 'node', args: [], env: {} }],
+    })
+    expect(threadParams.config?.['features.default_mode_request_user_input']).toBe(!review)
+    expect(input[0].type === 'text' && input[0].text.includes('request_user_input')).toBe(!review)
+  })
+
   it('passes server name verbatim (including hyphens)', () => {
     const { threadParams } = buildCodexOptions({
       ...BASE_INPUT,

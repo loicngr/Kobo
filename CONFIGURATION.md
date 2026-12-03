@@ -1273,7 +1273,7 @@ The workspace creation prompt explicitly introduces the memory tools and their s
 | Default / maximum page size | 50 / 100 results |
 | Serialized MCP response ceiling | 12,000 bytes |
 
-These are volume limits: **there is no separate maximum number of reads**. Limits apply to subsequent operations in both native sessions and external MCP, without restarting Kōbō or resetting consumed volume. Lowering a budget can immediately prevent further reads. Once a terminal denial has been issued, raising the budget does not reopen that exhausted ledger: use a new conversation or a confirmed native compaction. If a startup limit cannot fit the minimal memory guidance, that launch omits the injection and leaves memories available through MCP instead of preventing the agent from starting. Existing notes are never truncated or deleted when size limits shrink; subsequent writes must satisfy the new limits. Byte and estimated-unit ceilings both apply, so increasing one alone may not increase output.
+These are volume limits: **there is no separate maximum number of reads**. Limits apply to subsequent operations in both native sessions and external MCP, without restarting Kōbō or resetting consumed volume. Lowering a budget can immediately prevent further reads. Once a terminal denial has been issued, raising the budget does not reopen that exhausted ledger: use **Reset all reading budgets** in Settings → Memory, start a new conversation, or compact the native conversation. The button immediately resets consumption for all current native conversation budgets and external MCP handles while preserving saved limits, notes and delivery history. If a startup limit cannot fit the minimal memory guidance, that launch omits the injection and leaves memories available through MCP instead of preventing the agent from starting. Existing notes are never truncated or deleted when size limits shrink; subsequent writes must satisfy the new limits. Byte and estimated-unit ceilings both apply, so increasing one alone may not increase output.
 
 Settings reject fractional, out-of-range or inconsistent limits (response target above its ceiling, default page above its maximum, or a startup/response target exceeding the conversation budget minus the denial reserve). Protocol framing headroom and the 1,000-unit body-free control reply cap remain safety constants. Larger budgets consume more model context; the estimates are conservative UTF-8 accounting, not actual provider tokens.
 
@@ -2122,7 +2122,7 @@ Claude Code uses SDK permission modes; Codex uses sandbox and approval flags; [M
 | `strict` | `workspace-write` | `on-request` | `default` |
 | `interactive` | `workspace-write` | `unless-trusted` | `default` |
 
-Interactive Q&A (`request_user_input`) is only available in `plan` for Codex, a constraint of Codex itself. In `bypass`, `strict`, and `interactive`, Codex can still ask questions as normal chat text and you can respond in the chat, but it cannot open Kōbō's structured question panel.
+Managed Codex sessions enable native foreground questions in default mode as well as Plan. Automatic-return reviews must finish without waiting for input.
 Linked-worktree Git operations may need access to the repository's shared `.git` directory outside the worktree. Depending on the engine and sandbox, this can require approval or a permission change explicitly chosen by the user. Kōbō does not automatically promote Plan to Bypass.
 
 When an approval panel appears, **Allow this turn** permits the same tool for

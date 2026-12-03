@@ -65,6 +65,10 @@ export function buildKoboLaunchInstructions(context: KoboLaunchContext): KoboLau
     lines.push(
       'For clarification, use `AskUserQuestion`: at most ONE call per turn, ALONE with no other tool calls. Group multiple questions in its questions array, then wait for the answer before continuing.',
     )
+  } else if (context.engine === 'codex') {
+    lines.push(
+      'For clarification, call request_user_input in the foreground and wait for the operator. Continue the current task using their answer. If the native tool is unavailable, use the managed ask_user_question tool and wait for its result.',
+    )
   } else {
     lines.push(
       'When clarification is necessary, use the managed ask_user_question tool to ask in the workspace and wait for the answer.',

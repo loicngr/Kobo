@@ -279,7 +279,9 @@ export default {
     'La mémoire conserve des notes explicites pour les prochaines sessions d’agent. Elle ne remplace pas l’historique du fournisseur ni celui des conversations.',
   'memory.limits.title': 'Limites de la mémoire',
   'memory.limits.hint':
-    'Unités estimées conservatrices (octets UTF-8, pas les tokens du modèle). Les réglages s’appliquent aux prochains appels, sans effacer la consommation. Une conversation déjà bloquée attend le compactage ou une nouvelle conversation.',
+    'Unités estimées conservatrices (octets UTF-8, pas les tokens du modèle). Les réglages s’appliquent aux prochains appels, sans effacer la consommation. La remise à zéro débloque immédiatement les lectures des conversations et des clients MCP externes.',
+  'memory.limits.resetBudgets': 'Remettre à zéro tous les budgets de lecture',
+  'memory.limits.budgetsReset': 'Budgets de lecture remis à zéro : {count}.',
   'memory.limits.invalid':
     'Vérifiez les bornes : cible ≤ plafond, page par défaut ≤ maximum et injection/réponse ≤ budget total moins réserve.',
   'memory.limits.reset': 'Restaurer les valeurs par défaut',

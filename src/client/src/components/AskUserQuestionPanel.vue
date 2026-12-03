@@ -163,6 +163,7 @@
 </template>
 
 <script setup lang="ts">
+import { Notify } from 'quasar'
 import AukqOptionLabel from 'src/components/AukqOptionLabel.vue'
 import { useWorkspaceStore } from 'src/stores/workspace'
 import { expandOtherAnswerWithResponse, hasOtherSelection, OTHER_OPTION_VALUE } from 'src/utils/expand-other-answer'
@@ -348,7 +349,9 @@ async function submit(): Promise<void> {
       pending.value?.agentSessionId,
     )
   } catch (e) {
-    if (pending.value === target) error.value = e instanceof Error ? e.message : String(e)
+    const message = e instanceof Error ? e.message : String(e)
+    if (pending.value === target) error.value = message
+    else Notify.create({ type: 'warning', message })
   } finally {
     if (pending.value === target) submitting.value = false
   }

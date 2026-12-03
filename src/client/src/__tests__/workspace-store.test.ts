@@ -1754,7 +1754,12 @@ describe('workspace store', () => {
         agentSessionId: 'sA',
         toolCallId: 'q1',
         toolName: 'AskUserQuestion',
-        input: {},
+        input: {
+          questions: [
+            { id: 'q', question: 'Which contract?' },
+            { id: 'secret', question: 'PIN?', isSecret: true },
+          ],
+        },
       })
       const fetchMock = vi
         .fn()
@@ -1765,7 +1770,10 @@ describe('workspace store', () => {
         .mockResolvedValueOnce({ ok: true, json: async () => [] } as Response)
       vi.stubGlobal('fetch', fetchMock)
       try {
-        await expect(store.submitDeferredAnswer('w1', { q: 'answer' }, 'q1')).resolves.toBeUndefined()
+        await expect(store.submitDeferredAnswer('w1', { q: 'answer', secret: 'private' }, 'q1')).rejects.toThrow(
+          /No agent running/,
+        )
+        expect(store.chatComposerDrafts.w1?.text).toBe('Which contract? → answer')
         expect(store.peekPending('w1')).toBeUndefined()
       } finally {
         vi.unstubAllGlobals()

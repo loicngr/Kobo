@@ -280,7 +280,9 @@ export default {
     'La memoria guarda notas explícitas para futuras sesiones del agente. No sustituye el historial del proveedor ni el del chat.',
   'memory.limits.title': 'Límites de memoria',
   'memory.limits.hint':
-    'Estimaciones conservadoras (bytes UTF-8, no tokens del modelo). Se aplican a las próximas llamadas sin borrar el consumo. Una conversación agotada espera la compactación o una nueva conversación.',
+    'Estimaciones conservadoras (bytes UTF-8, no tokens del modelo). Se aplican a las próximas llamadas sin borrar el consumo. El reinicio desbloquea de inmediato las lecturas de las conversaciones y de los clientes MCP externos.',
+  'memory.limits.resetBudgets': 'Restablecer todos los presupuestos de lectura',
+  'memory.limits.budgetsReset': 'Presupuestos de lectura restablecidos: {count}.',
   'memory.limits.invalid':
     'Comprueba: objetivo ≤ límite, página predeterminada ≤ máximo e inicio/respuesta ≤ presupuesto total menos reserva.',
   'memory.limits.reset': 'Restaurar valores predeterminados',

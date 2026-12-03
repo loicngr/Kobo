@@ -279,7 +279,9 @@ export default {
     'La memoria conserva note esplicite per le future sessioni degli agenti. Non sostituisce la cronologia del provider né quella della chat.',
   'memory.limits.title': 'Limiti della memoria',
   'memory.limits.hint':
-    'Stime conservative (byte UTF-8, non token del modello). Si applicano alle chiamate successive senza azzerare il consumo. Una conversazione esaurita attende la compattazione o una nuova conversazione.',
+    'Stime conservative (byte UTF-8, non token del modello). Si applicano alle chiamate successive senza azzerare il consumo. Il ripristino sblocca subito le letture per le conversazioni e i client MCP esterni.',
+  'memory.limits.resetBudgets': 'Azzera tutti i budget di lettura',
+  'memory.limits.budgetsReset': 'Budget di lettura azzerati: {count}.',
   'memory.limits.invalid':
     'Verifica: obiettivo ≤ limite, pagina predefinita ≤ massimo e avvio/risposta ≤ budget totale meno riserva.',
   'memory.limits.reset': 'Ripristina valori predefiniti',

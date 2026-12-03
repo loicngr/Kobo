@@ -276,7 +276,9 @@ export default {
     'Memory stores explicit notes for future agent sessions. It does not replace provider or chat history.',
   'memory.limits.title': 'Memory limits',
   'memory.limits.hint':
-    'Conservative estimates (UTF-8 bytes, not model tokens). Settings apply to subsequent calls without clearing consumption. An exhausted conversation waits for compaction or a new conversation.',
+    'Conservative estimates (UTF-8 bytes, not model tokens). Settings apply to subsequent calls without clearing consumption. Resetting immediately reopens memory reads for conversations and external MCP clients.',
+  'memory.limits.resetBudgets': 'Reset all reading budgets',
+  'memory.limits.budgetsReset': 'Reading budgets reset: {count}.',
   'memory.limits.invalid':
     'Check bounds: target ≤ ceiling, default page ≤ maximum, bootstrap/response ≤ total budget minus reserve.',
   'memory.limits.reset': 'Restore defaults',

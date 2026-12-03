@@ -2623,6 +2623,9 @@ export const useWorkspaceStore = defineStore('workspace', {
             !this.isParallelReviewSession(workspaceId, item.agentSessionId),
         )?.agentSessionId
       toolCallId ??= this.peekPending(workspaceId, sessionId)?.toolCallId
+      const question = this.pendingQueue[workspaceId]?.find(
+        (item) => item.kind === 'question' && item.toolCallId === toolCallId && item.agentSessionId === sessionId,
+      )
       const res = await apiFetchResponseForStatus(`/api/workspaces/${workspaceId}/deferred-tool-use/answer`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -2638,17 +2641,30 @@ export const useWorkspaceStore = defineStore('workspace', {
       if (!res.ok) {
         const body = (await res.json().catch(() => ({}))) as { error?: string }
         const message = body.error ?? `HTTP ${res.status}`
-        // Self-heal a zombie panel left by a stale replay or a session that
-        // ended while the question panel was visible. There is no callback to
-        // recover in any of these cases, so retaining the form only lets the
-        // user submit the same impossible answer again.
         if (
-          /no deferred tool use pending|no agent running|no active engine process|no pending callback/i.test(message)
+          /no deferred tool use pending|no agent running|no active engine process|no pending callback|question session .*no longer active/i.test(
+            message,
+          )
         ) {
-          console.warn('[workspace] submitDeferredAnswer: deferred callback expired — clearing zombie panel locally')
+          // A closed callback cannot receive this answer. Keep non-secret replies editable for an explicit resend.
+          if (question?.kind === 'question' && !this.isParallelReviewSession(workspaceId, sessionId ?? null)) {
+            const questions = (
+              question.input as { questions?: { id?: string; question: string; isSecret?: boolean }[] } | null
+            )?.questions
+            const text = questions
+              ?.filter((q) => !q.isSecret && answers[q.id ?? q.question])
+              .map((q) => `${q.question} → ${answers[q.id ?? q.question]}`)
+              .join('\n')
+            if (text) {
+              const draft = this.chatComposerDrafts[workspaceId]
+              this.chatComposerDrafts[workspaceId] = {
+                text: draft?.text ? `${text}\n${draft.text}` : text,
+                attachments: draft?.attachments ?? [],
+              }
+            }
+          }
           this.dequeuePending(workspaceId, toolCallId, sessionId)
           void this.fetchWorkspaces()
-          return
         }
         throw new Error(message)
       }

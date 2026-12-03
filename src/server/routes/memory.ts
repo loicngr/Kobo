@@ -7,6 +7,7 @@ import {
   getInternalMemoryBudgetContext,
   reserveMemoryBudget,
   reserveMemoryBudgetDenial,
+  resetMemoryBudgets,
   wasMemoryFragmentDelivered,
 } from '../services/memory-budget-service.js'
 import { listMemoryContextRecords } from '../services/memory-context-service.js'
@@ -215,6 +216,8 @@ app.use(
   '*',
   bodyLimit({ maxSize: MAX_BODY_BYTES, onError: (c) => c.json({ error: 'Request body is too large' }, 413) }),
 )
+
+app.post('/budgets/reset', (c) => c.json({ resetCount: resetMemoryBudgets() }))
 
 app.get('/scopes', (c) => {
   try {

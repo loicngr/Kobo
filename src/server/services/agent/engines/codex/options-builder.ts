@@ -107,6 +107,14 @@ export function buildCodexOptions(input: BuildCodexOptionsInput): BuildCodexOpti
   }
 
   const capabilities = getKoboPromptCapabilities(input.mcpServers?.find((server) => server.name === 'kobo-tasks')?.env)
+  if (input.mcpServers?.some((server) => server.name === 'kobo-tasks')) {
+    threadParams.config!['features.default_mode_request_user_input'] = !(
+      input.readOnly ||
+      capabilities.reviewOnly ||
+      capabilities.handoff ||
+      capabilities.finalReview
+    )
+  }
   const koboInstructions = buildKoboLaunchInstructions({
     engine: 'codex',
     permissionMode: input.agentPermissionMode,

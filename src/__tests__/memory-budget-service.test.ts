@@ -45,6 +45,37 @@ describe('persistent memory output budget', () => {
     ).toEqual({ total: 8_000 })
   })
 
+  it('reopens current budgets through the operator route and retains delivery history', async () => {
+    await resetDb()
+    const { default: router } = await import('../server/routes/memory.js')
+    const { advanceMemoryConversationEpoch } = await import('../server/services/memory-agent-runtime.js')
+    const ws = createWorkspace({ name: 'Reset', projectPath: '/tmp', sourceBranch: 'main', workingBranch: 'test' })
+    const key = allocateMemoryConversationKey({ sessionId: createIdleSession(ws.id).id, engine: 'codex' })
+    const previous = getDb().prepare('SELECT id FROM memory_budget_contexts WHERE conversation_key=?').get(key) as {
+      id: string
+    }
+    reserveMemoryBudget({ budgetContextId: previous.id, estimatedTokens: 100 })
+    const current = advanceMemoryConversationEpoch(key)!
+    const external = createExternalMemoryBudgetContext(undefined, 'client', 'http')
+    const delivery = { entryId: 'entry', revision: 1, kind: 'metadata' } as const
+    for (const { id } of [current, external]) {
+      reserveMemoryBudget({ budgetContextId: id, estimatedTokens: 7500, delivery })
+      expect(reserveMemoryBudgetDenial(id, 500).responseAllowed).toBe(true)
+    }
+    const reset = () => router.request('/budgets/reset', { method: 'POST' })
+    expect(await (await reset()).json()).toEqual({ resetCount: 2 })
+    expect(await (await reset()).json()).toEqual({ resetCount: 0 })
+    for (const { id } of [current, external]) {
+      expect(reserveMemoryBudget({ budgetContextId: id, estimatedTokens: 100 }).remainingTokens).toBe(7400)
+      expect(getDb().prepare('SELECT delivered_json FROM memory_budget_contexts WHERE id=?').get(id)).toEqual({
+        delivered_json: JSON.stringify([delivery]),
+      })
+    }
+    expect(
+      getDb().prepare('SELECT cumulative_estimated_tokens FROM memory_budget_contexts WHERE id=?').get(previous.id),
+    ).toEqual({ cumulative_estimated_tokens: 100 })
+  })
+
   it('only resolves external handles in the external namespace', async () => {
     await resetDb()
     const workspace = createWorkspace({
