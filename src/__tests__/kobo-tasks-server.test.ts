@@ -1012,14 +1012,18 @@ describe('MCP server tool registration — global workspace tools', () => {
           .availableTools()
           .map((tool) => tool.name)
       expect(names({})).not.toContain('slack_read_thread')
+      expect(names({})).not.toContain('slack_read_card')
       expect(names({})).not.toContain('slack_post_message')
-      expect(names({}, 'own')).toEqual(expect.arrayContaining(['slack_read_thread', 'slack_post_message']))
+      expect(names({}, 'own')).toEqual(
+        expect.arrayContaining(['slack_read_card', 'slack_read_thread', 'slack_post_message']),
+      )
       const restrictedEnvs: Record<string, string>[] = [
         { KOBO_HANDOFF_ID: 'h', KOBO_HANDOFF_TOKEN: 't' },
         { KOBO_FINAL_REVIEW_TOKEN: 't', KOBO_FINAL_REVIEW_SESSION_ID: 's' },
       ]
       for (const env of restrictedEnvs) {
         expect(names(env, 'own')).toContain('slack_read_thread')
+        expect(names(env, 'own')).toContain('slack_read_card')
         expect(names(env, 'own')).not.toContain('slack_post_message')
       }
       const dispatcher = createManagedMcpDispatcher({ ...context, workspaceId: 'own' })

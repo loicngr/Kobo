@@ -143,11 +143,23 @@ export function setSlackMessageState(
   )
 }
 
-export function getSlackMessageState(channelId: string, ts: string): SlackMessageState | undefined {
-  const r = getDb().prepare('SELECT state FROM slack_messages WHERE channel_id = ? AND ts = ?').get(channelId, ts) as
-    | { state: SlackMessageState }
-    | undefined
-  return r?.state
+export function getSlackMessageState(
+  channelId: string,
+  ts: string,
+  workspaceId?: string,
+): SlackMessageState | undefined {
+  return getDb()
+    .prepare('SELECT state FROM slack_messages WHERE channel_id=? AND ts=? AND (? IS NULL OR workspace_id=?)')
+    .pluck()
+    .get(channelId, ts, workspaceId ?? null, workspaceId ?? null) as SlackMessageState | undefined
+}
+
+/** Global deduplication survives a thread's rerouting; recovery only exposes the workspace's own receipt. */
+export function hasPriorSlackDelivery(channelId: string, ts: string): boolean {
+  return (
+    getDb().prepare('SELECT 1 FROM slack_delivery_receipts WHERE channel_id=? AND ts=? LIMIT 1').get(channelId, ts) !==
+    undefined
+  )
 }
 
 export function priorSlackDelivery(workspaceId: string, channelId: string, ts: string) {
@@ -213,7 +225,7 @@ export function promoteSlackContextMessage(row: Omit<SlackMessageRow, 'createdAt
     getDb()
       .prepare(
         `UPDATE slack_messages SET thread_ts = ?, user_id = ?, user_name = ?, text = ?, direction = ?, state = ?,
-         files = ?, created_at = ?, updated_at = ?
+         files = ?, buttons = ?, created_at = ?, updated_at = ?
          WHERE channel_id = ? AND ts = ? AND workspace_id = ? AND state = 'context'`,
       )
       .run(
@@ -224,6 +236,7 @@ export function promoteSlackContextMessage(row: Omit<SlackMessageRow, 'createdAt
         row.direction,
         row.state,
         JSON.stringify(row.files),
+        row.buttons ? JSON.stringify(row.buttons) : null,
         now,
         now,
         row.channelId,
@@ -233,15 +246,27 @@ export function promoteSlackContextMessage(row: Omit<SlackMessageRow, 'createdAt
   )
 }
 
-export function isTrackedThread(channelId: string, threadTs: string): boolean {
+export function getSlackThreadWorkspaceId(channelId: string, threadTs: string): string | undefined {
+  return getDb()
+    .prepare(`SELECT m.workspace_id FROM slack_messages m JOIN workspaces w
+    ON w.id=m.workspace_id AND w.slack_channel_id=m.channel_id
+    WHERE m.channel_id=@channelId AND m.thread_ts=@threadTs
+    UNION ALL SELECT workspace_id FROM slack_unlinked_threads WHERE channel_id=@channelId AND thread_ts=@threadTs
+    UNION ALL SELECT workspace_id FROM slack_delivery_receipts WHERE channel_id=@channelId AND ts=@threadTs
+    LIMIT 1`)
+    .pluck()
+    .get({ channelId, threadTs }) as string | undefined
+}
+
+export function isTrackedThread(channelId: string, threadTs: string, workspaceId?: string): boolean {
   return (
     getDb()
       .prepare(
         `SELECT 1 FROM slack_messages WHERE channel_id = ? AND thread_ts = ?
-         AND ((direction = 'in' AND state IN ('queued', 'dispatching', 'delivered')) OR (direction = 'out' AND state = 'sent'))
+         AND (? IS NULL OR workspace_id=?) AND ((direction = 'in' AND state IN ('queued', 'dispatching', 'delivered')) OR (direction = 'out' AND state = 'sent'))
          LIMIT 1`,
       )
-      .get(channelId, threadTs) !== undefined
+      .get(channelId, threadTs, workspaceId ?? null, workspaceId ?? null) !== undefined
   )
 }
 
@@ -386,13 +411,18 @@ export function recordSlackClick(
   }
 }
 
-export function countThreadMessagesBefore(channelId: string, threadTs: string, ts: string): number {
+export function countThreadMessagesBefore(
+  channelId: string,
+  threadTs: string,
+  ts: string,
+  workspaceId: string,
+): number {
   const r = getDb()
     .prepare(
-      `SELECT COUNT(*) AS n FROM slack_messages WHERE channel_id = ? AND thread_ts = ? AND ts < ?
+      `SELECT COUNT(*) AS n FROM slack_messages WHERE channel_id = ? AND thread_ts = ? AND ts < ? AND workspace_id=?
        AND ts NOT LIKE '%:files' AND state IN ('delivered', 'sent', 'context')`,
     )
-    .get(channelId, threadTs, ts) as { n: number }
+    .get(channelId, threadTs, ts, workspaceId) as { n: number }
   return r.n
 }
 
@@ -404,14 +434,15 @@ export function listSlackThread(
   channelId: string,
   threadTs: string,
   opts: { limit: number; before?: string },
+  workspaceId: string,
 ): SlackMessageRow[] {
   const rows = getDb()
     .prepare(
-      `SELECT * FROM slack_messages WHERE channel_id = ? AND thread_ts = ? AND (? IS NULL OR ts < ?)
+      `SELECT * FROM slack_messages WHERE channel_id = ? AND thread_ts = ? AND workspace_id=? AND (? IS NULL OR ts < ?)
        AND ts NOT LIKE '%:files' AND state IN ('delivered', 'sent', 'context')
        ORDER BY ts DESC LIMIT ?`,
     )
-    .all(channelId, threadTs, opts.before ?? null, opts.before ?? null, opts.limit) as DbRow[]
+    .all(channelId, threadTs, workspaceId, opts.before ?? null, opts.before ?? null, opts.limit) as DbRow[]
   return rows.reverse().map(toRow)
 }
 
@@ -441,11 +472,19 @@ export function expireQueuedSlackMessages(olderThanIso: string): SlackMessageRow
   return transition('queued', 'rejected', 'AND created_at < ?', [olderThanIso])
 }
 
-export function getWorkspaceIdForSlackChannel(channelId: string): string | undefined {
-  const r = getDb().prepare('SELECT id FROM workspaces WHERE slack_channel_id = ?').get(channelId) as
-    | { id: string }
-    | undefined
-  return r?.id
+export function listSlackChannelWorkspaces(channelId: string): Array<{ id: string; slackTriggerText: string | null }> {
+  return getDb()
+    .prepare('SELECT id,slack_trigger_text AS slackTriggerText FROM workspaces WHERE slack_channel_id=? ORDER BY id')
+    .all(channelId) as Array<{ id: string; slackTriggerText: string | null }>
+}
+
+export function setSlackTriggerText(workspaceId: string, text: string | null): void {
+  const value = text?.trim() || null
+  if (value && value.length > 250) throw new Error('Slack trigger text must be at most 250 characters')
+  const changed = getDb()
+    .prepare('UPDATE workspaces SET slack_trigger_text=? WHERE id=? AND slack_channel_id IS NOT NULL')
+    .run(value, workspaceId).changes
+  if (!changed) throw new Error('Workspace has no linked Slack channel')
 }
 
 /**
@@ -460,10 +499,6 @@ export function setWorkspaceSlackChannel(workspaceId: string, channelId: string 
       | undefined
     if (!current) throw new Error(`Workspace '${workspaceId}' not found`)
     if (current.slack_channel_id === channelId) return []
-    if (channelId) {
-      const owner = getWorkspaceIdForSlackChannel(channelId)
-      if (owner && owner !== workspaceId) throw new Error('Slack channel is already linked to another workspace')
-    }
     const queued = (
       db
         .prepare("SELECT * FROM slack_messages WHERE workspace_id = ? AND state = 'queued' ORDER BY ts ASC")
@@ -475,9 +510,15 @@ export function setWorkspaceSlackChannel(workspaceId: string, channelId: string 
       FROM slack_messages WHERE workspace_id=? AND direction='in' AND click_of IS NULL AND state IN ('delivered','dispatching','unknown')`).run(
       workspaceId,
     )
+    // Retain only thread ownership, including outbound threads without an inbound delivery receipt.
+    db.prepare(`INSERT OR IGNORE INTO slack_unlinked_threads(channel_id,thread_ts,workspace_id)
+      SELECT DISTINCT channel_id,thread_ts,workspace_id FROM slack_messages WHERE workspace_id=?`).run(workspaceId)
     db.prepare('DELETE FROM slack_ignored_receipts WHERE workspace_id = ?').run(workspaceId)
     db.prepare('DELETE FROM slack_messages WHERE workspace_id = ?').run(workspaceId)
-    db.prepare('UPDATE workspaces SET slack_channel_id = ? WHERE id = ?').run(channelId, workspaceId)
+    db.prepare('UPDATE workspaces SET slack_channel_id = ?, slack_trigger_text=NULL WHERE id = ?').run(
+      channelId,
+      workspaceId,
+    )
     return queued
   })()
 }

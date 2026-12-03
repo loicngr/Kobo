@@ -58,8 +58,8 @@ describe('runMigrations(db)', () => {
     db.close()
   })
 
-  it('exporte SCHEMA_VERSION = 69', () => {
-    expect(SCHEMA_VERSION).toBe(69)
+  it('exporte SCHEMA_VERSION = 70', () => {
+    expect(SCHEMA_VERSION).toBe(70)
   })
 
   it('migration v33 records and backfills the engine on agent sessions', () => {
@@ -2635,7 +2635,7 @@ describe('persistent memory schema migration v51', () => {
     expect(beforeUpgrade.objects).toEqual([])
     expect(getMigrationHistory(old).at(-1)?.version).toBe(50)
     expect(getPendingMigrations(old)).toEqual([
-      51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69,
+      51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70,
     ])
 
     runMigrations(old)
@@ -2776,7 +2776,9 @@ describe('durable final reviews v52', () => {
       INSERT INTO pending_review_returns VALUES('w','review','original','{"engine":"codex"}','{"engine":"claude-code"}','c');`)
     for (const migration of migrations.filter((m) => m.version <= 51))
       old.prepare('INSERT INTO schema_migrations VALUES(?,?,?)').run(migration.version, migration.name, 'v51')
-    expect(getPendingMigrations(old)).toEqual([52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69])
+    expect(getPendingMigrations(old)).toEqual([
+      52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70,
+    ])
     runMigrations(old)
     migrations.find((m) => m.version === 52)!.migrate(old)
     expect(old.prepare('SELECT * FROM pending_review_returns').get()).toEqual({
@@ -2930,7 +2932,7 @@ describe('Mistral memory engine migration v55', () => {
       const column = table === 'memory_contexts' || table === 'memory_budget_contexts' ? 'engine' : 'source_engine'
       expect(() => db.exec(`UPDATE ${table} SET ${column} = 'mistral-vibe'`)).toThrow(/CHECK/)
     }
-    expect(getPendingMigrations(db)).toEqual([55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69])
+    expect(getPendingMigrations(db)).toEqual([55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70])
     runMigrations(db)
     expect({ ...rows(db), schema_migrations: before.schema_migrations }).toEqual({
       ...before,
@@ -2945,6 +2947,7 @@ describe('Mistral memory engine migration v55', () => {
           ...workspace,
           sprint_id: null,
           slack_channel_id: null,
+          slack_trigger_text: null,
           slack_question_mirror: 'never',
           notification_prefs: null,
           parent_workspace_id: null,
@@ -2956,13 +2959,13 @@ describe('Mistral memory engine migration v55', () => {
     expect(
       db
         .prepare(
-          "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name NOT IN ('parallel_reviews', 'pinned_messages', 'browser_sessions', 'sprints', 'slack_messages', 'slack_questions', 'slack_ignored_receipts','slack_delivery_receipts') AND name NOT IN ('idx_workspaces_sprint_id', 'idx_workspaces_slack_channel', 'idx_workspaces_parent_workspace_id') AND name NOT IN ('idx_search_fragments_workspace_id', 'idx_progress_bars_session_id', 'idx_memory_operations_source_session_id', 'idx_memory_entries_source_workspace_id', 'idx_memory_entries_source_session_id', 'idx_memory_proposals_source_workspace_id', 'idx_memory_proposals_source_session_id') ORDER BY name",
+          "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name NOT IN ('parallel_reviews', 'pinned_messages', 'browser_sessions', 'sprints', 'slack_messages', 'slack_questions', 'slack_ignored_receipts','slack_delivery_receipts','slack_unlinked_threads') AND name NOT IN ('idx_workspaces_sprint_id', 'idx_workspaces_slack_channel', 'idx_workspaces_parent_workspace_id') AND name NOT IN ('idx_search_fragments_workspace_id', 'idx_progress_bars_session_id', 'idx_memory_operations_source_session_id', 'idx_memory_entries_source_workspace_id', 'idx_memory_entries_source_session_id', 'idx_memory_proposals_source_workspace_id', 'idx_memory_proposals_source_session_id') ORDER BY name",
         )
         .all(),
     ).toEqual(indexes)
     expect(getMigrationHistory(db).at(-1)).toMatchObject({
       version: SCHEMA_VERSION,
-      name: 'session-context-usage',
+      name: 'shared-slack-channels',
     })
     const fresh = new Database(':memory:')
     initSchema(fresh)
@@ -3004,7 +3007,7 @@ describe('Mistral memory engine migration v55', () => {
     spy.mockRestore()
     expect(rows(db)).toEqual(before)
     expect(db.prepare('SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY name').all()).toEqual(schema)
-    expect(getPendingMigrations(db)).toEqual([55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69])
+    expect(getPendingMigrations(db)).toEqual([55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70])
     expect(db.pragma('foreign_key_check')).toEqual([])
     runMigrations(db)
     expect(getPendingMigrations(db)).toEqual([])
@@ -3213,6 +3216,7 @@ describe('foreign key index migration v61', () => {
 })
 
 function rewindWorkspaceParent(db: Database.Database): void {
+  db.exec('ALTER TABLE workspaces DROP COLUMN slack_trigger_text; DELETE FROM schema_migrations WHERE version=70')
   db.exec(`DROP INDEX idx_workspaces_parent_workspace_id;
     ALTER TABLE workspaces DROP COLUMN parent_workspace_id;
     DELETE FROM schema_migrations WHERE version=68`)
@@ -3231,7 +3235,7 @@ describe('slack integration migration v62', () => {
         "INSERT INTO workspaces(id,name,project_path,source_branch,working_branch,created_at,updated_at) VALUES ('preserved','Preserved','/tmp','main','work','now','now')",
       )
       .run()
-    expect(getPendingMigrations(old)).toEqual([62, 63, 64, 65, 68])
+    expect(getPendingMigrations(old)).toEqual([62, 63, 64, 65, 68, 70])
     runMigrations(old)
     expect(old.prepare("SELECT name, slack_channel_id FROM workspaces WHERE id='preserved'").get()).toEqual({
       name: 'Preserved',
@@ -3300,7 +3304,7 @@ describe('slack question mirror migration v64', () => {
        INSERT INTO slack_messages(channel_id,ts,thread_ts,workspace_id,user_id,user_name,text,direction,state,files,created_at,updated_at)
        VALUES ('C1','1.1','1.1','w','U1','alice','kept','in','delivered','[]','now','now')`,
     )
-    expect(getPendingMigrations(old)).toEqual([64, 65, 68])
+    expect(getPendingMigrations(old)).toEqual([64, 65, 68, 70])
     runMigrations(old)
     expect(old.prepare('SELECT slack_channel_id, slack_question_mirror FROM workspaces').get()).toEqual({
       slack_channel_id: 'C1',
@@ -3337,7 +3341,7 @@ describe('workspace notification prefs migration v65', () => {
     old.exec(
       "INSERT INTO workspaces(id,name,project_path,source_branch,working_branch,created_at,updated_at) VALUES ('w','W','/tmp','main','work','now','now')",
     )
-    expect(getPendingMigrations(old)).toEqual([65, 68])
+    expect(getPendingMigrations(old)).toEqual([65, 68, 70])
     runMigrations(old)
     expect(old.prepare('SELECT name, notification_prefs FROM workspaces').get()).toEqual({
       name: 'W',
@@ -3385,8 +3389,8 @@ it('upgrades v66 without removing Slack messages and matches the fresh delivery 
   const fresh = shape()
   db.exec(`INSERT INTO workspaces(id,name,project_path,source_branch,working_branch,created_at,updated_at) VALUES ('w','W','/tmp','main','work','now','now');
     INSERT INTO slack_messages(workspace_id,channel_id,ts,thread_ts,direction,state,text,created_at,updated_at) VALUES ('w','C1','1','1','in','delivered','hello','now','now');
-    DROP TABLE slack_delivery_receipts; DELETE FROM schema_migrations WHERE version=67`)
-  expect(getPendingMigrations(db)).toEqual([67])
+    DROP TABLE slack_delivery_receipts; DELETE FROM schema_migrations WHERE version IN (67, 70)`)
+  expect(getPendingMigrations(db)).toEqual([67, 70])
   runMigrations(db)
   expect(shape()).toEqual(fresh)
   expect(db.prepare('SELECT text FROM slack_messages').pluck().get()).toBe('hello')
@@ -3409,7 +3413,7 @@ it('upgrades v67 with an indexed nullable workspace parent and preserves existin
   rewindWorkspaceParent(db)
   db.exec(`INSERT INTO workspaces(id,name,project_path,source_branch,working_branch,created_at,updated_at)
     VALUES ('w','Existing','/repo','main','work','now','now')`)
-  expect(getPendingMigrations(db)).toEqual([68])
+  expect(getPendingMigrations(db)).toEqual([68, 70])
   runMigrations(db)
   expect(getMigrationHistory(db).at(-1)?.version).toBe(SCHEMA_VERSION)
   expect(shape()).toEqual(fresh)
@@ -3437,6 +3441,56 @@ it('upgrades v68 without inventing context usage for existing sessions', () => {
     expect(db.prepare('SELECT name,context_usage FROM agent_sessions').get()).toEqual({
       name: 'Original',
       context_usage: null,
+    })
+  } finally {
+    db.close()
+  }
+})
+
+it('upgrades v69 while retaining existing Slack links and message ownership', () => {
+  const db = new Database(':memory:')
+  try {
+    runMigrations(db)
+    const shape = () => ({
+      columns: db.pragma('table_info(workspaces)'),
+      indexes: db.pragma('index_list(workspaces)'),
+      threadOwnership: db.pragma('table_info(slack_unlinked_threads)'),
+      threadIndexes: db.pragma('index_list(slack_unlinked_threads)'),
+    })
+    const fresh = shape()
+    db.exec(`ALTER TABLE workspaces DROP COLUMN slack_trigger_text;
+      DROP INDEX idx_workspaces_slack_channel;
+      DROP INDEX idx_slack_delivery_receipts_message;
+      DROP TABLE slack_unlinked_threads;
+      CREATE UNIQUE INDEX idx_workspaces_slack_channel ON workspaces(slack_channel_id) WHERE slack_channel_id IS NOT NULL;
+      DELETE FROM schema_migrations WHERE version=70;
+      INSERT INTO workspaces(id,name,project_path,source_branch,working_branch,slack_channel_id,created_at,updated_at)
+      VALUES ('w','Alpha','/repo','main','w','C1','now','now'),('p','Beta','/repo','main','p',NULL,'now','now');
+      INSERT INTO slack_messages(channel_id,ts,thread_ts,workspace_id,text,direction,state,created_at,updated_at)
+      VALUES ('C1','1','1','w','kept','in','delivered','now','now')`)
+    const linkOther = () => db.exec("UPDATE workspaces SET slack_channel_id='C1' WHERE id='p'")
+    expect(linkOther).toThrow(/UNIQUE/)
+    expect(getPendingMigrations(db)).toEqual([70])
+    runMigrations(db)
+    expect(shape()).toEqual(fresh)
+    expect(getMigrationHistory(db).at(-1)?.version).toBe(SCHEMA_VERSION)
+    expect(linkOther).not.toThrow()
+    expect(
+      db
+        .prepare('EXPLAIN QUERY PLAN SELECT 1 FROM slack_delivery_receipts WHERE channel_id=? AND ts=? LIMIT 1')
+        .all('C1', '1'),
+    ).toContainEqual(
+      expect.objectContaining({
+        detail: expect.stringContaining('USING COVERING INDEX idx_slack_delivery_receipts_message'),
+      }),
+    )
+    expect(db.prepare('SELECT workspace_id,text FROM slack_messages').get()).toEqual({
+      workspace_id: 'w',
+      text: 'kept',
+    })
+    expect(db.prepare("SELECT slack_channel_id,slack_trigger_text FROM workspaces WHERE id='w'").get()).toEqual({
+      slack_channel_id: 'C1',
+      slack_trigger_text: null,
     })
   } finally {
     db.close()

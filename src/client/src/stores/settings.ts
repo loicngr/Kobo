@@ -129,6 +129,7 @@ interface GlobalSettings {
   slackNotifyCompaction: boolean
   slackNotifyErrors: boolean
   slackAllowedUserIds: string[]
+  slackCardBotIds: string[]
   reviewDefaultInstructions?: string
   showProgressBars: boolean
   serializeDevServerStarts: boolean
@@ -291,6 +292,7 @@ export const useSettingsStore = defineStore('settings', {
       slackNotifyCompaction: false,
       slackNotifyErrors: false,
       slackAllowedUserIds: [],
+      slackCardBotIds: [],
       reviewDefaultInstructions: '',
       showProgressBars: true,
       serializeDevServerStarts: true,

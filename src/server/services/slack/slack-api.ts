@@ -1,6 +1,6 @@
 import { SocketModeClient } from '@slack/socket-mode'
 import { type Logger, WebClient } from '@slack/web-api'
-import type { SlackButton } from '../../../shared/slack-tools.js'
+import { SLACK_BUTTON_LABEL_LIMIT, SLACK_TEXT_LIMIT, type SlackButton } from '../../../shared/slack-tools.js'
 import type { SlackCredentials } from './slack-credentials.js'
 import type { InboundEvent } from './slack-inbound.js'
 import type { SlackFileRef } from './slack-message-store.js'
@@ -23,6 +23,8 @@ export class SlackApiError extends Error {
 }
 
 export interface SlackIdentity {
+  botId?: string
+  appId?: string
   botUserId: string
   botName: string
   teamName: string
@@ -138,6 +140,29 @@ interface RawFile {
   url_private?: string
 }
 
+interface BlockText {
+  type?: string
+  text?: string
+}
+
+interface RichTextElement extends BlockText {
+  elements?: RichTextElement[]
+}
+
+interface RawBlock {
+  type?: string
+  text?: BlockText | string
+  fields?: BlockText[]
+  elements?: Array<RichTextElement | RawButton>
+  accessory?: RawButton
+}
+
+interface RawButton {
+  type?: string
+  text?: BlockText
+  url?: string
+}
+
 interface RawMessage {
   type?: string
   channel?: string
@@ -145,6 +170,10 @@ interface RawMessage {
   thread_ts?: string
   user?: string
   bot_id?: string
+  app_id?: string
+  bot_profile?: { id?: string; app_id?: string }
+  blocks?: RawBlock[]
+  attachments?: { blocks?: RawBlock[] }[]
   subtype?: string
   text?: string
   files?: RawFile[]
@@ -161,16 +190,87 @@ function mapFiles(files: RawFile[] | undefined): SlackFileRef[] | undefined {
   return out
 }
 
+// Keep only displayed card text and decision labels. Interaction values and button URLs stay with the posting app.
+function readBotCard(m: RawMessage): Pick<InboundEvent, 'text' | 'cardButtonLabels'> {
+  const blocks = Array.isArray(m.blocks) ? m.blocks.slice(0, 50) : []
+  if (Array.isArray(m.attachments)) {
+    for (const attachment of m.attachments.slice(0, 50)) {
+      if (Array.isArray(attachment?.blocks)) blocks.push(...attachment.blocks.slice(0, 50 - blocks.length))
+      if (blocks.length >= 50) break
+    }
+  }
+
+  let body = ''
+  const labels = new Set<string>()
+  const append = (value: string | undefined) => {
+    if (typeof value !== 'string' || body.length >= SLACK_TEXT_LIMIT) return
+    const text = value.slice(0, SLACK_TEXT_LIMIT - body.length - (body ? 1 : 0)).trim()
+    if (text) body += (body ? '\n' : '') + text
+  }
+  const readElement = (element: BlockText | RawButton | undefined) => {
+    if (element?.type === 'plain_text' || element?.type === 'mrkdwn') {
+      if (typeof element.text === 'string') append(element.text)
+    } else if (element?.type === 'button' && !('url' in element) && typeof element.text === 'object') {
+      const label = element.text?.text
+      if (
+        typeof label === 'string' &&
+        label.length <= 2 * SLACK_BUTTON_LABEL_LIMIT &&
+        [...label].length <= SLACK_BUTTON_LABEL_LIMIT &&
+        labels.size < 25 &&
+        label.trim()
+      )
+        labels.add(label.trim())
+    }
+  }
+  const readRichText = (elements: RawBlock['elements']) => {
+    let line = ''
+    let visited = 0
+    const visit = (items: RawBlock['elements'], depth: number) => {
+      if (!Array.isArray(items) || depth > 3) return
+      for (const item of items) {
+        if (++visited > 256 || body.length + line.length >= SLACK_TEXT_LIMIT) break
+        if (typeof item?.text === 'string' && (item.type === 'text' || item.type === 'link'))
+          line += item.text.slice(0, SLACK_TEXT_LIMIT - body.length - line.length)
+        else if (item && 'elements' in item && item.type?.startsWith('rich_text_')) {
+          visit(item.elements, depth + 1)
+          append(line)
+          line = ''
+        }
+      }
+    }
+    visit(elements, 0)
+    append(line)
+  }
+  for (const block of blocks) {
+    if (block?.type === 'rich_text') readRichText(block.elements)
+    else if (block?.type === 'section' || block?.type === 'header') {
+      if (typeof block.text === 'object') readElement(block.text)
+      if (Array.isArray(block.fields)) for (const field of block.fields.slice(0, 10)) readElement(field)
+      readElement(block.accessory)
+    } else if (block?.type === 'context' || block?.type === 'actions') {
+      if (Array.isArray(block.elements)) for (const el of block.elements.slice(0, 25)) readElement(el)
+    } else if (block?.type === 'markdown' && typeof block.text === 'string') append(block.text)
+  }
+  if (typeof m.text === 'string' && !body.includes(m.text.slice(0, SLACK_TEXT_LIMIT).trim())) append(m.text)
+  if (!labels.size) return { text: body || undefined }
+  const cardButtonLabels = [...labels]
+  const choices = `\nButtons: ${cardButtonLabels.join(' · ')}`
+  return { text: body.slice(0, SLACK_TEXT_LIMIT - choices.length) + choices, cardButtonLabels }
+}
+
 function toInbound(type: InboundEvent['type'], channel: string, m: RawMessage): InboundEvent {
+  const botId = m.bot_id || m.bot_profile?.id
+  const appId = m.app_id || m.bot_profile?.app_id
   return {
     type,
     channel,
     ts: m.ts ?? '',
     thread_ts: m.thread_ts,
     user: m.user,
-    bot_id: m.bot_id,
+    bot_id: botId,
+    ...(appId ? { app_id: appId } : {}),
     subtype: m.subtype,
-    text: m.text,
+    ...(botId || appId ? readBotCard(m) : { text: m.text }),
     files: mapFiles(m.files),
   }
 }
@@ -393,18 +493,21 @@ export function createSlackApi(credentials: SlackCredentials): SlackApi {
               if (ev.subtype === 'message_changed') {
                 const current = ev.message
                 const previous = ev.previous_message
-                if (
-                  !current?.ts ||
+                if (!current?.ts || !previous || previous.ts !== current.ts) return
+                const updated = toInbound(ev.type, ev.channel, current)
+                const original = toInbound(ev.type, ev.channel, previous)
+                if (updated.bot_id || updated.app_id || original.bot_id || original.app_id) {
+                  if (updated.bot_id !== original.bot_id || updated.app_id !== original.app_id) return
+                } else if (
                   !current.user ||
                   current.edited?.user !== current.user ||
-                  previous?.ts !== current.ts ||
                   previous.user !== current.user ||
                   typeof previous.text !== 'string'
                 )
                   return
                 await onEvent({
-                  ...toInbound(ev.type, ev.channel, current),
-                  previousMessage: { text: previous.text, hasFiles: !!mapFiles(previous.files)?.length },
+                  ...updated,
+                  previousMessage: { text: original.text ?? '', hasFiles: !!original.files?.length },
                 })
               } else {
                 await onEvent(toInbound(ev.type, ev.channel, ev))
@@ -435,7 +538,14 @@ export function createSlackApi(credentials: SlackCredentials): SlackApi {
       } finally {
         clearTimeout(deadline)
       }
-      return { botUserId: auth.user_id ?? '', botName: auth.user ?? '', teamName: auth.team ?? '', teamUrl: auth.url }
+      return {
+        botUserId: auth.user_id ?? '',
+        botId: auth.bot_id,
+        appId: auth.app_id,
+        botName: auth.user ?? '',
+        teamName: auth.team ?? '',
+        teamUrl: auth.url,
+      }
     },
 
     async disconnect() {

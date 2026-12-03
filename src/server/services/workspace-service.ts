@@ -115,6 +115,7 @@ export interface Workspace {
   sprintId: string | null
   parentWorkspaceId: string | null
   slackChannelId: string | null
+  slackTriggerText: string | null
   slackQuestionMirror: SlackQuestionMirror
   notificationPrefs: WorkspaceNotificationPrefs
   engine: string
@@ -245,6 +246,7 @@ interface WorkspaceRow {
   sprint_id: string | null
   parent_workspace_id: string | null
   slack_channel_id: string | null
+  slack_trigger_text: string | null
   slack_question_mirror?: string | null
   notification_prefs?: string | null
   created_at: string
@@ -330,6 +332,7 @@ function mapWorkspace(row: WorkspaceRow): Workspace {
     sprintId: row.sprint_id ?? null,
     parentWorkspaceId: row.parent_workspace_id ?? null,
     slackChannelId: row.slack_channel_id ?? null,
+    slackTriggerText: row.slack_trigger_text ?? null,
     slackQuestionMirror: isSlackQuestionMirror(row.slack_question_mirror) ? row.slack_question_mirror : 'never',
     notificationPrefs: parseNotificationPrefs(row.notification_prefs),
     engine: row.engine ?? 'claude-code',

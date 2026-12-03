@@ -10,9 +10,10 @@ vi.mock('../server/services/slack/slack-service.js', () => ({
     allowListEmpty: false,
   })),
   restartSlack: vi.fn(async () => undefined),
-  listSlackChannels: vi.fn(async () => [{ id: 'C1', name: 'general', workspaceId: null }]),
+  listSlackChannels: vi.fn(async () => [{ id: 'C1', name: 'general', workspaceId: null, workspaceIds: ['w1', 'w2'] }]),
   linkSlackChannel: vi.fn(async () => undefined),
   setSlackQuestionMirror: vi.fn(async () => undefined),
+  updateSlackTriggerText: vi.fn(async () => undefined),
 }))
 vi.mock('../server/services/slack/slack-credentials.js', () => ({
   saveSlackCredentials: vi.fn(),
@@ -26,6 +27,7 @@ import {
   listSlackChannels,
   restartSlack,
   setSlackQuestionMirror,
+  updateSlackTriggerText,
 } from '../server/services/slack/slack-service.js'
 import { WorkspaceLifecycleBusyError } from '../server/utils/workspace-lifecycle-guard.js'
 
@@ -101,7 +103,9 @@ describe('slack routes', () => {
   it('GET /channels lists channels', async () => {
     const res = await app.request('/channels')
     expect(res.status).toBe(200)
-    expect(await res.json()).toEqual({ channels: [{ id: 'C1', name: 'general', workspaceId: null }] })
+    expect(await res.json()).toEqual({
+      channels: [{ id: 'C1', name: 'general', workspaceId: null, workspaceIds: ['w1', 'w2'] }],
+    })
   })
 
   it('GET /channels answers 503 when Slack is not connected', async () => {
@@ -139,11 +143,9 @@ describe('slack routes', () => {
     expect(linkSlackChannel).not.toHaveBeenCalled()
   })
 
-  it('maps service errors: 404, 409, 500', async () => {
+  it('maps service errors: 404 and 500', async () => {
     vi.mocked(linkSlackChannel).mockRejectedValueOnce(new Error("Workspace 'w1' not found"))
     expect((await put('/workspaces/w1/channel', { channelId: 'C0001' })).status).toBe(404)
-    vi.mocked(linkSlackChannel).mockRejectedValueOnce(new Error('Slack channel is already linked to another workspace'))
-    expect((await put('/workspaces/w1/channel', { channelId: 'C0001' })).status).toBe(409)
     vi.mocked(linkSlackChannel).mockRejectedValueOnce(new Error('boom xoxb-secret'))
     const res = await put('/workspaces/w1/channel', { channelId: 'C0001' })
     expect(res.status).toBe(500)
@@ -209,5 +211,34 @@ describe('slack question mirror route', () => {
     const res = await put('/workspaces/w1/question-mirror', { mode: 'always' })
     expect(res.status).toBe(500)
     expect(await res.text()).not.toContain('secret')
+  })
+})
+
+describe('Slack trigger text', () => {
+  const path = '/workspaces/w1/trigger-text'
+  it('saves literal text and clears whitespace-only values', async () => {
+    for (const [text, expected] of [
+      ['  projet: alpha ', 'projet: alpha'],
+      ['   ', null],
+      [null, null],
+    ]) {
+      const res = await put(path, { text, expectedChannelId: 'C123' })
+      expect(res.status).toBe(200)
+      expect(await res.json()).toEqual({ slackTriggerText: expected })
+      expect(updateSlackTriggerText).toHaveBeenLastCalledWith('w1', expected, 'C123')
+    }
+  })
+  it('validates input before writing', async () => {
+    for (const body of [null, {}, { text: false }, { text: 'a'.repeat(251) }, { text: 'alpha', expectedChannelId: 3 }])
+      expect((await put(path, body)).status).toBe(400)
+    expect(updateSlackTriggerText).not.toHaveBeenCalled()
+  })
+  it('reports an unlinked or missing workspace', async () => {
+    vi.mocked(updateSlackTriggerText).mockRejectedValueOnce(new Error('Slack channel changed'))
+    expect((await put(path, { text: 'alpha', expectedChannelId: 'C123' })).status).toBe(409)
+    vi.mocked(updateSlackTriggerText).mockRejectedValueOnce(new Error('Workspace has no linked Slack channel'))
+    expect((await put(path, { text: 'alpha' })).status).toBe(409)
+    vi.mocked(updateSlackTriggerText).mockRejectedValueOnce(new Error("Workspace 'w1' not found"))
+    expect((await put(path, { text: null })).status).toBe(404)
   })
 })

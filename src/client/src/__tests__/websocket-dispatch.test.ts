@@ -159,6 +159,24 @@ describe('websocket dispatch — AgentEvent side-effects to workspace store', ()
     expect(store.workspaces[0]?.slackChannelId).toBe('C1')
   })
 
+  it('updates the workspace Slack trigger and clears it when its channel changes', async () => {
+    const { useWebSocketStore } = await import('../stores/websocket.js')
+    const { useWorkspaceStore } = await import('../stores/workspace.js')
+    const store = useWorkspaceStore()
+    store.workspaces = [workspaceFixture()]
+    const socket = useWebSocketStore()
+    socket._routeMessage({
+      type: 'workspace:slack-trigger-text-updated',
+      payload: { workspaceId: 'w1', slackTriggerText: 'projet: alpha' },
+    })
+    expect(store.workspaces[0]?.slackTriggerText).toBe('projet: alpha')
+    socket._routeMessage({
+      type: 'workspace:slack-channel-updated',
+      payload: { workspaceId: 'w1', slackChannelId: 'C2', slackTriggerText: null },
+    })
+    expect(store.workspaces[0]?.slackTriggerText).toBeNull()
+  })
+
   it('updates the question mirror mode from a global event and ignores an unknown mode', async () => {
     const { useWebSocketStore } = await import('../stores/websocket.js')
     const { useWorkspaceStore } = await import('../stores/workspace.js')

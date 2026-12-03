@@ -77,7 +77,7 @@
               v-model:model="currentModel" v-model:reasoning-effort="currentReasoningEffort"
               @rename="openRenameDialog" @copy-session-id="copyEngineSessionId" @delete-session="confirmDeleteSession"
               @update-workflow="setWorkflowMode" />
-            <WorkspaceSlackChannel :workspace-id="selectedWs.id" :slack-channel-id="selectedWs.slackChannelId ?? null"
+            <WorkspaceSlackChannel :key="selectedWs.id" :workspace-id="selectedWs.id" :slack-trigger-text="selectedWs.slackTriggerText ?? null" :slack-channel-id="selectedWs.slackChannelId ?? null"
               :slack-question-mirror="selectedWs.slackQuestionMirror ?? 'never'" :open="nativeConfigurationOpen" />
           </q-list></q-menu>
         </q-btn>

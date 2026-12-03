@@ -13,6 +13,7 @@ import { initSchema, initWorkspaceParentSchema } from './schema.js'
 import { initSearchSchema } from './search-schema.js'
 import { initSessionHandoffSchema } from './session-handoff-schema.js'
 import {
+  initSharedSlackChannels,
   initSlackButtonsSchema,
   initSlackDeliveryReceipts,
   initSlackIgnoredReceipts,
@@ -916,6 +917,7 @@ export const migrations: Migration[] = [
         db.exec('ALTER TABLE agent_sessions ADD COLUMN context_usage TEXT')
     },
   },
+  { version: 70, name: 'shared-slack-channels', migrate: initSharedSlackChannels },
 ]
 
 /** Current schema version — always equals the highest migration version. */

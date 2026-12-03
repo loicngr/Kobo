@@ -2976,6 +2976,9 @@ export default {
   'slack.credentialsSaved': 'Tokens de Slack guardados',
   'slack.credentialsRemoved': 'Tokens de Slack eliminados',
   'slack.saveFailed': 'No se pudo guardar la configuración de Slack.',
+  'slack.cardBots': 'Bots autorizados para enviar tarjetas de decisión',
+  'slack.cardBotsHint':
+    'Introduce los ID de los bots (B…) separados por comas. Sus nuevas tarjetas con botones pueden iniciar el agente en los canales vinculados.',
   'slack.allowedUsers': 'Miembros de Slack autorizados',
   'slack.allowedUsersHint': 'Busque un miembro por nombre o ID de Slack.',
   'slack.membersUnavailable': 'Lista no disponible. Puede introducir un ID de Slack.',
@@ -2987,8 +2990,7 @@ export default {
   'slack.status.disabled': 'Integración desactivada',
   'slack.status.unavailable': 'Estado no disponible',
   'slack.refreshStatus': 'Actualizar el estado de Slack',
-  'slack.allowListEmpty':
-    'Nadie está autorizado, así que se ignora cada mensaje y cada clic de Slack. Añada al menos un ID de miembro abajo y guarde la lista.',
+  'slack.allowListEmpty': 'Para recibir mensajes y clics de los miembros, añade sus ID de Slack a continuación.',
   'slack.recover.title': 'Recuperar una mención perdida',
   'slack.recover.link': 'Enlace al mensaje de Slack',
   'slack.recover.submit': 'Recuperar mención',
@@ -3049,9 +3051,13 @@ export default {
     'Los mensajes enviados mientras Kōbō está sin conexión se pierden: si un mensaje no recibe la reacción eyes, vuelva a enviarlo. Todas las personas de la lista permitida pueden dirigir al agente con los permisos del workspace. Ejecute una sola instancia de Kōbō por aplicación de Slack.',
   'slack.channel.label': 'Canal de Slack',
   'slack.channel.hint':
-    'Los mensajes de este canal se envían al agente. Desvincular o cambiar el canal elimina los mensajes de Slack guardados de este workspace.',
-  'slack.channel.linkedElsewhere': 'Vinculado a otro workspace',
-  'slack.channel.taken': 'Este canal ya está vinculado a otro workspace, o el workspace está ocupado.',
+    'Varios workspaces pueden compartir un canal. Al cambiarlo o desvincularlo, se borran el filtro y los mensajes de Slack guardados en este workspace.',
+  'slack.channel.shared': 'También vinculado a otro workspace',
+  'slack.channel.busy': 'Este workspace está ocupado. Inténtelo de nuevo en unos instantes.',
+  'slack.trigger.label': 'Texto de activación del bot',
+  'slack.trigger.hint':
+    'Los mensajes nuevos de bots autorizados que contengan este texto activan el workspace, incluso sin botones. Se ignoran las mayúsculas y minúsculas. Deje el campo vacío para las tarjetas de decisión.',
+  'slack.trigger.failed': 'No se pudo guardar el texto de activación.',
   'slack.channel.notConnected': 'Slack no está conectado. Compruebe la configuración de la integración.',
   'slack.channel.failed': 'No se pudo actualizar el canal de Slack.',
   'slack.questionMirror.label': 'Reflejar las preguntas bloqueantes',

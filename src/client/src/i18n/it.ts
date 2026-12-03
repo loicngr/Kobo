@@ -2974,6 +2974,9 @@ export default {
   'slack.credentialsSaved': 'Token Slack salvati',
   'slack.credentialsRemoved': 'Token Slack rimossi',
   'slack.saveFailed': 'Impossibile salvare le impostazioni di Slack.',
+  'slack.cardBots': 'Bot autorizzati a inviare schede decisionali',
+  'slack.cardBotsHint':
+    'Inserisci gli ID dei bot (B…) separati da virgole. Le nuove schede con pulsanti di questi bot possono avviare l’agente nei canali collegati.',
   'slack.allowedUsers': 'Membri Slack autorizzati',
   'slack.allowedUsersHint': 'Cerca un membro per nome o ID Slack.',
   'slack.membersUnavailable': 'Elenco non disponibile. Puoi inserire un ID Slack.',
@@ -2985,8 +2988,7 @@ export default {
   'slack.status.disabled': 'Integrazione disattivata',
   'slack.status.unavailable': 'Stato non disponibile',
   'slack.refreshStatus': 'Aggiorna lo stato di Slack',
-  'slack.allowListEmpty':
-    "Nessuno è autorizzato, quindi ogni messaggio e ogni clic Slack viene ignorato. Aggiungi almeno un ID membro qui sotto e salva l'elenco.",
+  'slack.allowListEmpty': 'Per ricevere messaggi e clic dai membri, aggiungi qui sotto i loro ID Slack.',
   'slack.recover.title': 'Recupera una menzione persa',
   'slack.recover.link': 'Link al messaggio Slack',
   'slack.recover.submit': 'Recupera menzione',
@@ -3046,9 +3048,13 @@ export default {
     "I messaggi inviati mentre Kōbō è offline vanno persi: se un messaggio non riceve la reazione eyes, invialo di nuovo. Tutte le persone nell'elenco autorizzato possono guidare l'agente con i permessi del workspace. Esegui una sola istanza di Kōbō per app Slack.",
   'slack.channel.label': 'Canale Slack',
   'slack.channel.hint':
-    "I messaggi di questo canale vengono inviati all'agente. Scollegare o cambiare il canale elimina i messaggi Slack salvati di questo workspace.",
-  'slack.channel.linkedElsewhere': 'Collegato a un altro workspace',
-  'slack.channel.taken': 'Questo canale è già collegato a un altro workspace, oppure il workspace è occupato.',
+    'Più workspace possono condividere un canale. Cambiando o scollegando il canale si cancellano il filtro e i messaggi Slack salvati per questo workspace.',
+  'slack.channel.shared': 'Collegato anche a un altro workspace',
+  'slack.channel.busy': 'Il workspace è occupato. Riprova tra poco.',
+  'slack.trigger.label': 'Testo di attivazione del bot',
+  'slack.trigger.hint':
+    'I nuovi messaggi dei bot autorizzati che contengono questo testo attivano il workspace, anche senza pulsanti. Maiuscole e minuscole sono equivalenti. Lascia vuoto per le schede decisionali.',
+  'slack.trigger.failed': 'Impossibile salvare il testo di attivazione.',
   'slack.channel.notConnected': "Slack non è connesso. Controlla le impostazioni dell'integrazione.",
   'slack.channel.failed': 'Impossibile aggiornare il canale Slack.',
   'slack.questionMirror.label': 'Inoltra le domande bloccanti',

@@ -2998,6 +2998,9 @@ export default {
   'slack.credentialsSaved': 'Slack-Tokens gespeichert',
   'slack.credentialsRemoved': 'Slack-Tokens entfernt',
   'slack.saveFailed': 'Die Slack-Einstellungen konnten nicht gespeichert werden.',
+  'slack.cardBots': 'Bots für Entscheidungskarten',
+  'slack.cardBotsHint':
+    'Bot-IDs (B…) durch Kommas trennen. Neue Karten mit Schaltflächen von diesen Bots können den Agenten in verknüpften Kanälen starten.',
   'slack.allowedUsers': 'Erlaubte Slack-Mitglieder',
   'slack.allowedUsersHint': 'Suchen Sie nach Namen oder Slack-ID.',
   'slack.membersUnavailable': 'Mitgliederliste nicht verfügbar. Sie können eine Slack-ID eingeben.',
@@ -3010,7 +3013,7 @@ export default {
   'slack.status.unavailable': 'Status nicht verfügbar',
   'slack.refreshStatus': 'Slack-Status aktualisieren',
   'slack.allowListEmpty':
-    'Niemand ist zugelassen, daher wird jede Slack-Nachricht und jeder Klick ignoriert. Fügen Sie unten mindestens eine Mitglieds-ID hinzu und speichern Sie die Liste.',
+    'Um Nachrichten und Klicks von Mitgliedern zu empfangen, fügen Sie unten deren Slack-IDs hinzu.',
   'slack.recover.title': 'Verpasste Erwähnung abrufen',
   'slack.recover.link': 'Slack-Nachrichtenlink',
   'slack.recover.submit': 'Erwähnung abrufen',
@@ -3073,10 +3076,13 @@ export default {
     'Nachrichten, die gesendet werden, während Kōbō offline ist, gehen verloren: Erhält eine Nachricht keine eyes-Reaktion, senden Sie sie erneut. Alle Personen auf der Liste können den Agenten mit den Berechtigungen des Workspace steuern. Betreiben Sie nur eine Kōbō-Instanz pro Slack-App.',
   'slack.channel.label': 'Slack-Kanal',
   'slack.channel.hint':
-    'Nachrichten in diesem Kanal werden an den Agenten gesendet. Das Trennen oder Wechseln des Kanals löscht die gespeicherten Slack-Nachrichten dieses Workspace.',
-  'slack.channel.linkedElsewhere': 'Mit einem anderen Workspace verknüpft',
-  'slack.channel.taken':
-    'Dieser Kanal ist bereits mit einem anderen Workspace verknüpft, oder der Workspace ist beschäftigt.',
+    'Mehrere Workspaces können einen Kanal teilen. Beim Wechseln oder Trennen werden der Filter und die gespeicherten Slack-Nachrichten dieses Workspace gelöscht.',
+  'slack.channel.shared': 'Auch mit einem anderen Workspace verknüpft',
+  'slack.channel.busy': 'Dieser Workspace ist beschäftigt. Versuchen Sie es gleich erneut.',
+  'slack.trigger.label': 'Auslösetext für Bots',
+  'slack.trigger.hint':
+    'Neue Nachrichten zugelassener Bots mit diesem Text aktivieren diesen Workspace, auch ohne Schaltflächen. Groß- und Kleinschreibung spielen keine Rolle. Für Entscheidungskarten leer lassen.',
+  'slack.trigger.failed': 'Der Auslösetext konnte nicht gespeichert werden.',
   'slack.channel.notConnected': 'Slack ist nicht verbunden. Prüfen Sie die Integrationseinstellungen.',
   'slack.channel.failed': 'Der Slack-Kanal konnte nicht aktualisiert werden.',
   'slack.questionMirror.label': 'Blockierende Fragen spiegeln',

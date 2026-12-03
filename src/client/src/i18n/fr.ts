@@ -2990,6 +2990,9 @@ export default {
   'slack.credentialsSaved': 'Tokens Slack enregistrés',
   'slack.credentialsRemoved': 'Tokens Slack supprimés',
   'slack.saveFailed': "Impossible d'enregistrer les réglages Slack.",
+  'slack.cardBots': 'Bots autorisés à envoyer des cartes de décision',
+  'slack.cardBotsHint':
+    'Saisissez les identifiants de bot (B…) séparés par des virgules. Leurs nouvelles cartes à boutons peuvent démarrer l’agent dans les canaux liés.',
   'slack.allowedUsers': 'Membres Slack autorisés',
   'slack.allowedUsersHint': 'Recherchez un membre par nom ou par ID Slack.',
   'slack.membersUnavailable': 'Liste des membres indisponible. Vous pouvez saisir un ID Slack.',
@@ -3002,7 +3005,7 @@ export default {
   'slack.status.unavailable': 'Statut indisponible',
   'slack.refreshStatus': 'Actualiser le statut Slack',
   'slack.allowListEmpty':
-    "Personne n'est autorisé : chaque message et chaque clic Slack est ignoré. Ajoutez au moins un ID de membre ci-dessous et enregistrez la liste.",
+    'Pour recevoir les messages et les clics des membres, ajoutez leurs identifiants Slack ci-dessous.',
   'slack.recover.title': 'Récupérer une mention manquée',
   'slack.recover.link': 'Lien du message Slack',
   'slack.recover.submit': 'Récupérer la mention',
@@ -3063,9 +3066,13 @@ export default {
     "Les messages envoyés pendant que Kōbō est hors ligne sont perdus : si un message ne reçoit pas la réaction eyes, renvoyez-le. Toute personne de la liste autorisée peut piloter l'agent avec les permissions du workspace. Ne lancez qu'une seule instance de Kōbō par application Slack.",
   'slack.channel.label': 'Canal Slack',
   'slack.channel.hint':
-    "Les messages de ce canal sont envoyés à l'agent. Délier ou changer le canal supprime les messages Slack enregistrés de ce workspace.",
-  'slack.channel.linkedElsewhere': 'Lié à un autre workspace',
-  'slack.channel.taken': 'Ce canal est déjà lié à un autre workspace, ou le workspace est occupé.',
+    'Plusieurs workspaces peuvent partager un canal. Changer ou délier le canal efface le filtre et les messages Slack enregistrés pour ce workspace.',
+  'slack.channel.shared': 'Également lié à un autre workspace',
+  'slack.channel.busy': 'Ce workspace est occupé. Réessayez dans quelques instants.',
+  'slack.trigger.label': 'Texte déclencheur du bot',
+  'slack.trigger.hint':
+    'Les nouveaux messages des bots autorisés contenant ce texte déclenchent ce workspace, même sans bouton. La casse est ignorée. Laissez vide pour les cartes de décision.',
+  'slack.trigger.failed': 'Impossible d’enregistrer le texte déclencheur.',
   'slack.channel.notConnected': "Slack n'est pas connecté. Vérifiez les réglages de l'intégration.",
   'slack.channel.failed': 'Impossible de mettre à jour le canal Slack.',
   'slack.questionMirror.label': 'Relayer les questions bloquantes',

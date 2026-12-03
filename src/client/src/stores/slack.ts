@@ -28,6 +28,7 @@ export interface SlackChannel {
   id: string
   name: string
   workspaceId: string | null
+  workspaceIds?: string[]
 }
 
 export const useSlackStore = defineStore('slack', {
@@ -65,6 +66,13 @@ export const useSlackStore = defineStore('slack', {
         { method: 'PUT', body: { channelId } },
       )
       return res.slackChannelId
+    },
+    async setTriggerText(workspaceId: string, text: string | null, expectedChannelId: string): Promise<string | null> {
+      const res = await apiFetch<{ slackTriggerText: string | null }>(
+        `/api/slack/workspaces/${encodeURIComponent(workspaceId)}/trigger-text`,
+        { method: 'PUT', body: { text, expectedChannelId } },
+      )
+      return res.slackTriggerText
     },
     async setQuestionMirror(workspaceId: string, mode: SlackQuestionMirror): Promise<SlackQuestionMirror> {
       const res = await apiFetch<{ slackQuestionMirror: SlackQuestionMirror }>(

@@ -48,6 +48,7 @@ export interface Workspace {
   /** Absent on older payloads: treated as nothing muted. */
   notificationPrefs?: WorkspaceNotificationPrefs
   /** Absent on payloads older than the setting: treated as 'never'. */
+  slackTriggerText?: string | null
   slackQuestionMirror?: SlackQuestionMirror
   projectPath: string
   sourceBranch: string

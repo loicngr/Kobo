@@ -1745,14 +1745,22 @@ export const useWebSocketStore = defineStore('websocket', {
           break
         }
 
-        case 'workspace:slack-channel-updated': {
-          const { workspaceId, slackChannelId } = payload
-          if (typeof workspaceId === 'string' && (slackChannelId === null || typeof slackChannelId === 'string')) {
-            workspaceStore.updateWorkspaceFromEvent(workspaceId, { slackChannelId })
-            workspaceStore.archivedWorkspaces = workspaceStore.archivedWorkspaces.map((workspace) =>
-              workspace.id === workspaceId ? { ...workspace, slackChannelId } : workspace,
-            )
+        case 'workspace:slack-channel-updated':
+        case 'workspace:slack-trigger-text-updated': {
+          const { workspaceId, slackChannelId, slackTriggerText } = payload
+          if (typeof workspaceId !== 'string') break
+          const patch: Partial<Workspace> = {}
+          if (msg.type === 'workspace:slack-channel-updated') {
+            if (slackChannelId !== null && typeof slackChannelId !== 'string') break
+            patch.slackChannelId = slackChannelId
           }
+          if (slackTriggerText === null || typeof slackTriggerText === 'string')
+            patch.slackTriggerText = slackTriggerText
+          else if (msg.type === 'workspace:slack-trigger-text-updated') break
+          workspaceStore.updateWorkspaceFromEvent(workspaceId, patch)
+          workspaceStore.archivedWorkspaces = workspaceStore.archivedWorkspaces.map((workspace) =>
+            workspace.id === workspaceId ? { ...workspace, ...patch } : workspace,
+          )
           break
         }
 

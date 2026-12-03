@@ -1,4 +1,4 @@
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createI18n } from 'vue-i18n'
@@ -86,6 +86,43 @@ describe('SlackSettings', () => {
     select.vm.$emit('update:modelValue', ['UOTHER', 'UALICE'])
     await wrapper.get('[data-test="slack-save-allowed"]').trigger('click')
     expect(update).toHaveBeenCalledExactlyOnceWith({ slackAllowedUserIds: ['UOTHER', 'UALICE'] })
+  })
+
+  it('saves and clears bot IDs independently of member permissions', async () => {
+    const wrapper = await mountWith(true)
+    const update = vi.spyOn(useSettingsStore(), 'updateGlobal').mockResolvedValue()
+    const input = wrapper.get('input[data-test="slack-card-bots"]')
+    await input.setValue('B123, B234')
+    await wrapper.findAll('form')[1]!.trigger('submit')
+    expect(update).toHaveBeenLastCalledWith({ slackCardBotIds: ['B123', 'B234'] })
+    await input.setValue('')
+    await wrapper.findAll('form')[1]!.trigger('submit')
+    expect(update).toHaveBeenLastCalledWith({ slackCardBotIds: [] })
+  })
+
+  it('preserves the other allow-list draft after saving members or bots', async () => {
+    const wrapper = await mountWith(true)
+    const settings = useSettingsStore()
+    vi.spyOn(settings, 'updateGlobal').mockImplementation(async (patch) => {
+      settings.global = {
+        ...settings.global,
+        slackAllowedUserIds: [...(settings.global.slackAllowedUserIds ?? [])],
+        slackCardBotIds: [...(settings.global.slackCardBotIds ?? [])],
+        ...patch,
+      }
+    })
+    const bots = wrapper.get('input[data-test="slack-card-bots"]')
+    await bots.setValue('BOPENCLAW')
+    const members = wrapper.getComponent({ name: 'QSelect' })
+    members.vm.$emit('update:modelValue', ['UALICE'])
+    await wrapper.get('[data-test="slack-save-allowed"]').trigger('click')
+    await flushPromises()
+    expect((bots.element as HTMLInputElement).value).toBe('BOPENCLAW')
+
+    members.vm.$emit('update:modelValue', ['UALICE', 'UBOB'])
+    await wrapper.findAll('form')[1]!.trigger('submit')
+    await flushPromises()
+    expect(members.props('modelValue')).toEqual(['UALICE', 'UBOB'])
   })
 
   it('warns when the allow-list is empty', async () => {

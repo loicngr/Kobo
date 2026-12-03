@@ -84,6 +84,7 @@ describe('managed MCP launch authorization', () => {
   ])('Slack tools for readOnly=$readOnly restricted=$restricted', ({ readOnly, restricted, post }) => {
     const cap = createInternalMcpCapability({ workspaceId: 'own', sessionId: 'session', readOnly, restricted })
     expect(() => authorizeInternalMcpTool(cap.token, 'slack_read_thread', { thread_ts: '1.1' })).not.toThrow()
+    expect(() => authorizeInternalMcpTool(cap.token, 'slack_read_card', { message: '1731500000.000100' })).not.toThrow()
     for (const args of [
       { text: 'hi' },
       { text: 'hi', buttons: [{ label: 'A' }], multiple: true },
@@ -101,7 +102,7 @@ describe('managed MCP launch authorization', () => {
       expect(() => authorizeInternalMcpTool(cap.token, 'slack_close_buttons', { message_ts: '1.1' })).toThrow(
         'This managed MCP launch is read-only',
       )
-    for (const name of ['slack_read_thread', 'slack_post_message', 'slack_close_buttons'])
+    for (const name of ['slack_read_card', 'slack_read_thread', 'slack_post_message', 'slack_close_buttons'])
       expect(() => authorizeInternalMcpTool(cap.token, name, { text: 'hi', workspace_id: 'other' })).toThrow(
         /read-only|bound to its launch workspace/,
       )
@@ -157,7 +158,7 @@ describe('managed MCP launch authorization', () => {
       readOnly: false,
       restricted: false,
     })
-    for (const name of ['slack_read_thread', 'slack_post_message', 'slack_close_buttons'])
+    for (const name of ['slack_read_card', 'slack_read_thread', 'slack_post_message', 'slack_close_buttons'])
       expect(() => authorizeInternalMcpTool(cap.token, name, { workspace_id: 'other' })).toThrow(
         'Tool is bound to its launch workspace',
       )

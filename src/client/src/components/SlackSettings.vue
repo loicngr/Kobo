@@ -142,9 +142,24 @@
         :label="$t('slack.saveAllowed')"
         :disable="busy"
         data-test="slack-save-allowed"
-        @click="saveAllowed"
+        @click="saveAllowed('members')"
       />
     </div>
+
+    <form class="settings-subcard q-pa-md rounded-borders q-pb-sm q-mb-md" @submit.prevent="saveAllowed('bots')">
+      <q-input
+        v-model="cardBots"
+        dense dark outlined
+        :label="$t('slack.cardBots')"
+        :hint="$t('slack.cardBotsHint')"
+        :error="!!botError"
+        :error-message="botError"
+        class="q-mb-sm settings-input"
+        data-test="slack-card-bots"
+        @update:model-value="botError = ''"
+      />
+      <q-btn outline no-caps color="primary" type="submit" :label="$t('common.save')" :disable="busy" />
+    </form>
 
     <div class="settings-subcard q-pa-md rounded-borders q-pb-sm q-mb-md">
       <q-expansion-item
@@ -197,6 +212,15 @@ const botToken = ref('')
 const appToken = ref('')
 const allowedUserIds = ref<string[]>([...(settings.global.slackAllowedUserIds ?? [])])
 const allowedError = ref('')
+const cardBots = ref('')
+const botError = ref('')
+watch(
+  () => (settings.global.slackCardBotIds ?? []).join(', '),
+  (ids) => {
+    cardBots.value = ids
+  },
+  { immediate: true },
+)
 const members = ref(new Map<string, string>())
 const membersLoading = ref(false)
 const membersUnavailable = ref(false)
@@ -248,9 +272,9 @@ const credentialsError = ref('')
 const busy = ref(false)
 
 watch(
-  () => settings.global.slackAllowedUserIds,
-  (ids) => {
-    allowedUserIds.value = [...(ids ?? [])]
+  () => (settings.global.slackAllowedUserIds ?? []).join(','),
+  () => {
+    allowedUserIds.value = [...(settings.global.slackAllowedUserIds ?? [])]
   },
 )
 
@@ -333,15 +357,26 @@ function confirmRemove() {
   })
 }
 
-async function saveAllowed() {
+async function saveAllowed(kind: 'members' | 'bots') {
+  if (busy.value) return
+  const error = kind === 'members' ? allowedError : botError
   busy.value = true
-  allowedError.value = ''
+  error.value = ''
   try {
-    await settings.updateGlobal({ slackAllowedUserIds: allowedUserIds.value })
+    await settings.updateGlobal(
+      kind === 'members'
+        ? { slackAllowedUserIds: allowedUserIds.value }
+        : {
+            slackCardBotIds: cardBots.value
+              .trim()
+              .split(/[\s,]+/)
+              .filter(Boolean),
+          },
+    )
     $q.notify({ type: 'positive', message: t('slack.allowedSaved'), position: 'top', timeout: 1500 })
   } catch (err) {
     // The server names the invalid entry; what the user typed stays in the field.
-    allowedError.value = errorMessage(err)
+    error.value = errorMessage(err)
   } finally {
     busy.value = false
   }

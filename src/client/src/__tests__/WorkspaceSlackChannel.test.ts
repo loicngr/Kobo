@@ -1,4 +1,4 @@
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createI18n } from 'vue-i18n'
@@ -40,7 +40,7 @@ describe('WorkspaceSlackChannel question mirror', () => {
     const recover = vi.spyOn(useSlackStore(), 'recoverMention').mockResolvedValue('alreadyDelivered')
     const link = 'https://acme.slack.com/archives/C1/p1731500000000100'
     await wrapper.get('input[type="url"]').setValue(link)
-    await wrapper.get('form').trigger('submit')
+    await wrapper.get('details form').trigger('submit')
     expect(recover).toHaveBeenCalledWith('w1', link)
     await vi.waitFor(() =>
       expect(wrapper.get('[role="status"]').text()).toContain(en['slack.recover.alreadyDelivered']),
@@ -73,6 +73,60 @@ describe('WorkspaceSlackChannel question mirror', () => {
       'https://acme.slack.com/archives/C1/p100000002?thread_ts=100.000001',
     )
     expect(wrapper.text()).toContain(en['slack.lastInbound.ignoredNotAllowed'])
+  })
+
+  it('keeps already-linked channels selectable', async () => {
+    const { wrapper } = await mountWith(null)
+    const slack = useSlackStore()
+    vi.mocked(slack.fetchChannels).mockResolvedValue([
+      { id: 'C1', name: 'shared', workspaceId: 'w2', workspaceIds: ['w2'] },
+    ])
+    const link = vi.spyOn(slack, 'linkChannel').mockResolvedValue('C1')
+    await wrapper.setProps({ open: true })
+    await flushPromises()
+    const select = wrapper.findComponent({ name: 'QSelect' })
+    expect(select.props('options')).toEqual([{ id: 'C1', name: 'shared', shared: true }])
+    expect(wrapper.find('[data-test="workspace-slack-trigger"]').exists()).toBe(false)
+    select.vm.$emit('update:model-value', 'C1')
+    expect(link).toHaveBeenCalledWith('w1', 'C1')
+  })
+
+  it('saves a literal trigger and clears it on explicit submission', async () => {
+    const { wrapper, update } = await mountWith('C1')
+    const save = vi.spyOn(useSlackStore(), 'setTriggerText').mockImplementation(async (_id, text) => text)
+    const form = wrapper.get('[data-test="workspace-slack-trigger"]')
+    await form.get('input').setValue(' projet: alpha ')
+    expect(save).not.toHaveBeenCalled()
+    await form.trigger('submit')
+    await flushPromises()
+    expect(update).toHaveBeenCalledWith('w1', { slackTriggerText: 'projet: alpha' })
+    await wrapper.setProps({ slackTriggerText: 'projet: alpha' })
+    await form.get('input').setValue('  ')
+    await form.trigger('submit')
+    await flushPromises()
+    expect(save).toHaveBeenLastCalledWith('w1', null, 'C1')
+  })
+
+  it('keeps the latest trigger and channel when HTTP responses arrive after updates from another tab', async () => {
+    const { wrapper, update } = await mountWith('C1')
+    const slack = useSlackStore()
+    const trigger = Promise.withResolvers<string | null>()
+    vi.spyOn(slack, 'setTriggerText').mockReturnValue(trigger.promise)
+    const form = wrapper.get('[data-test="workspace-slack-trigger"]')
+    await form.get('input').setValue('urgent')
+    await form.trigger('submit')
+    await wrapper.setProps({ slackTriggerText: 'triage' })
+    trigger.resolve('urgent')
+    await flushPromises()
+    expect(form.get('input').element.value).toBe('triage')
+
+    const link = Promise.withResolvers<string | null>()
+    vi.spyOn(slack, 'linkChannel').mockReturnValue(link.promise)
+    wrapper.findComponent({ name: 'QSelect' }).vm.$emit('update:model-value', 'C2')
+    await wrapper.setProps({ slackChannelId: 'C3', slackTriggerText: null })
+    link.resolve('C2')
+    await flushPromises()
+    expect(update).not.toHaveBeenCalled()
   })
 
   it('hides the mirror select while no channel is linked', async () => {

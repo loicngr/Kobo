@@ -40,6 +40,7 @@ function makeWorkspace(overrides: Partial<Workspace> = {}): Workspace {
     parentWorkspaceId: null,
     slackChannelId: null,
     slackQuestionMirror: 'never',
+    slackTriggerText: null,
     notificationPrefs: { ...DEFAULT_WORKSPACE_NOTIFICATION_PREFS },
     tags: [],
     engine: 'claude-code',

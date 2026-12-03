@@ -10,7 +10,11 @@ import {
 import type { McpAttachment } from '../../../shared/mcp-attachments.js'
 import type { SlackIgnoreReason, SlackInboundOutcome } from '../../../shared/slack-inbound-outcome.js'
 import type { SlackQuestionMirror } from '../../../shared/slack-question-mirror.js'
-import { neutraliseSlackMentions as neutralise, type SlackButton } from '../../../shared/slack-tools.js'
+import {
+  neutraliseSlackMentions as neutralise,
+  SLACK_TEXT_LIMIT,
+  type SlackButton,
+} from '../../../shared/slack-tools.js'
 import type { MessageSource } from '../../../shared/workspace-message-types.js'
 import { getDb } from '../../db/index.js'
 import { resolvePathInside } from '../../utils/safe-path.js'
@@ -38,7 +42,7 @@ import {
   type SlackQuestionAction,
 } from './slack-api.js'
 import { getSlackCredentials } from './slack-credentials.js'
-import { classifyInbound, type InboundEvent } from './slack-inbound.js'
+import { classifyInbound, type InboundEvent, isExternalSlackBot, selectSlackBotWorkspace } from './slack-inbound.js'
 import {
   claimSlackMessageForDispatch,
   closeSlackButtonMessage,
@@ -47,9 +51,11 @@ import {
   expireQueuedSlackMessages,
   getSlackButtonMessage,
   getSlackMessageState,
-  getWorkspaceIdForSlackChannel,
+  getSlackThreadWorkspaceId,
+  hasPriorSlackDelivery,
   insertSlackMessage,
   isTrackedThread,
+  listSlackChannelWorkspaces,
   listSlackThread,
   listWorkspacesWithQueuedSlackMessages,
   markSlackMessageDelivered,
@@ -64,6 +70,7 @@ import {
   type SlackFileRef,
   type SlackMessageRow,
   setSlackMessageState,
+  setSlackTriggerText,
   setWorkspaceSlackChannel,
 } from './slack-message-store.js'
 import {
@@ -160,6 +167,15 @@ let lastFastReconnect = 0
 let stopSignal = new AbortController()
 const active = new Set<Promise<unknown>>()
 const drains = new Map<string, Promise<void>>()
+// An app can acknowledge our first reply before chat.postMessage returns its Slack timestamp.
+const firstCardReplies = new Set<{ workspaceId: string; channelId: string; threadTs: string }>()
+function slackThreadOwner(channelId: string, threadTs: string): string | undefined {
+  return (
+    getSlackThreadWorkspaceId(channelId, threadTs) ??
+    [...firstCardReplies].find((reply) => reply.channelId === channelId && reply.threadTs === threadTs)?.workspaceId
+  )
+}
+
 const hourglassed = new Set<string>()
 const channelNames = new Map<string, string>()
 // Slack may redeliver an event; nothing is stored for an unlinked channel.
@@ -412,7 +428,7 @@ export function getSlackStatus(): SlackStatus {
     connected,
     ...(connected && identity ? { botName: identity.botName, teamName: identity.teamName } : {}),
     ...(!connected && lastError ? { error: lastError } : {}),
-    allowListEmpty: enabled && !settings.slackAllowedUserIds?.length,
+    allowListEmpty: enabled && !settings.slackAllowedUserIds?.length && !settings.slackCardBotIds?.length,
     ...(lastInbound ? { lastInbound } : {}),
   }
 }
@@ -426,6 +442,19 @@ export function handleSlackEvent(event: InboundEvent): Promise<void> {
   )
 }
 
+// null distinguishes an ambiguous shared channel from an unlinked channel.
+function inboundWorkspace(event: InboundEvent): string | undefined | null {
+  const links = listSlackChannelWorkspaces(event.channel)
+  if (!links.length) return undefined
+  const owner = slackThreadOwner(event.channel, event.thread_ts ?? event.ts)
+  if ((event.bot_id || event.app_id) && (!event.thread_ts || event.thread_ts === event.ts)) {
+    const target = selectSlackBotWorkspace(links, event.text ?? '', !!event.cardButtonLabels?.length)
+    return target && (!owner || target === owner) ? target : null
+  }
+  if (owner) return links.some((ws) => ws.id === owner) ? owner : null
+  return links.length === 1 ? links[0]?.id : null
+}
+
 async function processEvent(
   event: InboundEvent,
   a: SlackApi,
@@ -434,14 +463,46 @@ async function processEvent(
 ): Promise<void> {
   const settings = getGlobalSettings()
   if (!settings.slackEnabled) return
-  const workspaceId = getWorkspaceIdForSlackChannel(event.channel)
+  const workspaceId = inboundWorkspace(event)
+  if (workspaceId === null) return
   const current = () =>
     api === a &&
     !stopping &&
     getGlobalSettings().slackEnabled &&
-    getWorkspaceIdForSlackChannel(event.channel) === workspaceId &&
+    inboundWorkspace(event) === workspaceId &&
     (!recoveryWorkspace || workspaceId === recoveryWorkspace)
   if (!current()) return
+  // Keep the other app's acknowledgement available to slack_read_thread without waking the agent.
+  if (
+    !recoveryWorkspace &&
+    workspaceId &&
+    event.type === 'message' &&
+    isExternalSlackBot(event, bot) &&
+    (!event.subtype || event.subtype === 'bot_message' || event.subtype === 'thread_broadcast') &&
+    !event.previousMessage &&
+    event.thread_ts &&
+    event.thread_ts !== event.ts &&
+    event.text?.trim() &&
+    (isTrackedThread(event.channel, event.thread_ts, workspaceId) ||
+      [...firstCardReplies].some(
+        (reply) =>
+          reply.workspaceId === workspaceId && reply.channelId === event.channel && reply.threadTs === event.thread_ts,
+      ))
+  ) {
+    insertSlackMessage({
+      channelId: event.channel,
+      ts: event.ts,
+      threadTs: event.thread_ts,
+      workspaceId,
+      userId: event.bot_id ?? event.app_id ?? null,
+      userName: event.bot_id ?? event.app_id ?? null,
+      text: event.text.slice(0, SLACK_TEXT_LIMIT),
+      direction: 'in',
+      state: 'context',
+      files: [],
+    })
+    return
+  }
   let incompleteFiles = false
   if (
     event.type === 'app_mention' &&
@@ -449,23 +510,25 @@ async function processEvent(
     event.user &&
     settings.slackAllowedUserIds.includes(event.user) &&
     !event.bot_id &&
+    !event.app_id &&
     event.user !== bot.botUserId
   ) {
-    const state = getSlackMessageState(event.channel, event.ts)
-    if ((state && state !== 'context') || priorSlackDelivery(workspaceId, event.channel, event.ts)) return
+    const state = getSlackMessageState(event.channel, event.ts, workspaceId)
+    if ((state && state !== 'context') || hasPriorSlackDelivery(event.channel, event.ts)) return
     if (!event.files?.length) {
       const reply = await a.readMessage(event.channel, event.ts, event.thread_ts ?? null).catch(() => null)
       if (!current() || !getGlobalSettings().slackAllowedUserIds.includes(event.user)) return
-      if (reply && reply.user === event.user) event = reply
+      if (reply && reply.channel === event.channel && reply.ts === event.ts && reply.user === event.user) event = reply
       else incompleteFiles = true
     }
   }
   const decision = classifyInbound(event, {
     requireMention: !!recoveryWorkspace,
+    cardBots: { identity: bot, allowedIds: settings.slackCardBotIds ?? [], textTrigger: true },
     botUserId: bot.botUserId,
     allowedUserIds: settings.slackAllowedUserIds,
     workspaceId,
-    isTrackedThread,
+    isTrackedThread: (channel, thread) => !!workspaceId && isTrackedThread(channel, thread, workspaceId),
   })
   if (decision.action === 'ignore') {
     // Only messages addressed to Kōbō carry a reason: chatter, edits, joins, other bots and the bot's own posts
@@ -481,15 +544,16 @@ async function processEvent(
     saw('ignored', 'channel-not-linked')
     return notifyUnlinked(event, decision.threadTs)
   }
-  const userId = event.user as string // classifyInbound only delivers authored messages
-  const userName = await safeUserName(a, userId)
-  if (!current() || !getGlobalSettings().slackAllowedUserIds.includes(userId)) return
+  const userId = decision.cardBotId ?? event.user
+  if (!userId) return
+  const userName = decision.cardBotId ?? (await safeUserName(a, userId))
+  if (!current() || !allowedSender(userId)) return
   const ws = workspaceId ? getWorkspace(workspaceId) : null
   if (!ws) {
     saw('ignored', 'channel-not-linked')
     return notifyUnlinked(event, decision.threadTs)
   }
-  const files = event.files ?? []
+  const files = decision.cardBotId ? [] : (event.files ?? [])
   if (event.type === 'message' && !event.previousMessage && !recoveryWorkspace) {
     if (files.length && queueLateFiles({ workspaceId: ws.id, channelId: event.channel, ts: event.ts, userId, files })) {
       await drainSlackQueue(ws.id)
@@ -497,13 +561,14 @@ async function processEvent(
     }
   }
   if (
+    !decision.cardBotId &&
     !recoveryWorkspace &&
     !ws.archivedAt &&
     !ws.worktreePurgedAt &&
     decision.text &&
     (await takeTextAnswer(event, decision, ws.id, userName))
   ) {
-    const state = getSlackMessageState(event.channel, event.ts)
+    const state = getSlackMessageState(event.channel, event.ts, workspaceId)
     return saw(
       state === 'rejected'
         ? 'rejected'
@@ -534,6 +599,7 @@ async function processEvent(
     userName,
     text: decision.text,
     direction: 'in' as const,
+    ...(decision.cardBotId ? { buttons: event.cardButtonLabels ?? [] } : {}),
     files,
   }
   if (reason) {
@@ -568,7 +634,7 @@ async function processEvent(
   }
   saw('queued', undefined, row)
   const drain = drainSlackQueue(ws.id)
-  if (incompleteFiles && getSlackMessageState(row.channelId, `${row.ts}:files`) === 'awaiting-files')
+  if (incompleteFiles && getSlackMessageState(row.channelId, `${row.ts}:files`, row.workspaceId) === 'awaiting-files')
     void track(
       notice(
         row.channelId,
@@ -578,7 +644,7 @@ async function processEvent(
     )
   if (recoveryWorkspace) return // Durable acceptance is enough for the operator request.
   await drain
-  if (getSlackMessageState(row.channelId, row.ts) === 'queued') await hourglass(row)
+  if (getSlackMessageState(row.channelId, row.ts, row.workspaceId) === 'queued') await hourglass(row)
 }
 
 /** A click travels the same queue and delivery path as a Slack message. Never rejects. */
@@ -596,14 +662,13 @@ async function processClick(click: SlackClick, a: SlackApi): Promise<void> {
   if (!settings.slackAllowedUserIds.includes(click.user)) return saw('ignored', 'not-allowed')
   // Resolved before the look-up: no await between the open check and recordSlackClick.
   const userName = await safeUserName(a, click.user)
-  const workspaceId = getWorkspaceIdForSlackChannel(click.channel)
-  const message = workspaceId ? getSlackButtonMessage(click.channel, click.messageTs) : undefined
-  // The label comes from what Kōbō stored, never from the payload.
-  const label = message?.workspaceId === workspaceId ? message?.buttons[click.index] : undefined
-  if (!workspaceId) return saw('ignored', 'channel-not-linked')
+  if (stopping || api !== a || !getGlobalSettings().slackEnabled || !allowedSender(click.user)) return
+  const message = getSlackButtonMessage(click.channel, click.messageTs)
+  if (!listSlackChannelWorkspaces(click.channel).length) return saw('ignored', 'channel-not-linked')
+  const label = message?.buttons[click.index]
   if (!message || label === undefined || message.answered) return saw('ignored', 'unsupported-message')
   const ws = getWorkspace(message.workspaceId)
-  if (!ws) return saw('ignored', 'channel-not-linked')
+  if (ws?.slackChannelId !== click.channel) return saw('ignored', 'channel-not-linked')
   const reason =
     ws.archivedAt || ws.worktreePurgedAt
       ? NOTICE.archived
@@ -644,8 +709,7 @@ async function processClick(click: SlackClick, a: SlackApi): Promise<void> {
 
 /** A context row may hold this ts when a later message's thread fetch ran first. */
 const store = (row: Omit<SlackMessageRow, 'createdAt'>) =>
-  !priorSlackDelivery(row.workspaceId, row.channelId, row.ts) &&
-  (insertSlackMessage(row) || promoteSlackContextMessage(row))
+  !hasPriorSlackDelivery(row.channelId, row.ts) && (insertSlackMessage(row) || promoteSlackContextMessage(row))
 
 async function notifyUnlinked(event: InboundEvent, threadTs: string): Promise<void> {
   const key = `${event.channel}:${event.ts}`
@@ -783,22 +847,40 @@ const headerValue = (value: string) =>
     .trim()
     .slice(0, 100)
 
+function allowedSender(id: string | null): boolean {
+  if (!id) return false
+  const settings = getGlobalSettings()
+  return id.startsWith('B') ? !!settings.slackCardBotIds?.includes(id) : settings.slackAllowedUserIds.includes(id)
+}
+
+function canDeliverToWorkspace(row: SlackMessageRow): boolean {
+  if (!allowedSender(row.userId)) return false
+  if (!row.userId?.startsWith('B')) return true
+  return (
+    selectSlackBotWorkspace(listSlackChannelWorkspaces(row.channelId), row.text, row.buttons?.length !== 0) ===
+    row.workspaceId
+  )
+}
+
 async function deliverRow(a: SlackApi, row: SlackMessageRow): Promise<'done' | 'blocked'> {
   // Removed from the allow-list while queued: rejected in silence, like any unlisted author.
-  if (!getGlobalSettings().slackAllowedUserIds.includes(row.userId ?? '')) {
+  if (!canDeliverToWorkspace(row)) {
     if (!setSlackMessageState(row.channelId, row.ts, row.workspaceId, 'queued', 'rejected')) return 'done'
     await leftQueue(row)
     return 'done'
   }
   // The tick may not have run yet after a long stop.
   if (Date.parse(row.createdAt) < Date.now() - EXPIRY_MS) return reject(row, NOTICE.expired)
-  if (getWorkspaceIdForSlackChannel(row.channelId) !== row.workspaceId) return reject(row, NOTICE.unlinkedQueued)
   const ws = getWorkspace(row.workspaceId)
+  if (ws?.slackChannelId !== row.channelId) return reject(row, NOTICE.unlinkedQueued)
   if (!ws || ws.archivedAt || ws.worktreePurgedAt) return reject(row, NOTICE.archived)
   // Auto-loop may have been enabled while the message waited; it would otherwise block the queue.
   if (ws.autoLoop && row.files.length) return reject(row, NOTICE.autoLoop)
 
-  if (row.ts.endsWith(':files') && getSlackMessageState(row.channelId, row.ts.slice(0, -6)) !== 'delivered')
+  if (
+    row.ts.endsWith(':files') &&
+    getSlackMessageState(row.channelId, row.ts.slice(0, -6), row.workspaceId) !== 'delivered'
+  )
     return reject(
       row,
       'Attachments were not forwarded because delivery of the original Slack message was not confirmed.',
@@ -832,13 +914,14 @@ async function deliverRow(a: SlackApi, row: SlackMessageRow): Promise<'done' | '
     attachments.push({ name: file.name, mime_type: file.mimetype, data_base64: data.toString('base64') })
   }
 
-  const earlier = countThreadMessagesBefore(row.channelId, row.threadTs, row.ts)
+  const earlier = countThreadMessagesBefore(row.channelId, row.threadTs, row.ts, row.workspaceId)
   const userName = row.userName ?? row.userId ?? 'unknown'
   const segments = [
     `Slack #${headerValue(await channelName(a, row.channelId))}`,
     `from ${headerValue(userName)}`,
     `thread ${row.threadTs}`,
   ]
+  if (row.userId?.startsWith('B')) segments.push('external app message; evaluate using the workspace instructions')
   if (row.clickOf !== undefined) segments.push('button')
   if (earlier) segments.push(`${earlier} earlier stored messages`)
   segments.push(`reply with slack_post_message thread_ts="${row.threadTs}"`)
@@ -847,6 +930,7 @@ async function deliverRow(a: SlackApi, row: SlackMessageRow): Promise<'done' | '
   const db = getDb()
   let dispatched = false
   let delivered = false
+  let rejectedBeforeDispatch = false
   let lost = false
   try {
     await deliverWorkspaceMessage(
@@ -870,6 +954,11 @@ async function deliverRow(a: SlackApi, row: SlackMessageRow): Promise<'done' | '
           if (dispatched) return
           // Compare-and-set: the row may have been rejected, expired or unlinked while the agent
           // was starting. Throwing here rejects the delivery before the engine receives anything.
+          if (!canDeliverToWorkspace(row)) {
+            rejectedBeforeDispatch = setSlackMessageState(row.channelId, row.ts, row.workspaceId, 'queued', 'rejected')
+            lost = true
+            throw new Error('Slack sender is no longer authorized')
+          }
           if (!claimSlackMessageForDispatch(row.channelId, row.ts, row.workspaceId)) {
             lost = true
             throw new Error('Slack message is no longer queued')
@@ -892,9 +981,10 @@ async function deliverRow(a: SlackApi, row: SlackMessageRow): Promise<'done' | '
   } catch {
     // A notification failure cannot invalidate an already committed receipt.
     if (!delivered) {
-      // Whoever rejected, expired or unlinked the row has already notified the author.
+      // Settle a rejection claimed here. Other queue owners handle their own terminal reactions.
       if (lost) {
-        forget(row)
+        if (rejectedBeforeDispatch) await leftQueue(row)
+        else forget(row)
         return 'done'
       }
       if (!dispatched) return block(row)
@@ -913,7 +1003,7 @@ async function deliverRow(a: SlackApi, row: SlackMessageRow): Promise<'done' | '
     }
     markSlackMessageDelivered(row.channelId, row.ts, row.workspaceId)
   }
-  if (getWorkspaceIdForSlackChannel(row.channelId) !== row.workspaceId) return 'done'
+  if (getWorkspace(row.workspaceId)?.slackChannelId !== row.channelId) return 'done'
   forget(row)
   settled(row, 'delivered')
   if (row.clickOf === undefined && !row.ts.endsWith(':files')) {
@@ -1013,19 +1103,26 @@ export async function listSlackMembers() {
   return api.listMembers()
 }
 
-export async function listSlackChannels(): Promise<{ id: string; name: string; workspaceId: string | null }[]> {
+export async function listSlackChannels() {
   const a = api
   if (!a || !connected) throw new Error('Slack is not connected')
   const channels = await a.listChannels()
   for (const c of channels) channelNames.set(c.id, c.name)
-  return channels.map((c) => ({ id: c.id, name: c.name, workspaceId: getWorkspaceIdForSlackChannel(c.id) ?? null }))
+  return channels.map((channel) => {
+    const workspaceIds = listSlackChannelWorkspaces(channel.id).map((ws) => ws.id)
+    return { ...channel, workspaceIds, workspaceId: workspaceIds.length === 1 ? workspaceIds[0] : null }
+  })
 }
 
 export async function linkSlackChannel(workspaceId: string, channelId: string | null): Promise<void> {
   const dropped = await withWorkspaceLifecycleGuard(workspaceId, async () =>
     setWorkspaceSlackChannel(workspaceId, channelId),
   )
-  broadcastAll('workspace:slack-channel-updated', { workspaceId, slackChannelId: channelId })
+  broadcastAll('workspace:slack-channel-updated', {
+    workspaceId,
+    slackChannelId: channelId,
+    slackTriggerText: getWorkspace(workspaceId)?.slackTriggerText ?? null,
+  })
   working.delete(workspaceId)
   for (const row of dropped) {
     await leftQueue(row)
@@ -1033,6 +1130,20 @@ export async function linkSlackChannel(workspaceId: string, channelId: string | 
   }
   // A question shown in the previous channel is closed by the next pass.
   void scheduleQuestionMirror(workspaceId)
+}
+
+export async function updateSlackTriggerText(
+  workspaceId: string,
+  text: string | null,
+  expectedChannelId?: string,
+): Promise<void> {
+  await withWorkspaceLifecycleGuard(workspaceId, async () => {
+    const ws = getWorkspace(workspaceId)
+    if (!ws) throw new Error(`Workspace '${workspaceId}' not found`)
+    if (expectedChannelId && ws.slackChannelId !== expectedChannelId) throw new Error('Slack channel changed')
+    setSlackTriggerText(workspaceId, text)
+  })
+  broadcastAll('workspace:slack-trigger-text-updated', { workspaceId, slackTriggerText: text?.trim() || null })
 }
 
 export async function setSlackQuestionMirror(workspaceId: string, mode: SlackQuestionMirror): Promise<void> {
@@ -1050,7 +1161,7 @@ function linkedChannel(workspaceId: string): { channelId: string; a: SlackApi; b
   return { channelId, a, bot }
 }
 
-export async function recoverSlackMention(workspaceId: string, link: unknown) {
+function parseSlackMessageLink(link: unknown) {
   const url = typeof link === 'string' && link.length <= 2048 && URL.canParse(link) ? new URL(link) : null
   const path = url?.pathname.match(/^\/archives\/([CG][A-Z0-9]+)\/p(\d{10})(\d{6})\/?$/)
   const thread = url?.searchParams.get('thread_ts') ?? null
@@ -1064,11 +1175,19 @@ export async function recoverSlackMention(workspaceId: string, link: unknown) {
     !/^[a-z0-9-]+\.slack\.com$/i.test(url.hostname) ||
     (thread !== null && !/^\d{10}\.\d{6}$/.test(thread))
   )
-    return 'invalid'
+    return null
+  return { origin: url.origin, channel: path[1], ts: `${path[2]}.${path[3]}`, thread }
+}
+
+export async function recoverSlackMention(workspaceId: string, link: unknown) {
+  const target = parseSlackMessageLink(link)
+  if (!target) return 'invalid'
   const { channelId, a, bot } = linkedChannel(workspaceId)
-  if (channelId !== path[1] || url.origin !== getSlackTeamUrl()) return 'wrongChannel'
-  const ts = `${path[2]}.${path[3]}`
-  const state = priorSlackDelivery(workspaceId, channelId, ts) ?? getSlackMessageState(channelId, ts)
+  if (channelId !== target.channel || target.origin !== getSlackTeamUrl()) return 'wrongChannel'
+  const { ts, thread } = target
+  const owner = slackThreadOwner(channelId, thread ?? ts)
+  if (owner && owner !== workspaceId) return 'wrongChannel'
+  const state = priorSlackDelivery(workspaceId, channelId, ts) ?? getSlackMessageState(channelId, ts, workspaceId)
   if (state && state !== 'context') {
     if (state === 'unknown') return 'uncertain'
     if (state === 'rejected') return 'rejected'
@@ -1076,20 +1195,19 @@ export async function recoverSlackMention(workspaceId: string, link: unknown) {
   }
   const event = await a.readMessage(channelId, ts, thread)
   if (!event) return 'missing'
-  if (stopping || api !== a || identity !== bot || getWorkspaceIdForSlackChannel(channelId) !== workspaceId)
-    return 'wrongChannel'
+  if (stopping || api !== a || identity !== bot || inboundWorkspace(event) !== workspaceId) return 'wrongChannel'
   const decision = classifyInbound(event, {
     botUserId: bot.botUserId,
     allowedUserIds: getGlobalSettings().slackAllowedUserIds,
     workspaceId,
-    isTrackedThread,
+    isTrackedThread: (channel, thread) => !!workspaceId && isTrackedThread(channel, thread, workspaceId),
     requireMention: true,
   })
   if (decision.action !== 'deliver')
     return decision.action === 'ignore' && decision.reason === 'not-allowed' ? 'notAllowed' : 'notMention'
   await track(processEvent(event, a, bot, workspaceId))
-  if (getWorkspaceIdForSlackChannel(channelId) !== workspaceId) return 'wrongChannel'
-  const after = priorSlackDelivery(workspaceId, channelId, ts) ?? getSlackMessageState(channelId, ts)
+  if (inboundWorkspace(event) !== workspaceId) return 'wrongChannel'
+  const after = priorSlackDelivery(workspaceId, channelId, ts) ?? getSlackMessageState(channelId, ts, workspaceId)
   switch (after) {
     case 'queued':
     case 'dispatching':
@@ -1177,6 +1295,43 @@ async function readWorktreeFiles(workspaceId: string, paths: string[]): Promise<
   return out
 }
 
+const CARD_TS = /^\d{10}\.\d{6}$/
+
+export async function readSlackCard(workspaceId: string, reference: string) {
+  const { channelId, a, bot } = linkedChannel(workspaceId)
+  const target = CARD_TS.test(reference) ? null : parseSlackMessageLink(reference)
+  if (!target && !CARD_TS.test(reference)) throw new Error('Invalid Slack card reference')
+  if (target && (target.channel !== channelId || target.origin !== getSlackTeamUrl()))
+    throw new Error('Slack card must belong to the linked channel')
+  const ts = target?.ts ?? reference
+  if (target?.thread && target.thread !== ts) throw new Error('Expected the parent Slack card')
+  const event = await a.readMessage(channelId, ts, ts)
+  const current = linkedChannel(workspaceId)
+  if (current.channelId !== channelId || current.a !== a || current.bot !== bot)
+    throw new Error('Slack is not available for this workspace')
+  if (
+    !event ||
+    event.channel !== channelId ||
+    event.ts !== ts ||
+    (event.thread_ts && event.thread_ts !== ts) ||
+    !isExternalSlackBot(event, bot) ||
+    !event.cardButtonLabels?.length
+  )
+    throw new Error('Unknown Slack card')
+  const owner =
+    slackThreadOwner(channelId, ts) ??
+    selectSlackBotWorkspace(listSlackChannelWorkspaces(channelId), event.text ?? '', true)
+  if (owner !== workspaceId) throw new Error('Unknown Slack card')
+  return {
+    marker: 'context',
+    thread_ts: ts,
+    text: event.text ?? '',
+    choices: event.cardButtonLabels,
+    ...(event.app_id ? { app_id: event.app_id } : {}),
+    ...(event.bot_id ? { bot_id: event.bot_id } : {}),
+  }
+}
+
 export function postSlackFromAgent(
   workspaceId: string,
   text: string,
@@ -1186,7 +1341,10 @@ export function postSlackFromAgent(
   return track(
     (async () => {
       const { channelId, a, bot } = linkedChannel(workspaceId)
-      if (threadTs !== undefined && !isTrackedThread(channelId, threadTs)) throw new Error('Unknown Slack thread')
+      const owner = threadTs === undefined ? undefined : slackThreadOwner(channelId, threadTs)
+      if (owner && owner !== workspaceId) throw new Error('Unknown Slack thread')
+      const untracked = threadTs !== undefined && !isTrackedThread(channelId, threadTs, workspaceId)
+      if (untracked && (options || !CARD_TS.test(threadTs))) throw new Error('Unknown Slack thread')
       // Read before posting: a refused file leaves nothing posted.
       const files = options && 'files' in options ? await readWorktreeFiles(workspaceId, options.files) : undefined
       // The link may have changed during the read: post nothing to a channel the workspace no longer holds.
@@ -1201,17 +1359,39 @@ export function postSlackFromAgent(
       }
       if (files) {
         if (!unchanged()) throw new Error('Slack is not available for this workspace')
-        if (threadTs !== undefined && !isTrackedThread(channelId, threadTs)) throw new Error('Unknown Slack thread')
+        if (threadTs !== undefined && !isTrackedThread(channelId, threadTs, workspaceId))
+          throw new Error('Unknown Slack thread')
+      }
+      if (untracked) {
+        try {
+          const card = await readSlackCard(workspaceId, threadTs)
+          const target =
+            slackThreadOwner(channelId, threadTs) ??
+            selectSlackBotWorkspace(listSlackChannelWorkspaces(channelId), card.text, true)
+          if (target !== workspaceId) throw new Error('Unknown Slack thread')
+        } catch (error) {
+          if (error instanceof Error && error.message === 'Unknown Slack card') throw new Error('Unknown Slack thread')
+          throw error
+        }
+        if (!unchanged()) throw new Error('Slack is not available for this workspace')
       }
       const clean = neutralise(text)
       const buttons =
         options && 'buttons' in options ? options.buttons.map((b) => ({ ...b, label: neutralise(b.label) })) : undefined
-      const ts = buttons
-        ? await a.postMessage(channelId, clean, threadTs, buttons)
-        : await a.postMessage(channelId, clean, threadTs)
+      const firstReply = untracked ? { workspaceId, channelId, threadTs } : undefined
+      if (firstReply) firstCardReplies.add(firstReply)
+      let ts: string
+      try {
+        ts = buttons
+          ? await a.postMessage(channelId, clean, threadTs, buttons)
+          : await a.postMessage(channelId, clean, threadTs)
+      } finally {
+        if (firstReply) firstCardReplies.delete(firstReply)
+      }
       // The agent must not post the text again when only what follows failed.
       const posted = `; the text is posted (ts ${ts}), do not post it again`
       try {
+        if (getWorkspace(workspaceId)?.slackChannelId !== channelId) throw new Error('Slack channel changed')
         insertSlackMessage({
           channelId,
           ts,
@@ -1298,9 +1478,9 @@ export function readSlackThread(
   // Local history: readable while Slack is disabled or disconnected.
   const channelId = getWorkspace(workspaceId)?.slackChannelId
   if (!channelId) throw new Error('Slack is not available for this workspace')
-  if (!isTrackedThread(channelId, threadTs)) throw new Error('Unknown Slack thread')
+  if (!isTrackedThread(channelId, threadTs, workspaceId)) throw new Error('Unknown Slack thread')
   // Stored file URLs are bot-token download targets; never hand them to tool results.
-  return listSlackThread(channelId, threadTs, opts).map((r) => ({
+  return listSlackThread(channelId, threadTs, opts, workspaceId).map((r) => ({
     ...r,
     files: r.files.map((f) => ({ ...f, url: '' })),
   }))
@@ -1322,6 +1502,7 @@ async function replaceControls(row: SlackQuestionRow, line: string): Promise<voi
 
 /** The question message joins the stored thread, so replies in it are seen like any tracked thread. */
 function recordBotMessage(channelId: string, ts: string, threadTs: string, workspaceId: string, text: string): void {
+  if (getWorkspace(workspaceId)?.slackChannelId !== channelId) return
   insertSlackMessage({
     channelId,
     ts,
@@ -1401,7 +1582,12 @@ async function syncQuestions(workspaceId: string): Promise<void> {
   const key = { workspaceId, sessionId: head.agentSessionId, toolCallId: head.toolCallId }
   if (getSlackQuestion(key)) return
   const source = lastUserMessageSource(workspaceId, head.agentSessionId)
-  const threadTs = source?.kind === 'slack' && source.channelId === channelId ? source.threadTs : undefined
+  const threadTs =
+    source?.kind === 'slack' &&
+    source.channelId === channelId &&
+    (slackThreadOwner(channelId, source.threadTs) ?? workspaceId) === workspaceId
+      ? source.threadTs
+      : undefined
   if (ws.slackQuestionMirror === 'slack-conversation' && !threadTs) return
   await mirrorHead(a, key, head, channelId, threadTs)
 }

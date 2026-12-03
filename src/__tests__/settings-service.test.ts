@@ -314,7 +314,7 @@ describe('merged PR family setting', () => {
       }),
     )
     expect(getGlobalSettings()).toMatchObject({ cascadeOnPrMerged: value ?? true, autoPurgeOnPrMerged: false })
-    expect(JSON.parse(fs.readFileSync(settingsPath, 'utf8')).schemaVersion).toBe(78)
+    expect(JSON.parse(fs.readFileSync(settingsPath, 'utf8')).schemaVersion).toBe(SETTINGS_SCHEMA_VERSION)
   })
 })
 
@@ -3517,4 +3517,14 @@ it('validates and deduplicates slackAllowedUserIds on update', () => {
   const saved = updateGlobalSettings({ slackEnabled: true, slackAllowedUserIds: ['U012AB', 'U012AB', 'W0ABC'] })
   expect(saved.slackEnabled).toBe(true)
   expect(saved.slackAllowedUserIds).toEqual(['U012AB', 'W0ABC'])
+})
+
+it('requires explicit bot IDs for decision cards after upgrade and validates the whole list on update', () => {
+  const migrated = runSettingsMigrations({ schemaVersion: 78, global: { slackAllowedUserIds: ['UABC'] } })
+  expect(migrated.global).toMatchObject({ slackCardBotIds: [], slackAllowedUserIds: ['UABC'] })
+  expect(getGlobalSettings().slackCardBotIds).toEqual([])
+  expect(updateGlobalSettings({ slackCardBotIds: ['B123', 'B123'] }).slackCardBotIds).toEqual(['B123'])
+  expect(() => updateGlobalSettings({ slackCardBotIds: ['B123', 'UABC'] })).toThrow('Invalid Slack bot ID')
+  expect(getGlobalSettings().slackCardBotIds).toEqual(['B123'])
+  expect(updateGlobalSettings({ slackCardBotIds: [] }).slackCardBotIds).toEqual([])
 })

@@ -85,9 +85,9 @@ describe('slack message store', () => {
 
   it('listSlackThread returns the newest page oldest first and pages with before', () => {
     for (const ts of ['1.1', '2.1', '3.1']) store.insertSlackMessage(msg({ ts, threadTs: 'T', state: 'delivered' }))
-    expect(store.listSlackThread('C1', 'T', { limit: 2 }).map((r) => r.ts)).toEqual(['2.1', '3.1'])
-    expect(store.listSlackThread('C1', 'T', { limit: 2, before: '2.1' }).map((r) => r.ts)).toEqual(['1.1'])
-    expect(store.countThreadMessagesBefore('C1', 'T', '3.1')).toBe(2)
+    expect(store.listSlackThread('C1', 'T', { limit: 2 }, 'wsA').map((r) => r.ts)).toEqual(['2.1', '3.1'])
+    expect(store.listSlackThread('C1', 'T', { limit: 2, before: '2.1' }, 'wsA').map((r) => r.ts)).toEqual(['1.1'])
+    expect(store.countThreadMessagesBefore('C1', 'T', '3.1', 'wsA')).toBe(2)
   })
 
   it('reconcileSlackMessages turns dispatching into unknown and leaves queued', () => {
@@ -105,20 +105,35 @@ describe('slack message store', () => {
     expect(store.countQueuedSlackMessages('wsA')).toBe(0)
   })
 
-  it('links channels exclusively and clears history on unlink', () => {
+  it('shares a channel and preserves its other workspace’s filter, receipts and history on unlink', () => {
+    store.setWorkspaceSlackChannel('wsA', 'C1')
+    store.setWorkspaceSlackChannel('wsB', 'C1')
+    store.setSlackTriggerText('wsA', ' projet: alpha ')
+    store.setSlackTriggerText('wsB', 'projet: beta')
+    expect(store.listSlackChannelWorkspaces('C1')).toEqual([
+      { id: 'wsA', slackTriggerText: 'projet: alpha' },
+      { id: 'wsB', slackTriggerText: 'projet: beta' },
+    ])
+    store.insertSlackMessage(msg({ ts: '1.1', threadTs: 'TA' }))
+    store.insertSlackMessage(msg({ ts: '1.2', threadTs: 'TA', state: 'delivered' }))
+    store.insertSlackMessage(msg({ ts: '2.1', threadTs: 'TB', workspaceId: 'wsB', state: 'delivered' }))
+    expect(store.getSlackThreadWorkspaceId('C1', 'TA')).toBe('wsA')
+    expect(store.getSlackThreadWorkspaceId('C1', 'TB')).toBe('wsB')
+    expect(store.listSlackThread('C1', 'TB', { limit: 10 }, 'wsA')).toEqual([])
+    expect(store.countThreadMessagesBefore('C1', 'TB', '9', 'wsA')).toBe(0)
+    expect(store.isTrackedThread('C1', 'TB', 'wsA')).toBe(false)
+    expect(store.getSlackMessageState('C1', '2.1', 'wsA')).toBeUndefined()
     expect(store.setWorkspaceSlackChannel('wsA', 'C1')).toEqual([])
-    expect(store.getWorkspaceIdForSlackChannel('C1')).toBe('wsA')
-    expect(() => store.setWorkspaceSlackChannel('wsB', 'C1')).toThrow(
-      'Slack channel is already linked to another workspace',
-    )
-    store.insertSlackMessage(msg({ ts: '1.1', threadTs: 'T' }))
-    expect(store.setWorkspaceSlackChannel('wsA', 'C1')).toEqual([])
-    expect(store.countQueuedSlackMessages('wsA')).toBe(1)
-    const dropped = store.setWorkspaceSlackChannel('wsA', null)
-    expect(dropped.map((r) => r.ts)).toEqual(['1.1'])
-    expect(getDb().prepare("SELECT COUNT(*) AS n FROM slack_messages WHERE workspace_id='wsA'").get()).toEqual({ n: 0 })
-    expect(store.setWorkspaceSlackChannel('wsB', 'C1')).toEqual([])
-    expect(store.isTrackedThread('C1', 'T')).toBe(false)
+    expect(store.setWorkspaceSlackChannel('wsA', null).map((row) => row.ts)).toEqual(['1.1'])
+    expect(store.listSlackChannelWorkspaces('C1')).toEqual([{ id: 'wsB', slackTriggerText: 'projet: beta' }])
+    expect(store.listSlackReceipts('wsB')).toMatchObject([{ ts: '2.1', outcome: 'delivered' }])
+    expect(store.getSlackThreadWorkspaceId('C1', 'TA')).toBe('wsA')
+    expect(store.hasPriorSlackDelivery('C1', '1.2')).toBe(true)
+    expect(store.priorSlackDelivery('wsB', 'C1', '1.2')).toBeUndefined()
+    expect(store.listSlackThread('C1', 'TB', { limit: 1 }, 'wsB')).toHaveLength(1)
+    expect(() => store.setSlackTriggerText('wsA', 'x')).toThrow('Workspace has no linked Slack channel')
+    store.setWorkspaceSlackChannel('wsA', 'C2')
+    expect(store.listSlackChannelWorkspaces('C2')).toEqual([{ id: 'wsA', slackTriggerText: null }])
   })
 
   it('maps corrupt files JSON to an empty list instead of throwing', () => {
@@ -185,8 +200,10 @@ describe('slack message store', () => {
     const states = ['context', 'delivered', 'queued', 'dispatching', 'rejected', 'unknown'] as const
     for (const [i, state] of states.entries()) store.insertSlackMessage(msg({ ts: `1.${i}`, threadTs: 'T', state }))
     store.insertSlackMessage(msg({ ts: '1.6', threadTs: 'T', direction: 'out', state: 'sent' }))
-    expect(store.countThreadMessagesBefore('C1', 'T', '9')).toBe(3)
-    expect(store.countThreadMessagesBefore('C1', 'T', '9')).toBe(store.listSlackThread('C1', 'T', { limit: 50 }).length)
+    expect(store.countThreadMessagesBefore('C1', 'T', '9', 'wsA')).toBe(3)
+    expect(store.countThreadMessagesBefore('C1', 'T', '9', 'wsA')).toBe(
+      store.listSlackThread('C1', 'T', { limit: 50 }, 'wsA').length,
+    )
   })
 
   describe('buttons', () => {
@@ -315,10 +332,10 @@ describe('slack message store', () => {
       store.insertSlackMessage(bot())
       store.recordSlackClick(click({ state: 'rejected' }), '2.0', false)
       store.recordSlackClick(click({ ts: '3.1-U1' }), '2.0', true)
-      expect(store.countThreadMessagesBefore('C1', '1.0', '9')).toBe(1)
+      expect(store.countThreadMessagesBefore('C1', '1.0', '9', 'wsA')).toBe(1)
       store.setSlackMessageState('C1', '3.1-U1', 'wsA', 'queued', 'delivered')
-      expect(store.countThreadMessagesBefore('C1', '1.0', '9')).toBe(2)
-      expect(store.listSlackThread('C1', '1.0', { limit: 10 }).map((r) => r.text)).toEqual(['hi', 'Clicked: A'])
+      expect(store.countThreadMessagesBefore('C1', '1.0', '9', 'wsA')).toBe(2)
+      expect(store.listSlackThread('C1', '1.0', { limit: 10 }, 'wsA').map((r) => r.text)).toEqual(['hi', 'Clicked: A'])
     })
   })
 

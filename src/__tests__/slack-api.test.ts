@@ -106,6 +106,132 @@ it('reads only the linked message, including a reply after the thread root', asy
   expect(await api.readMessage('C1', '1.4', '1.2')).toBeNull()
 })
 
+const decisionCard = {
+  ts: '1.2',
+  subtype: 'bot_message',
+  bot_profile: { id: 'BCLAW', app_id: 'ACLAW' },
+  text: 'SERVICEV2-416',
+  blocks: [
+    { type: 'header', text: { type: 'plain_text', text: 'Décision requise' } },
+    { type: 'section', fields: [{ type: 'mrkdwn', text: 'SERVICEV2-416' }] },
+    { type: 'context', elements: [{ type: 'mrkdwn', text: 'Répondez dans le thread.' }] },
+  ],
+  attachments: [
+    {
+      blocks: [
+        {
+          type: 'actions',
+          elements: [
+            {
+              type: 'button',
+              text: { type: 'plain_text', text: 'Rattacher à TICKET-307' },
+              value: 'private value',
+              action_id: 'private action',
+            },
+            { type: 'button', text: { type: 'plain_text', text: 'Clore' } },
+            { type: 'button', text: { type: 'plain_text', text: 'Voir le ticket' }, url: 'https://private.example' },
+          ],
+        },
+      ],
+    },
+  ],
+}
+
+it('reads the displayed decision and button labels on the socket and from stored Slack history', async () => {
+  const { api, events } = await connected()
+  await listener()({
+    ack: vi.fn(),
+    type: 'events_api',
+    body: { event: { ...decisionCard, type: 'message', channel: 'C1' } },
+  })
+  web.conversations.history.mockResolvedValue({ messages: [decisionCard] })
+  const card = await api.readMessage('C1', decisionCard.ts, null)
+  expect(events).toEqual([card])
+  expect(card).toMatchObject({
+    bot_id: 'BCLAW',
+    app_id: 'ACLAW',
+    cardButtonLabels: ['Rattacher à TICKET-307', 'Clore'],
+    text: 'Décision requise\nSERVICEV2-416\nRépondez dans le thread.\nButtons: Rattacher à TICKET-307 · Clore',
+  })
+  expect(JSON.stringify(card)).not.toContain('private')
+})
+
+it('reads formatted decisions from rich text cards without a notification fallback', async () => {
+  const api = createSlackApi(creds)
+  web.conversations.history.mockResolvedValue({
+    messages: [
+      {
+        ...decisionCard,
+        text: '',
+        blocks: [
+          {
+            type: 'rich_text',
+            elements: [
+              {
+                type: 'rich_text_list',
+                elements: [
+                  {
+                    type: 'rich_text_section',
+                    elements: [
+                      { type: 'text', text: 'Rattacher ' },
+                      { type: 'link', url: 'https://private.example', text: 'TICKET-307' },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  })
+  const card = await api.readMessage('C1', decisionCard.ts, null)
+  expect(card?.text).toMatch(/^Rattacher TICKET-307\nButtons:/)
+  expect(card?.text).not.toContain('private')
+})
+
+it('bounds card text and keeps its available choices after a long section', async () => {
+  const api = createSlackApi(creds)
+  web.conversations.history.mockResolvedValue({
+    messages: [
+      {
+        ...decisionCard,
+        blocks: [{ type: 'section', text: { type: 'mrkdwn', text: 'x'.repeat(18_000) } }],
+      },
+    ],
+  })
+  const event = await api.readMessage('C1', decisionCard.ts, null)
+  expect(event?.text).toHaveLength(12_000)
+  expect(event?.text).toMatch(/Rattacher à TICKET-307 · Clore$/)
+})
+
+it('maps app updates with their original identity and drops changes of authorship', async () => {
+  const { events } = await connected()
+  const event = {
+    type: 'message',
+    subtype: 'message_changed',
+    channel: 'C1',
+    ts: '9.9',
+    previous_message: decisionCard,
+    message: { ...decisionCard, attachments: [], blocks: [], text: 'Rattaché' },
+  }
+  await listener()({ ack: vi.fn(), type: 'events_api', body: { event } })
+  expect(events).toHaveLength(1)
+  expect(events[0]).toMatchObject({
+    ts: '1.2',
+    bot_id: 'BCLAW',
+    previousMessage: { text: expect.stringContaining('Clore') },
+    text: 'Rattaché',
+  })
+  expect(events[0]).not.toHaveProperty('cardButtonLabels')
+  await listener()({
+    ack: vi.fn(),
+    type: 'events_api',
+    body: { event: { ...event, message: { ...event.message, bot_id: 'BOTHER' } } },
+  })
+  expect(events).toHaveLength(1)
+})
+
 it('resolves a bare reply link through its Slack permalink and checks the exact reply', async () => {
   const api = createSlackApi(creds)
   web.conversations.history.mockResolvedValue({ messages: [] })
@@ -137,6 +263,15 @@ describe('connect', () => {
     socketState.client?.emit('connected')
     socketState.client?.emit('disconnected')
     expect(conn).toEqual([true, false])
+  })
+
+  it('keeps auth.test bot and app ids to identify self-authored cards', async () => {
+    web.auth.test.mockResolvedValue({ user_id: 'UBOT', app_id: 'AKOBO', bot_id: 'BKOBO' })
+    expect(await createSlackApi(creds).connect(vi.fn(), vi.fn())).toMatchObject({
+      botId: 'BKOBO',
+      appId: 'AKOBO',
+      botUserId: 'UBOT',
+    })
   })
 
   it('acks the envelope before onEvent and maps the payload', async () => {

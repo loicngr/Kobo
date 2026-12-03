@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { classifyInbound, type InboundContext, type InboundEvent } from '../server/services/slack/slack-inbound.js'
+import {
+  classifyInbound,
+  type InboundContext,
+  type InboundEvent,
+  isExternalSlackBot,
+  selectSlackBotWorkspace,
+} from '../server/services/slack/slack-inbound.js'
 
 const BOT = 'UBOT'
 const mention = `<@${BOT}>`
@@ -12,6 +18,40 @@ function ctx(over: Partial<InboundContext> = {}): InboundContext {
 function ev(over: Partial<InboundEvent> = {}): InboundEvent {
   return { type: 'message', channel: 'C1', ts: '10.1', user: 'U1', text: `${mention} hello`, ...over }
 }
+
+describe('isExternalSlackBot', () => {
+  const identity = { botUserId: BOT, botId: 'BKOBO', appId: 'AKOBO', botName: 'Kōbō', teamName: 'Team' }
+  it.each([
+    [{ bot_id: 'BOTHER', user: undefined }, true],
+    [{ app_id: 'AOTHER', user: undefined }, true],
+    [{ bot_id: 'BOTHER', app_id: 'AKOBO' }, false],
+    [{ app_id: 'AOTHER', bot_id: 'BKOBO' }, false],
+    [{ bot_id: 'BOTHER', user: BOT }, false],
+    [{ user: 'U1' }, false],
+  ] as const)('compares every bot identity', (event, external) => {
+    expect(isExternalSlackBot(ev(event), identity)).toBe(external)
+  })
+  it('requires an identity that auth.test and the message both report', () => {
+    expect(isExternalSlackBot(ev({ bot_id: 'BOTHER', user: undefined }), { ...identity, botId: undefined })).toBe(false)
+  })
+})
+
+describe('selectSlackBotWorkspace', () => {
+  const alpha = { id: 'wsA', slackTriggerText: 'Projet: Alpha' }
+  const beta = { id: 'wsB', slackTriggerText: 'prOjeT: BETA' }
+  const fallback = { id: 'wsC', slackTriggerText: null }
+  it('routes plain messages and cards by a single case-insensitive literal match', () => {
+    expect(selectSlackBotWorkspace([beta, fallback, alpha], 'Ticket\nPROJET: ALPHA', false)).toBe('wsA')
+    expect(selectSlackBotWorkspace([alpha, fallback, beta], 'Projet: beta', true)).toBe('wsB')
+    expect(selectSlackBotWorkspace([alpha, beta, fallback], 'Projet: alpha et projet: beta', true)).toBeUndefined()
+    expect(selectSlackBotWorkspace([alpha], 'Projet: beta', true)).toBeUndefined()
+  })
+  it('leaves legacy button cards to a single unfiltered workspace and plain messages alone', () => {
+    expect(selectSlackBotWorkspace([alpha, fallback], 'Hello', true)).toBe('wsC')
+    expect(selectSlackBotWorkspace([fallback], 'Hello', false)).toBeUndefined()
+    expect(selectSlackBotWorkspace([fallback, { id: 'wsD', slackTriggerText: null }], 'Hello', true)).toBeUndefined()
+  })
+})
 
 describe('classifyInbound', () => {
   it('accepts only newly addressed edits from an allowed author', () => {

@@ -9,10 +9,9 @@
         :hint="error || $t('slack.channel.hint')"
         :error="!!error"
         :loading="loading || saving"
-        :disable="saving"
+        :disable="saving || savingTrigger"
         option-value="id"
         option-label="name"
-        option-disable="disabled"
         emit-value
         map-options
         clearable
@@ -27,13 +26,26 @@
           <q-item v-bind="itemProps">
             <q-item-section>
               <q-item-label>#{{ opt.name }}</q-item-label>
-              <q-item-label v-if="opt.disabled" caption>{{ $t('slack.channel.linkedElsewhere') }}</q-item-label>
+              <q-item-label v-if="opt.shared" caption>{{ $t('slack.channel.shared') }}</q-item-label>
             </q-item-section>
           </q-item>
         </template>
       </q-select>
     </q-item-section>
   </q-item>
+  <form v-if="settings.global.slackEnabled && slackChannelId" class="q-px-md q-py-sm" data-test="workspace-slack-trigger" @click.stop @submit.prevent="saveTrigger">
+    <q-input
+      v-model="triggerDraft"
+      :label="$t('slack.trigger.label')"
+      :hint="$t('slack.trigger.hint')"
+      :error="!!triggerError"
+      :error-message="triggerError"
+      :disable="saving || savingTrigger"
+      maxlength="250"
+      dense outlined
+    />
+    <q-btn type="submit" flat dense :label="$t('common.save')" :loading="savingTrigger" :disable="saving || !triggerChanged" />
+  </form>
   <q-item v-if="settings.global.slackEnabled && slackChannelId" data-test="workspace-slack-question-mirror">
     <q-item-section @click.stop>
       <q-select
@@ -97,6 +109,7 @@ import { slackOutcomeKey } from '../utils/slack-outcome'
 const props = defineProps<{
   workspaceId: string
   slackChannelId: string | null
+  slackTriggerText?: string | null
   slackQuestionMirror: SlackQuestionMirror
   open: boolean
 }>()
@@ -189,6 +202,48 @@ const saving = ref(false)
 const error = ref('')
 const savingMirror = ref(false)
 const mirrorError = ref('')
+const triggerDraft = ref('')
+const triggerError = ref('')
+const savingTrigger = ref(false)
+const triggerChanged = computed(() => triggerDraft.value.trim() !== (props.slackTriggerText ?? ''))
+let triggerRevision = 0
+let channelRevision = 0
+watch(
+  () => props.slackChannelId,
+  () => {
+    channelRevision++
+  },
+)
+watch(
+  () => [props.workspaceId, props.slackChannelId, props.slackTriggerText],
+  () => {
+    triggerRevision++
+    triggerDraft.value = props.slackTriggerText ?? ''
+    triggerError.value = ''
+  },
+  { immediate: true },
+)
+
+async function saveTrigger() {
+  const { workspaceId, slackChannelId } = props
+  if (!slackChannelId || saving.value || savingTrigger.value || !triggerChanged.value) return
+  const revision = triggerRevision
+  savingTrigger.value = true
+  triggerError.value = ''
+  try {
+    const slackTriggerText = await slack.setTriggerText(workspaceId, triggerDraft.value.trim() || null, slackChannelId)
+    if (revision === triggerRevision && props.workspaceId === workspaceId && props.slackChannelId === slackChannelId) {
+      workspaceStore.updateWorkspaceFromEvent(workspaceId, { slackTriggerText })
+      triggerDraft.value = slackTriggerText ?? ''
+    }
+  } catch {
+    if (revision === triggerRevision && props.workspaceId === workspaceId && props.slackChannelId === slackChannelId)
+      triggerError.value = t('slack.trigger.failed')
+  } finally {
+    savingTrigger.value = false
+  }
+}
+
 const mirrorOptions = computed(() => [
   { value: 'never', label: t('slack.questionMirror.never') },
   { value: 'slack-conversation', label: t('slack.questionMirror.slackConversation') },
@@ -200,16 +255,16 @@ const options = computed(() => {
   const list = channels.value.map((c) => ({
     id: c.id,
     name: c.name,
-    disabled: c.workspaceId !== null && c.workspaceId !== props.workspaceId,
+    shared: (c.workspaceIds ?? (c.workspaceId ? [c.workspaceId] : [])).some((id) => id !== props.workspaceId),
   }))
   // Keep the linked channel visible even before the list loads or when Slack is unreachable.
   if (current.value && !list.some((c) => c.id === current.value))
-    list.unshift({ id: current.value, name: current.value, disabled: false })
+    list.unshift({ id: current.value, name: current.value, shared: false })
   return list
 })
 
 function messageFor(err: unknown): string {
-  if (err instanceof ApiError && err.status === 409) return t('slack.channel.taken')
+  if (err instanceof ApiError && err.status === 409) return t('slack.channel.busy')
   if (err instanceof ApiError && err.status === 503) return t('slack.channel.notConnected')
   return t('slack.channel.failed')
 }
@@ -236,8 +291,14 @@ async function link(channelId: string | null) {
   saving.value = true
   error.value = ''
   try {
-    const slackChannelId = await slack.linkChannel(props.workspaceId, channelId)
-    workspaceStore.updateWorkspaceFromEvent(props.workspaceId, { slackChannelId })
+    const { workspaceId, slackChannelId: previous } = props
+    const revision = channelRevision
+    const slackChannelId = await slack.linkChannel(workspaceId, channelId)
+    if (revision !== channelRevision || workspaceId !== props.workspaceId) return
+    workspaceStore.updateWorkspaceFromEvent(workspaceId, {
+      slackChannelId,
+      ...(previous !== slackChannelId && props.slackChannelId === previous ? { slackTriggerText: null } : {}),
+    })
   } catch (err) {
     // The previous value stays: the selector is bound to the workspace, which is not changed on failure.
     error.value = messageFor(err)

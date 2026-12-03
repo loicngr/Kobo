@@ -11,6 +11,7 @@ import { initReviewReturnSchema } from './review-return-schema.js'
 import { initSearchSchema } from './search-schema.js'
 import { initSessionHandoffSchema } from './session-handoff-schema.js'
 import {
+  initSharedSlackChannels,
   initSlackButtonsSchema,
   initSlackDeliveryReceipts,
   initSlackIgnoredReceipts,
@@ -288,4 +289,5 @@ export function initSchema(db: Database.Database): void {
   initSlackQuestionsSchema(db)
   initWorkspaceNotificationPrefsSchema(db)
   initWorkspaceParentSchema(db)
+  initSharedSlackChannels(db)
 }

@@ -12,6 +12,7 @@ import {
   recoverSlackMention,
   restartSlack,
   setSlackQuestionMirror,
+  updateSlackTriggerText,
 } from '../services/slack/slack-service.js'
 import { getWorkspace } from '../services/workspace-service.js'
 import { WorkspaceLifecycleBusyError } from '../utils/workspace-lifecycle-guard.js'
@@ -88,9 +89,36 @@ app.put('/workspaces/:id/channel', async (c) => {
   } catch (err) {
     const message = err instanceof Error ? err.message : ''
     if (/^Workspace '.*' not found$/.test(message)) return c.json({ error: message }, 404)
-    if (message === 'Slack channel is already linked to another workspace') return c.json({ error: message }, 409)
     if (err instanceof WorkspaceLifecycleBusyError) return c.json({ error: err.message }, 409)
     return c.json({ error: 'Cannot link the Slack channel' }, 500)
+  }
+})
+
+app.put('/workspaces/:id/trigger-text', async (c) => {
+  const body = await c.req.json<{ text?: unknown; expectedChannelId?: unknown }>().catch(() => null)
+  const raw = body?.text
+  if (raw !== null && (typeof raw !== 'string' || raw.trim().length > 250))
+    return c.json({ error: 'Invalid Slack trigger text' }, 400)
+  const expectedChannelId = body?.expectedChannelId
+  if (
+    expectedChannelId !== undefined &&
+    (typeof expectedChannelId !== 'string' || !SLACK_CHANNEL_ID.test(expectedChannelId))
+  )
+    return c.json({ error: 'Invalid Slack channel ID' }, 400)
+  const slackTriggerText = raw?.trim() || null
+  try {
+    await updateSlackTriggerText(c.req.param('id'), slackTriggerText, expectedChannelId)
+    return c.json({ slackTriggerText })
+  } catch (err) {
+    const message = err instanceof Error ? err.message : ''
+    if (/^Workspace '.*' not found$/.test(message)) return c.json({ error: message }, 404)
+    if (
+      message === 'Workspace has no linked Slack channel' ||
+      message === 'Slack channel changed' ||
+      err instanceof WorkspaceLifecycleBusyError
+    )
+      return c.json({ error: message }, 409)
+    return c.json({ error: 'Cannot save the Slack trigger text' }, 500)
   }
 })
 

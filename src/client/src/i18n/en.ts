@@ -2934,6 +2934,9 @@ export default {
   'slack.credentialsSaved': 'Slack tokens saved',
   'slack.credentialsRemoved': 'Slack tokens removed',
   'slack.saveFailed': 'Could not save the Slack settings.',
+  'slack.cardBots': 'Bots allowed to send decision cards',
+  'slack.cardBotsHint':
+    'Enter bot IDs (B…), separated by commas. New cards with buttons from these bots can start the agent in linked channels.',
   'slack.allowedUsers': 'Allowed Slack members',
   'slack.allowedUsersHint': 'Search for a member by name or Slack ID.',
   'slack.membersUnavailable': 'Member list unavailable. You can enter a Slack ID.',
@@ -2945,8 +2948,7 @@ export default {
   'slack.status.disabled': 'Integration disabled',
   'slack.status.unavailable': 'Status unavailable',
   'slack.refreshStatus': 'Refresh the Slack status',
-  'slack.allowListEmpty':
-    'Nobody is allowed, so every Slack message and click is ignored. Add at least one member ID below and save the list.',
+  'slack.allowListEmpty': 'To receive messages or button clicks from people, add their Slack member IDs below.',
   'slack.recover.title': 'Recover a missed mention',
   'slack.recover.link': 'Slack message link',
   'slack.recover.submit': 'Recover mention',
@@ -3006,9 +3008,13 @@ export default {
     'Messages sent while Kōbō is offline are lost: if a message gets no eyes reaction, send it again. Everyone on the allow-list can drive the agent with the permissions of the workspace. Run only one Kōbō instance per Slack app.',
   'slack.channel.label': 'Slack channel',
   'slack.channel.hint':
-    'Messages in this channel are sent to the agent. Unlinking or changing the channel deletes the stored Slack messages of this workspace.',
-  'slack.channel.linkedElsewhere': 'Linked to another workspace',
-  'slack.channel.taken': 'This channel is already linked to another workspace, or the workspace is busy.',
+    'Several workspaces can share a channel. Changing or unlinking it clears this workspace’s filter and stored Slack messages.',
+  'slack.channel.shared': 'Also linked to another workspace',
+  'slack.channel.busy': 'This workspace is busy. Try again shortly.',
+  'slack.trigger.label': 'Bot trigger text',
+  'slack.trigger.hint':
+    'New messages from allowed bots containing this text trigger this workspace, even without buttons. Matching ignores case. Leave blank for decision cards.',
+  'slack.trigger.failed': 'Could not save the trigger text.',
   'slack.channel.notConnected': 'Slack is not connected. Check the integration settings.',
   'slack.channel.failed': 'Could not update the Slack channel.',
   'slack.questionMirror.label': 'Mirror blocking questions',

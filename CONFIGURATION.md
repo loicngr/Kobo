@@ -2657,7 +2657,7 @@ When Sentry is active, the workspace description field becomes optional; the ext
 
 ## Slack integration
 
-Links a Slack channel to a workspace so a person can drive its agent from Slack. A mention of the bot, or a reply inside a thread the bot already tracks, becomes a normal chat message in the workspace; the agent can answer in the thread through two MCP tools. It uses Slack Socket Mode (an outbound WebSocket opened by Kōbō), so no public URL, tunnel or inbound firewall rule is needed.
+Links a Slack channel to a workspace so a person can drive its agent from Slack. A mention of the bot, or a reply inside a thread the bot already tracks, becomes a normal chat message in the workspace; the agent can answer in the thread through its managed Slack tools. It uses Slack Socket Mode (an outbound WebSocket opened by Kōbō), so no public URL, tunnel or inbound firewall rule is needed.
 
 Enable it in **Settings → Slack**. The same tab holds a setup guide that follows the steps below. Disabling the integration keeps the stored tokens, the allow-list and existing channel links, but disconnects from Slack and ignores inbound messages. Kōbō uses the official `@slack/socket-mode` and `@slack/web-api` packages.
 
@@ -2721,7 +2721,7 @@ In **Settings → Integrations → Slack**, enable compaction notices to post on
 3. **Install the app.** In **Install App**, install it to the workspace. If installs need approval, wait for an admin. Copy the **Bot User OAuth Token** (`xoxb-…`). Leave token rotation and PKCE off.
 4. **Paste both tokens** in **Settings → Slack**, save them and enable the integration. The status line shows the bot and team names once connected.
 5. **Allow yourself.** Select your name under **Allowed Slack members** and save. You can also enter your Slack member ID if the directory is unavailable.
-6. **Invite the bot and link a channel.** Run `/invite @Kobo` in each channel to listen to, then pick that channel in the workspace configuration menu. A channel belongs to at most one workspace.
+6. **Invite the bot and link a channel.** Run `/invite @Kobo` in each channel to listen to, then pick that channel in the workspace configuration menu. Several workspaces can select the same channel. Each workspace has its own optional bot-message text filter.
 
 ### Tokens and settings
 
@@ -2753,11 +2753,21 @@ Messages the bot posts are stored with direction `out` and state `sent`.
 - Before dispatching, Kōbō claims the row with a compare-and-set, so a message rejected meanwhile (unlinked channel, archive) is never delivered afterwards.
 - Reading the reactions: `eyes` means delivered; `hourglass_flowing_sand` means queued and still pending; no reaction at all means Kōbō did not receive the message or did not accept it (not connected, sender not on the allow-list, channel not linked). Check the status in Settings and send it again.
 - Delivered messages reflect workspace status on the 15-second tick: 👀 received or executing, 🤔 brainstorming, 📦 compacting context, ❓ waiting for your answer, ✅ idle or completed, ⚠️ error, and 🚫 quota reached. A state change replaces the bot’s previous reaction. Tracking starts after the first tick of age and ends on idle, completion, error or quota. It covers the latest 200 delivered messages per workspace in memory; stopping the integration leaves their last reactions in place. Button clicks and answers to mirrored questions keep their own acknowledgement rules. For auto-loop, status describes the workspace; an instruction may still be waiting for its iteration.
-- The Slack status card in Settings shows a warning when the integration is enabled with an empty allow-list, and a line describing the last message or click addressed to Kōbō since it started: a message that mentions the bot or is posted in a thread Kōbō tracks, or a click on a Kōbō button or question control. Other channel traffic (chatter without a mention, joins, edits, other bots, the bot's own posts) does not change it. The line says delivered, queued, refused, delivery uncertain (could not be confirmed and was not retried), or ignored with the reason (author not on the allow-list, channel not linked, a mention with no text or file, or a click on an unknown or closed message). A queued message updates the line when it is later delivered, refused or expires, keeping its time. Only the time, the outcome and the reason are exposed, in memory; no user, channel or text. Refresh it with the button next to the status.
+- The Slack status card in Settings shows a warning when the integration is enabled with an empty allow-list, and a line describing the last message or click addressed to Kōbō since it started: an authorized app’s new decision card, a message that mentions the bot or is posted in a thread Kōbō tracks, or a click on a Kōbō button or question control. Other channel traffic (chatter without a mention, joins and the bot's own posts) does not change it. The line says delivered, queued, refused, delivery uncertain (could not be confirmed and was not retried), or ignored with the reason (author not on the allow-list, channel not linked, a mention with no text or file, or a click on an unknown or closed message). A queued message updates the line when it is later delivered, refused or expires, keeping its time. Only the time, the outcome and the reason are exposed, in memory; no user, channel or text. Refresh it with the button next to the status.
 
 ### Attachments
 
 Files shared with the message follow the same policy as chat attachments (supported formats, 10 files, 50 MiB each and in total; see [Attachments in workspace chat](#attachments-in-workspace-chat)). Files are filtered on their Slack metadata before any download. A file whose download fails three times in a row is skipped. Skipped files are named to the agent and in one notice in the thread, so nothing disappears silently.
+
+### Decision cards from another Slack app
+
+Link the channel to a workspace. In **Settings → Slack**, add the originating bot's Slack bot ID (`B…`) to the authorized card bots. To find the ID, give the agent the permalink of an existing decision card in the linked channel and ask it to read the card with `slack_read_card` and report its `bot_id`. The list starts empty and applies to all linked channels.
+
+In each linked workspace’s Slack configuration, enter a literal text filter if it should receive only matching messages. Choose a distinct phrase for each workspace sharing the channel. A new top-level message from an authorized bot containing the filter text (case-insensitive) enters the matching workspace’s agent queue, even without buttons or an @mention. Replies stay with the workspace that owns the thread.
+
+If several filters match, no workspace starts. If no filter matches, a decision card goes to the only workspace with an empty filter, if one exists. A plain bot message requires a matching filter. Existing links start with an empty filter. Changing channels clears the filter for that workspace. Configure the workspace instructions with the decisions the agent may make. For example, a workspace can compare the service and ticket described by OpenClawDev and reply **Rattacher à TICKET-307** in the card's thread. The receiving app must accept text replies from Kōbō's bot and apply the decision. A successful post confirms submission. A reply from the originating app can confirm the outcome.
+
+Thread replies from other apps are available as context in tracked threads. They do not start an agent turn or answer a pending human approval. For a card posted before linking the channel, give the agent its Slack permalink and ask it to handle that specific card.
 
 ### Thread context
 
@@ -2765,10 +2775,11 @@ When a message mentions the bot from inside an existing thread that Kōbō is no
 
 ### Agent tools
 
-Three MCP tools, `slack_post_message`, `slack_close_buttons` and `slack_read_thread`, are listed for every workspace-bound managed launch. When no channel is linked, or the thread is unknown, the call is refused (`Slack is not available for this workspace` for posting without a link, `Unknown Slack thread` for an unknown thread) rather than the tool being hidden:
+Four MCP tools, `slack_post_message`, `slack_close_buttons`, `slack_read_card` and `slack_read_thread`, are listed for every workspace-bound managed launch. When no channel is linked, or the thread is unknown, the call is refused (`Slack is not available for this workspace` for posting without a link, `Unknown Slack thread` for an unknown thread) rather than the tool being hidden:
 
 - `slack_post_message` posts `text` (up to 12000 characters) to the linked channel, optionally in a thread (`thread_ts`). `@channel`, `@here` and `@everyone` are neutralised, so an agent cannot mass-ping. Optional `buttons` (1 to 5, each a unique plain-text `label` of 1 to 75 characters and an optional `style` `primary` or `danger`) and `multiple` (default false, only with `buttons`) turn the post into a question with fixed answers (see [Buttons](#buttons)). Optional `files` (1 to 5 paths relative to the worktree root, 20 MiB each and 50 MiB together, not combined with `buttons`) are uploaded into the thread of the posted message once the text is posted, and the result gives the number uploaded. A path that leaves the worktree, including through a symlink, is refused as not found. An empty file is refused before anything is posted. When an upload fails, or Slack stops during an upload (the file in flight is abandoned at once), the text stays posted, nothing is retried, and the error says how many files were sent and gives the `ts` of the posted text so the agent does not post it again; a missing `files:write` scope gets its own error, with the same `ts`. If the workspace channel is unlinked or changed while the files are read, nothing is posted. An upload abandoned after its 120-second limit cannot be cancelled and may still appear in the thread afterwards, so check the thread before sending the same file again. Uploading needs the bot scope `files:write`.
 - `slack_close_buttons` closes the buttons of a message the agent posted with buttons (`message_ts`, optional `note`); see Buttons below.
+- `slack_read_card` reads the current visible text, choices and bot ID of a decision card from its parent permalink or timestamp.
 - `slack_read_thread` reads stored messages of a thread (`thread_ts`, `limit` 1-50, optional `before`; each message shows its `ts`, and a bot message posted with buttons shows `buttons: "open"` or `"closed"`, so an agent that lost a `ts` can find it): delivered messages, the bot's posts and context rows. Messages still queued, refused or with an uncertain delivery are left out. It reads Kōbō's local store, so it works while Slack is disconnected.
 
 The `get_workspace` MCP tool returns the workspace's linked Slack channel id to internal and external MCP clients, like its sprint id. Tokens, the allow-list and the link action are not exposed to any MCP client.
@@ -2821,7 +2832,7 @@ What cannot be verified without a real Slack workspace: the rendering of checkbo
 
 ### Unlinking, archiving and deletion
 
-Unlinking or re-linking a channel deletes that channel's stored Slack messages and rejects its queued ones. Archiving a workspace keeps the link but rejects inbound messages. Deleting a workspace cascades its stored messages.
+Unlinking or re-linking a channel deletes only that workspace’s stored Slack messages and rejects its queued ones. Kōbō retains the workspace, channel and thread identifiers so replies to its existing threads cannot start another linked workspace. Archiving a workspace keeps the link but rejects inbound messages. Deleting a workspace cascades its stored messages.
 
 ### Limits
 

@@ -334,6 +334,8 @@ export interface GlobalSettings {
   slackNotifyErrors: boolean
   /** Slack member IDs allowed to talk to agents. */
   slackAllowedUserIds: string[]
+  /** Slack bots whose new decision cards can start work in linked channels. */
+  slackCardBotIds: string[]
   /** Prefills "Additional instructions" each time the manual review dialog opens. */
   reviewDefaultInstructions?: string
   showProgressBars: boolean
@@ -1419,7 +1421,7 @@ const settingsMigrations: SettingsMigration[] = [
     name: 'slack-integration-settings',
     migrate: ({ global }) => {
       global.slackEnabled = global.slackEnabled === true
-      global.slackAllowedUserIds = normalizeSlackUserIds(global.slackAllowedUserIds)
+      global.slackAllowedUserIds = normalizeSlackIds(global.slackAllowedUserIds)
     },
   },
   {
@@ -1465,9 +1467,17 @@ const settingsMigrations: SettingsMigration[] = [
       if (typeof global.cascadeOnPrMerged !== 'boolean') global.cascadeOnPrMerged = true
     },
   },
+  {
+    version: 79,
+    name: 'slack-card-bot-allow-list',
+    migrate: ({ global }) => {
+      global.slackCardBotIds = []
+    },
+  },
 ]
 
 const SLACK_MEMBER_ID = /^[UW][A-Z0-9]{2,}$/
+const SLACK_BOT_ID = /^B[A-Z0-9]{2,}$/
 
 /** Thrown for a rejected Slack setting; the settings route maps it to 400. */
 export class InvalidSlackSettingsError extends Error {
@@ -1478,23 +1488,21 @@ export class InvalidSlackSettingsError extends Error {
 }
 
 /** Strict: rejects the whole update on the first bad entry (named in the message). */
-function parseSlackUserIds(value: unknown): string[] {
-  if (!Array.isArray(value)) throw new InvalidSlackSettingsError('Invalid Slack member IDs: expected an array')
+function parseSlackIds(value: unknown, pattern: RegExp, kind: string): string[] {
+  if (!Array.isArray(value)) throw new InvalidSlackSettingsError(`Invalid Slack ${kind} IDs: expected an array`)
   const ids = [...new Set(value)]
   for (const id of ids) {
-    if (typeof id !== 'string' || !SLACK_MEMBER_ID.test(id))
-      throw new InvalidSlackSettingsError(`Invalid Slack member ID: ${String(id)}`)
+    if (typeof id !== 'string' || !pattern.test(id))
+      throw new InvalidSlackSettingsError(`Invalid Slack ${kind} ID: ${String(id)}`)
   }
-  if (ids.length > 200) throw new InvalidSlackSettingsError('Too many Slack member IDs (max 200)')
+  if (ids.length > 200) throw new InvalidSlackSettingsError(`Too many Slack ${kind} IDs (max 200)`)
   return ids as string[]
 }
 
 /** Lenient: for stored data, drops anything malformed instead of failing the load. */
-function normalizeSlackUserIds(value: unknown): string[] {
+function normalizeSlackIds(value: unknown, pattern = SLACK_MEMBER_ID): string[] {
   if (!Array.isArray(value)) return []
-  return [...new Set(value)]
-    .filter((id): id is string => typeof id === 'string' && SLACK_MEMBER_ID.test(id))
-    .slice(0, 200)
+  return [...new Set(value)].filter((id): id is string => typeof id === 'string' && pattern.test(id)).slice(0, 200)
 }
 
 /** Current settings schema version — always equals the highest migration version. */
@@ -1595,6 +1603,7 @@ function defaultSettings(): Settings {
       slackNotifyCompaction: false,
       slackNotifyErrors: false,
       slackAllowedUserIds: [],
+      slackCardBotIds: [],
       reviewDefaultInstructions: '',
       showProgressBars: true,
       stopDevServersOnShutdown: true,
@@ -1763,7 +1772,8 @@ export function runSettingsMigrations(raw: Record<string, unknown>): Settings {
   current.global.slackEnabled = current.global.slackEnabled === true
   current.global.slackNotifyCompaction = current.global.slackNotifyCompaction === true
   current.global.slackNotifyErrors = current.global.slackNotifyErrors === true
-  current.global.slackAllowedUserIds = normalizeSlackUserIds(current.global.slackAllowedUserIds)
+  current.global.slackAllowedUserIds = normalizeSlackIds(current.global.slackAllowedUserIds)
+  current.global.slackCardBotIds = normalizeSlackIds(current.global.slackCardBotIds, SLACK_BOT_ID)
   current.global.memoryLimits = resolveMemoryLimits(current.global.memoryLimits)
   if (typeof current.global.forceImmediateMessages !== 'boolean') current.global.forceImmediateMessages = false
   if (typeof current.global.showProgressBars !== 'boolean') current.global.showProgressBars = true
@@ -2219,7 +2229,9 @@ export function updateGlobalSettings(input: Partial<GlobalSettings>): GlobalSett
   if ('slackNotifyCompaction' in data && typeof data.slackNotifyCompaction !== 'boolean')
     delete data.slackNotifyCompaction
   if ('slackNotifyErrors' in data && typeof data.slackNotifyErrors !== 'boolean') delete data.slackNotifyErrors
-  if ('slackAllowedUserIds' in data) data.slackAllowedUserIds = parseSlackUserIds(data.slackAllowedUserIds)
+  if ('slackAllowedUserIds' in data)
+    data.slackAllowedUserIds = parseSlackIds(data.slackAllowedUserIds, SLACK_MEMBER_ID, 'member')
+  if ('slackCardBotIds' in data) data.slackCardBotIds = parseSlackIds(data.slackCardBotIds, SLACK_BOT_ID, 'bot')
   if ('agentWorkspaceLifecycleEnabled' in data && typeof data.agentWorkspaceLifecycleEnabled !== 'boolean') {
     delete (data as Record<string, unknown>).agentWorkspaceLifecycleEnabled
   }
@@ -2305,6 +2317,7 @@ export function updateGlobalSettings(input: Partial<GlobalSettings>): GlobalSett
     'slackNotifyCompaction',
     'slackNotifyErrors',
     'slackAllowedUserIds',
+    'slackCardBotIds',
     'reviewDefaultInstructions',
     'showProgressBars',
     'stopDevServersOnShutdown',

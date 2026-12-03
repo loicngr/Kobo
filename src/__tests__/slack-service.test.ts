@@ -104,6 +104,78 @@ const posts = (calls: Call[]) => calls.filter((c) => c.fn === 'postMessage').map
 const reactions = (calls: Call[], fn: 'addReaction' | 'removeReaction') =>
   calls.filter((c) => c.fn === fn).map((c) => c.args)
 
+it('delivers only new decision cards of an authorized bot once in its linked channel', async () => {
+  const { api, calls } = fakeApi({
+    connect: async () => ({ botId: 'BKOBO', botUserId: 'UBOT', botName: 'Kōbō', teamName: 'test' }),
+  })
+  await start(api)
+  const card: InboundEvent = {
+    type: 'message',
+    subtype: 'bot_message',
+    channel: 'C1',
+    bot_id: 'BOPENCLAW',
+    ts: '1731500000.000123',
+    text: 'SERVICEV2-416 — Rattacher à TICKET-307',
+    cardButtonLabels: ['Rattacher à TICKET-307'],
+  }
+  await svc.handleSlackEvent(card)
+  settings.slackCardBotIds = ['BOPENCLAW', 'BKOBO']
+  await svc.handleSlackEvent({ ...card, bot_id: 'BKOBO' })
+  await svc.handleSlackEvent({ ...card, previousMessage: { text: 'earlier', hasFiles: false } })
+  await svc.handleSlackEvent({ ...card, channel: 'C2' })
+  await svc.handleSlackEvent({ ...card, thread_ts: '1731400000.000456' })
+  await svc.handleSlackEvent({ ...card, cardButtonLabels: undefined })
+  expect(deliver).not.toHaveBeenCalled()
+  await svc.handleSlackEvent(card)
+  await svc.handleSlackEvent(card)
+  expect(deliver).toHaveBeenCalledTimes(1)
+  expect(deliver.mock.calls[0]?.[1]).toMatchObject({
+    source: { userId: 'BOPENCLAW', threadTs: card.ts },
+    content: expect.stringContaining(card.text!),
+  })
+  expect(posts(calls)).toHaveLength(0)
+})
+
+it('rejects a queued bot card after its operator grant is revoked', async () => {
+  const { api } = fakeApi()
+  await start(api)
+  settings.slackCardBotIds = ['BOPENCLAW']
+  deliver.mockRejectedValueOnce(new Error('busy'))
+  const card = mention({ text: 'A decision', bot_id: 'BOPENCLAW', cardButtonLabels: ['Apply'] })
+  await svc.handleSlackEvent(card)
+  expect(rows()[0]?.state).toBe('queued')
+  settings.slackCardBotIds = []
+  await svc.drainSlackQueue('wsA')
+  expect(rows()[0]?.state).toBe('rejected')
+  expect(deliver).toHaveBeenCalledTimes(1)
+})
+
+it('keeps external bot acknowledgements in the tracked thread as context without dispatching', async () => {
+  const { api, calls } = fakeApi({
+    connect: async () => ({ botId: 'BKOBO', botUserId: 'UBOT', botName: 'Kōbō', teamName: 'test' }),
+  })
+  await start(api)
+  const { ts: threadTs } = await svc.postSlackFromAgent('wsA', 'Test')
+  const event: InboundEvent = {
+    type: 'message',
+    subtype: 'bot_message',
+    channel: 'C1',
+    bot_id: 'BOTHER',
+    ts: '1731600001.000001',
+    thread_ts: threadTs,
+    text: 'Rattachement confirmé',
+  }
+  await svc.handleSlackEvent(event)
+  await svc.handleSlackEvent(event)
+  await svc.handleSlackEvent({ ...event, bot_id: 'BKOBO', ts: '1731600002.000001' })
+  await svc.handleSlackEvent({ ...event, thread_ts: '1731400000.000001', ts: '1731600003.000001' })
+  expect(rows("state='context'")).toEqual([
+    expect.objectContaining({ ts: event.ts, text: event.text, thread_ts: threadTs }),
+  ])
+  expect(deliver).not.toHaveBeenCalled()
+  expect(posts(calls)).toHaveLength(1)
+})
+
 function mention(over: Partial<InboundEvent> = {}): InboundEvent {
   return { type: 'message', channel: 'C1', ts: '1731500000.000100', user: 'U1', text: '<@UBOT> hello there', ...over }
 }
@@ -153,6 +225,78 @@ afterEach(async () => {
   const { closeDb } = await import('../server/db/index.js')
   closeDb()
   fs.rmSync(tmpDir, { recursive: true, force: true })
+})
+
+describe('shared Slack channel routing', () => {
+  async function share() {
+    const { api, calls } = fakeApi()
+    await start(api)
+    await svc.linkSlackChannel('wsB', 'C1')
+    store.setSlackTriggerText('wsA', 'projet: alpha')
+    store.setSlackTriggerText('wsB', 'projet: beta')
+    settings.slackCardBotIds = ['BOPEN']
+    return calls
+  }
+
+  it('routes bot roots, replies, manual recovery and clicks to their own workspace', async () => {
+    const calls = await share()
+    const first = mention({ bot_id: 'BOPEN', user: 'UOPEN', text: 'Projet: BETA' })
+    const second = { ...first, ts: '1731500001.000010', text: 'Projet: ALPHA' }
+    await svc.handleSlackEvent(first)
+    await svc.handleSlackEvent(second)
+    await svc.handleSlackEvent(first)
+    await svc.handleSlackEvent({ ...first, ts: '1731500002.000010', text: 'projet: alpha & projet: beta' })
+    await svc.handleSlackEvent({ ...second, ts: '1731500003.000010', bot_id: 'BOTHER' })
+    await svc.handleSlackEvent(mention({ ts: '1731500004.000010' }))
+    expect(deliver.mock.calls.map(([id]) => id)).toEqual(['wsB', 'wsA'])
+    expect(posts(calls)).toEqual([])
+
+    const reply = mention({ ts: '1731500005.000010', thread_ts: first.ts, text: 'projet: alpha' })
+    await svc.handleSlackEvent(reply)
+    const link = `https://acme.slack.com/archives/C1/p1731500005000010?thread_ts=${first.ts}`
+    expect(await svc.recoverSlackMention('wsA', link)).toBe('wrongChannel')
+    expect(await svc.recoverSlackMention('wsB', link)).toBe('alreadyDelivered')
+
+    const { ts } = await svc.postSlackFromAgent('wsB', 'Review', first.ts, {
+      buttons: [{ label: 'Done' }],
+      multiple: false,
+    })
+    await svc.handleSlackClick({ channel: 'C1', messageTs: ts, user: 'U1', actionTs: '1731700000.000010', index: 0 })
+    expect(deliver.mock.calls.map(([id]) => id)).toEqual(['wsB', 'wsA', 'wsB', 'wsB'])
+  })
+
+  it('does not replay a delivered Slack event in another workspace after unlinking its original owner', async () => {
+    await share()
+    const event = mention({ bot_id: 'BOPEN', text: 'projet: alpha' })
+    await svc.handleSlackEvent(event)
+    await svc.linkSlackChannel('wsA', null)
+    store.setSlackTriggerText('wsB', 'projet: alpha')
+    await svc.handleSlackEvent(event)
+    await svc.handleSlackEvent(mention({ ts: '1731500001.000010', thread_ts: event.ts }))
+    expect(deliver.mock.calls.map(([id]) => id)).toEqual(['wsA'])
+    expect(store.getSlackThreadWorkspaceId('C1', event.ts)).toBe('wsA')
+  })
+
+  it('retains the owner of an outbound thread without an inbound receipt after unlinking', async () => {
+    await share()
+    const { ts } = await svc.postSlackFromAgent('wsA', 'Question A')
+    await svc.linkSlackChannel('wsA', null)
+    await svc.handleSlackEvent(mention({ thread_ts: ts }))
+    expect(deliver).not.toHaveBeenCalled()
+  })
+
+  it('checks a changed match before a queued delivery can reach its agent', async () => {
+    const calls = await share()
+    const gate = gatedDeliver()
+    const dispatch = svc.handleSlackEvent(mention({ bot_id: 'BOPEN', text: 'projet: alpha' }))
+    await vi.waitFor(() => expect(deliver).toHaveBeenCalledOnce())
+    store.setSlackTriggerText('wsB', 'ALPHA')
+    gate.release()
+    await dispatch
+    expect(gate.reached()).toBe(false)
+    expect(rows()[0]?.state).toBe('rejected')
+    expect(reactions(calls, 'removeReaction')).toContainEqual(['C1', mention().ts, 'hourglass_flowing_sand'])
+  })
 })
 
 describe('manual Slack mention recovery', () => {
@@ -540,7 +684,7 @@ describe('slack service inbound delivery', () => {
       attachments: [expect.objectContaining({ name: 'shot.png' })],
     })
     expect(reactions(calls, 'addReaction').every((r) => !String(r[1]).endsWith(':files'))).toBe(true)
-    const thread = store.listSlackThread('C1', event.thread_ts!, { limit: 10 })
+    const thread = store.listSlackThread('C1', event.thread_ts!, { limit: 10 }, 'wsA')
     expect(thread).toHaveLength(1)
     expect(thread[0]!.files).toEqual([png])
     expect(store.listSlackReceipts('wsA')).toHaveLength(1)
@@ -593,7 +737,7 @@ describe('slack service inbound delivery', () => {
     expect(content).not.toContain('root text')
     expect(content).not.toContain('second text')
     // context files are stored as names only
-    const ctx = store.listSlackThread('C1', '1731500000.000100', { limit: 10 })[1]!
+    const ctx = store.listSlackThread('C1', '1731500000.000100', { limit: 10 }, 'wsA')[1]!
     expect(ctx.files.map((f) => [f.name, f.url])).toEqual([['shot.png', '']])
   })
 
@@ -649,6 +793,7 @@ describe('slack service inbound delivery', () => {
     expect(broadcastAll).toHaveBeenCalledWith('workspace:slack-channel-updated', {
       workspaceId: 'wsA',
       slackChannelId: null,
+      slackTriggerText: null,
     })
     deliver.mockClear()
     await svc.linkSlackChannel('wsB', 'C1')
@@ -1038,6 +1183,87 @@ describe('slack service final review fixes', () => {
 })
 
 describe('slack service outbound', () => {
+  it('keeps historical cards, replies and thread reads within the matching workspace on a shared channel', async () => {
+    const ts = '1731500000.000100'
+    const card = mention({ ts, user: 'UAPP', bot_id: 'BAPP', text: 'Projet: Alpha', cardButtonLabels: ['Attach'] })
+    const { api, calls } = fakeApi({ readMessage: async () => card })
+    await start(api)
+    await svc.linkSlackChannel('wsB', 'C1')
+    await svc.updateSlackTriggerText('wsA', 'projet: alpha', 'C1')
+    await svc.updateSlackTriggerText('wsB', 'projet: beta', 'C1')
+    await expect(svc.updateSlackTriggerText('wsB', null, 'C2')).rejects.toThrow('Slack channel changed')
+    expect((await svc.listSlackChannels()).find((channel) => channel.id === 'C1')).toMatchObject({
+      workspaceIds: ['wsA', 'wsB'],
+      workspaceId: null,
+    })
+    await expect(svc.readSlackCard('wsB', ts)).rejects.toThrow('Unknown Slack card')
+    await expect(svc.postSlackFromAgent('wsB', 'wrong workspace', ts)).rejects.toThrow('Unknown Slack thread')
+    await svc.postSlackFromAgent('wsA', 'Attach', ts)
+    expect(posts(calls)).toEqual([['C1', 'Attach', ts]])
+    expect(() => svc.readSlackThread('wsB', ts, { limit: 10 })).toThrow('Unknown Slack thread')
+    await svc.updateSlackTriggerText('wsB', 'alpha')
+    await expect(svc.postSlackFromAgent('wsB', 'hijack', ts)).rejects.toThrow('Unknown Slack thread')
+    expect(svc.readSlackThread('wsA', ts, { limit: 10 })).toHaveLength(1)
+  })
+
+  it('reads an older external decision card by permalink and replies in its original thread', async () => {
+    const ts = '1731500000.000100'
+    const card = mention({
+      ts,
+      user: 'UAPP',
+      bot_id: 'BAPP',
+      text: 'Which ticket?',
+      cardButtonLabels: ['Attach', 'Close'],
+    })
+    const { api, calls } = fakeApi({
+      readMessage: async () => card,
+      postMessage: async () => {
+        await svc.handleSlackEvent({ ...card, ts: '1731500000.000300', thread_ts: ts, text: 'Attached' })
+        return '1731500000.000200'
+      },
+    })
+    await start(api)
+    const link = 'https://acme.slack.com/archives/C1/p1731500000000100'
+    await expect(svc.readSlackCard('wsA', link.replace('C1', 'C2'))).rejects.toThrow('linked channel')
+    await expect(svc.readSlackCard('wsA', link.replace('acme', 'foreign'))).rejects.toThrow('linked channel')
+    await expect(svc.readSlackCard('wsA', `${link}?thread_ts=1731500000.000001`)).rejects.toThrow('parent')
+    expect(calls.filter((c) => c.fn === 'readMessage')).toHaveLength(0)
+    const result = await svc.readSlackCard('wsA', link)
+    expect(result).toMatchObject({ marker: 'context', thread_ts: ts, text: card.text, choices: ['Attach', 'Close'] })
+    expect(rows()).toEqual([])
+    await svc.postSlackFromAgent('wsA', 'Attach', result.thread_ts)
+    expect(posts(calls)).toEqual([['C1', 'Attach', ts]])
+    expect(svc.readSlackThread('wsA', ts, { limit: 10 }).map((row) => [row.state, row.text])).toEqual([
+      ['sent', 'Attach'],
+      ['context', 'Attached'],
+    ])
+    expect(deliver).not.toHaveBeenCalled()
+  })
+
+  it('rechecks the linked workspace after fetching a card and refuses a reply if it changed', async () => {
+    const ts = '1731500000.000100'
+    const { api, calls } = fakeApi({
+      readMessage: async () => {
+        getDb().prepare("UPDATE workspaces SET slack_channel_id=NULL WHERE id='wsA'").run()
+        return mention({ ts, user: 'UAPP', bot_id: 'BAPP', cardButtonLabels: ['Close'] })
+      },
+    })
+    await start(api)
+    await expect(svc.postSlackFromAgent('wsA', 'Close', ts)).rejects.toThrow('not available')
+    expect(posts(calls)).toEqual([])
+  })
+
+  it.each([
+    { user: 'UBOT', bot_id: 'BSELF', cardButtonLabels: ['Close'] },
+    { user: 'UAPP', bot_id: 'BAPP' },
+    { user: 'U1', cardButtonLabels: ['Close'] },
+  ])('refuses to open an untracked thread for %j', async (props) => {
+    const { api, calls } = fakeApi({ readMessage: async () => mention(props) })
+    await start(api)
+    await expect(svc.postSlackFromAgent('wsA', 'Close', '1731500000.000100')).rejects.toThrow('Unknown Slack thread')
+    expect(posts(calls)).toEqual([])
+  })
+
   it('postSlackFromAgent checks availability and tracked threads, strips broadcasts and stores the row', async () => {
     const { api, calls } = fakeApi()
     await start(api)

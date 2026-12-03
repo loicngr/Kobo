@@ -106,3 +106,21 @@ export function initSlackDeliveryReceipts(db: Database.Database): void {
     PRIMARY KEY (workspace_id, channel_id, ts)
   ) WITHOUT ROWID`)
 }
+
+/** v70 removes channel exclusivity and lets each workspace filter incoming bot messages. */
+export function initSharedSlackChannels(db: Database.Database): void {
+  const columns = db.pragma('table_info(workspaces)') as { name: string }[]
+  if (!columns.length) return
+  if (!columns.some((column) => column.name === 'slack_trigger_text'))
+    db.exec('ALTER TABLE workspaces ADD COLUMN slack_trigger_text TEXT')
+  db.exec(`DROP INDEX IF EXISTS idx_workspaces_slack_channel;
+    CREATE INDEX idx_workspaces_slack_channel ON workspaces(slack_channel_id) WHERE slack_channel_id IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_slack_delivery_receipts_message ON slack_delivery_receipts(channel_id, ts);
+    CREATE TABLE IF NOT EXISTS slack_unlinked_threads (
+      channel_id TEXT NOT NULL,
+      thread_ts TEXT NOT NULL,
+      workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+      PRIMARY KEY (channel_id, thread_ts)
+    ) WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS idx_slack_unlinked_threads_workspace ON slack_unlinked_threads(workspace_id)`)
+}
