@@ -4,6 +4,10 @@ All notable changes to Kōbō are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/). Each release is an `## <version>`
 section — the in-app "What's new" dialog reads released version sections.
 
+## 2.1.58
+
+- fix: make dev server cleanup idempotent after PR merges
+
 ## Unreleased
 
 - Treat an already stopped dev server as stopped after checking its resources. An unconfirmed stop leaves the checkout in place and warns the operator while post-merge archiving and descendant hooks continue.
