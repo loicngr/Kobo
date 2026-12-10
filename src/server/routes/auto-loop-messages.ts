@@ -16,8 +16,8 @@ app.get('/:id/auto-loop/messages', (c) => {
 })
 app.post('/:id/auto-loop/messages', async (c) => {
   try {
-    const body = await c.req.json()
-    if (typeof body.content !== 'string' || typeof body.clientMessageId !== 'string')
+    const body = await c.req.json<{ content?: unknown; clientMessageId?: unknown }>()
+    if (typeof body?.content !== 'string' || typeof body.clientMessageId !== 'string')
       return c.json({ error: 'content and clientMessageId are required' }, 400)
     await deliverWorkspaceMessage(c.req.param('id'), {
       content: body.content,
@@ -36,8 +36,10 @@ app.patch('/:id/auto-loop/messages/:messageId', async (c) => {
     const workspace = getWorkspace(id)
     if (!workspace || workspace.archivedAt || workspace.worktreePurgedAt)
       return c.json({ error: 'Workspace unavailable' }, 409)
-    const { action } = await c.req.json()
-    if (!['cancel', 'acknowledge', 'retry'].includes(action)) return c.json({ error: 'Invalid resolution' }, 400)
+    const body = await c.req.json<{ action?: unknown }>()
+    const action = body?.action
+    if (action !== 'cancel' && action !== 'acknowledge' && action !== 'retry')
+      return c.json({ error: 'Invalid resolution' }, 400)
     resolveLoopMessage(id, Number(c.req.param('messageId')), action)
     return c.json({ ok: true })
   } catch (error) {

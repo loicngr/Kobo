@@ -1492,6 +1492,103 @@ describe('auto-archive descendants on a PR merge', () => {
     }
   })
 
+  it('finishes the merge and preserves the checkout when a descendant dev server stop fails', async () => {
+    vi.mocked(getWorkspaceFamily).mockReturnValue([parent, leaf])
+    const { stopDevServer } = await import('../server/services/dev-server-service.js')
+    vi.mocked(stopDevServer)
+      .mockResolvedValueOnce({
+        status: 'stopped',
+        instanceName: '',
+        projectName: '',
+        httpPort: '',
+        url: '',
+        containers: [],
+      })
+      .mockRejectedValueOnce(new Error('Docker unavailable'))
+    await transition()
+    await checkPrStatuses()
+    expect(records.get(leaf.id)?.archivedAt).toBeTruthy()
+    expect(onPrMerged).toHaveBeenCalledWith(leaf.id, expect.anything())
+    expect(purgeWorktree).not.toHaveBeenCalledWith(leaf.id, expect.anything())
+    expect(wsSvc.broadcastAll).toHaveBeenCalledExactlyOnceWith('workspace:dev-server-stop-unconfirmed', {
+      workspaceId: leaf.id,
+      workspaceName: leaf.name,
+    })
+  })
+
+  it('archives the parent and processes its descendants when the native stop fails', async () => {
+    vi.mocked(getWorkspaceFamily).mockReturnValue([parent, leaf])
+    const { stopDevServer } = await import('../server/services/dev-server-service.js')
+    vi.mocked(stopDevServer).mockRejectedValueOnce(new Error('Containers still running'))
+    await transition()
+    expect(records.get(parent.id)?.archivedAt).toBeTruthy()
+    expect(records.get(leaf.id)?.archivedAt).toBeTruthy()
+    expect(purgeWorktree).not.toHaveBeenCalledWith(parent.id, expect.anything())
+    expect(purgeWorktree).toHaveBeenCalledWith(leaf.id, 'new-archive')
+    expect(wsSvc.broadcastAll).toHaveBeenCalledExactlyOnceWith('workspace:dev-server-stop-unconfirmed', {
+      workspaceId: parent.id,
+      workspaceName: parent.name,
+    })
+  })
+
+  it.each(['archive', 'purge'])(
+    'does not retry a child stop refused during %s when its parent merges later',
+    async (phase) => {
+      const child = workspaceFixture({
+        id: 'child',
+        status: 'idle',
+        workingBranch: 'feature/child',
+        parentWorkspaceId: parent.id,
+      })
+      records.set(child.id, child)
+      vi.mocked(wsService.listWorkspaces).mockImplementation(() =>
+        [records.get(parent.id)!, records.get(child.id)!].filter((ws) => !ws.archivedAt),
+      )
+      vi.mocked(wsService.listArchivedWorkspaces).mockImplementation(() =>
+        [...records.values()].filter((ws) => ws.archivedAt),
+      )
+      vi.mocked(getWorkspaceFamily).mockImplementation(([id]) =>
+        id === parent.id ? [parent, records.get(child.id)!] : [child],
+      )
+      getPrStatusMock.mockResolvedValue(makePrSnapshot())
+      await checkPrStatuses()
+      getPrStatusMock.mockImplementation(async (_path, branch) =>
+        makePrSnapshot({ state: branch === child.workingBranch ? 'MERGED' : 'OPEN' }),
+      )
+      if (phase === 'archive') {
+        const { stopDevServer } = await import('../server/services/dev-server-service.js')
+        vi.mocked(stopDevServer).mockRejectedValueOnce(new Error('Docker unavailable'))
+      } else {
+        vi.mocked(purgeWorktree).mockResolvedValueOnce({
+          outcome: 'dev-server-stop-failed',
+          warnings: ['Docker unavailable'],
+        })
+      }
+      await checkPrStatuses()
+      expect(records.get(child.id)?.archivedAt).toBeTruthy()
+      vi.mocked(purgeWorktree).mockClear()
+      getPrStatusMock.mockResolvedValue(makePrSnapshot({ state: 'MERGED' }))
+      await checkPrStatuses()
+      expect(purgeWorktree).toHaveBeenCalledWith(parent.id, 'new-archive')
+      expect(purgeWorktree).not.toHaveBeenCalledWith(child.id, expect.anything())
+    },
+  )
+
+  it('ends an automatic purge with an independent warning when the stop cannot be confirmed', async () => {
+    vi.mocked(getWorkspaceFamily).mockReturnValue([parent])
+    vi.mocked(purgeWorktree).mockResolvedValueOnce({
+      outcome: 'dev-server-stop-failed',
+      warnings: ['Docker unavailable'],
+    })
+    await transition()
+    await checkPrStatuses()
+    expect(purgeWorktree).toHaveBeenCalledTimes(1)
+    expect(wsSvc.broadcastAll).toHaveBeenCalledExactlyOnceWith('workspace:dev-server-stop-unconfirmed', {
+      workspaceId: parent.id,
+      workspaceName: parent.name,
+    })
+  })
+
   it('notifies once and retries a timed-out child on a later poll', async () => {
     vi.mocked(getWorkspaceFamily).mockReturnValue([parent, failed])
     vi.mocked(wsService.listWorkspaces).mockImplementation(() =>

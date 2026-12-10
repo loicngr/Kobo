@@ -64,6 +64,16 @@ describe('global workspace:restore-warnings event', () => {
     expect(Notify.create).toHaveBeenCalledTimes(1)
   })
 
+  it('reports an unconfirmed server stop separately from a pending merge', () => {
+    useWebSocketStore()._routeMessage({
+      type: 'workspace:dev-server-stop-unconfirmed',
+      payload: { workspaceId: 'w1', workspaceName: 'Build QA' },
+    })
+    expect(messages()).toEqual([
+      'Kōbō could not confirm that the dev server for “Build QA” stopped. Check it before purging the worktree.',
+    ])
+  })
+
   it('shows one sticky toast per warning, prefixed with the workspace name', () => {
     warningsEvent(ev(['First problem.', 'Second problem.']))
     expect(Notify.create).toHaveBeenCalledTimes(2)

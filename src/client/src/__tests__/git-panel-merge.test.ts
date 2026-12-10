@@ -157,7 +157,7 @@ describe('GitPanel cached workspace stats', () => {
       )
       mountPanel()
       const original = vi.mocked(store.fetchGitStats).mock.calls[0][1]!
-      expect(original.freshFetch).toBe(true)
+      expect(original.freshFetch).toBe('auto')
       store.gitRefreshTrigger++
       await vi.advanceTimersByTimeAsync(3000)
       expect(store.fetchGitStats).toHaveBeenCalledOnce()
@@ -189,7 +189,7 @@ describe('GitPanel cached workspace stats', () => {
       )
       store.gitRefreshTrigger++
       await vi.advanceTimersByTimeAsync(3000)
-      expect(store.fetchGitStats).toHaveBeenLastCalledWith('ws-a', expect.objectContaining({ freshFetch: true }))
+      expect(store.fetchGitStats).toHaveBeenLastCalledWith('ws-a', expect.objectContaining({ freshFetch: 'auto' }))
       expect(wrapper.text()).toContain('offline')
       expect(wrapper.get('[data-testid="git-content"]').attributes('disabled')).toBeDefined()
       finish(stats)

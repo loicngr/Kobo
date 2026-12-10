@@ -5204,7 +5204,7 @@ describe('GET /:id/git-stats — extended', () => {
     expect(data.behindCount).toBe(7)
   })
 
-  it('with ?freshFetch=1 awaits fetchSourceBranchAsync before reading refs', async () => {
+  it.each(['1', 'auto'])('with ?freshFetch=%s awaits the fetch, forcing a missing ref only on demand', async (mode) => {
     let fetchResolved = false
     let fetchResolver!: () => void
     vi.mocked(gitOps.fetchSourceBranchAsync).mockReturnValue(
@@ -5217,7 +5217,7 @@ describe('GET /:id/git-stats — extended', () => {
     )
     vi.mocked(workspaceService.getWorkspace).mockReturnValue(fakeWorkspace)
 
-    const responsePromise = app.request('/api/workspaces/ws-1/git-stats?freshFetch=1')
+    const responsePromise = app.request(`/api/workspaces/ws-1/git-stats?freshFetch=${mode}`)
     await new Promise((r) => setImmediate(r))
     const settled = await Promise.race([
       Promise.resolve(responsePromise).then(() => 'response'),
@@ -5225,6 +5225,12 @@ describe('GET /:id/git-stats — extended', () => {
     ])
     expect(settled).toBe('timeout')
     expect(fetchResolved).toBe(false)
+    expect(gitOps.fetchSourceBranchAsync).toHaveBeenCalledWith(
+      fakeWorkspace.worktreePath,
+      fakeWorkspace.sourceBranch,
+      'origin',
+      { freshFetch: mode === '1' },
+    )
 
     fetchResolver()
     const res = await responsePromise

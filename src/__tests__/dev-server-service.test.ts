@@ -945,6 +945,142 @@ it.each(['empty', 'running', 'unavailable'])(
   },
 )
 
+describe.each([true, false])('when the instance file exists: %s', (hasConfig) => {
+  it.each(['empty', 'live', 'unavailable', 'archived'] as const)(
+    'checks workspace resources independently of a non-idempotent stop script: %s',
+    async (state) => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kobo-stop-instance-'))
+      try {
+        fs.mkdirSync(path.join(dir, '.container/instances'), { recursive: true })
+        if (hasConfig) {
+          fs.writeFileSync(path.join(dir, '.container/instances/foo.env'), 'INSTANCE_NAME=foo\nPROJECT_NAME=foo\n')
+        }
+        vi.mocked(getWorkspace).mockReturnValue(
+          makeWorkspace({
+            id: 'w',
+            projectPath: dir,
+            worktreePath: dir,
+            workingBranch: 'foo',
+            archivedAt: state === 'archived' ? '2026-01-01' : null,
+          }),
+        )
+        vi.mocked(getProjectSettings).mockReturnValue(
+          makeProjectSettings({ devServer: { startCommand: 'start', stopCommand: 'stop-if-started' } }),
+        )
+        const commands: string[] = []
+        vi.mocked(execFile).mockImplementation(((command: string, args: string[], ...rest: unknown[]) => {
+          commands.push(`${command} ${args[0]}`)
+          const callback = rest.at(-1) as (err: Error | null, stdout: string) => void
+          if (args[0] !== 'ps') callback(Object.assign(new Error('instance missing'), { code: 1 }), '')
+          else if (state === 'unavailable') callback(new Error('daemon unavailable'), '')
+          else if (hasConfig) callback(null, state === 'live' ? 'container-id' : '')
+          else callback(null, state === 'live' ? `id\t${dir}/.container` : `id\t${dir}-other`)
+          return {}
+        }) as never)
+        if (state === 'live' || state === 'unavailable') {
+          await expect(stopDevServer('w')).rejects.toThrow('Dev server stop failed')
+          expect(updateDevServerStatus).not.toHaveBeenCalledWith('w', 'stopped')
+        } else {
+          await expect(stopDevServer('w')).resolves.toMatchObject({ status: 'stopped' })
+        }
+        expect(commands).toContain('docker ps')
+        if (state === 'archived') expect(commands).toEqual(['docker ps'])
+        else expect(commands).toContain('bash -c')
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
+    },
+  )
+})
+
+it('recognizes the physical Compose directory of a worktree reached through a symlink', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kobo-stop-linked-path-'))
+  try {
+    fs.mkdirSync(path.join(dir, 'physical'))
+    const worktreePath = path.join(dir, 'link')
+    fs.symlinkSync(path.join(dir, 'physical'), worktreePath, 'dir')
+    vi.mocked(getWorkspace).mockReturnValue(makeWorkspace({ projectPath: dir, worktreePath }))
+    vi.mocked(getProjectSettings).mockReturnValue(
+      makeProjectSettings({ devServer: { startCommand: 'start-compose', stopCommand: 'stop-compose' } }),
+    )
+    vi.mocked(execFile).mockImplementation(((command: string, _args: string[], ...rest: unknown[]) => {
+      const callback = rest.at(-1) as (err: Error | null, stdout: string) => void
+      if (command === 'bash') callback(new Error('instance missing'), '')
+      else callback(null, `id\t${fs.realpathSync(worktreePath)}`)
+      return {}
+    }) as never)
+    await expect(stopDevServer('w')).rejects.toThrow('containers are still running')
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+it('ignores unrelated standalone containers when a Compose instance file was removed', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kobo-stop-standalone-'))
+  try {
+    fs.mkdirSync(path.join(dir, '.container/instances'), { recursive: true })
+    vi.mocked(getWorkspace).mockReturnValue(makeWorkspace({ projectPath: dir, worktreePath: dir }))
+    vi.mocked(getProjectSettings).mockReturnValue(
+      makeProjectSettings({ devServer: { startCommand: 'start-compose', stopCommand: 'stop-compose' } }),
+    )
+    vi.mocked(execFile).mockImplementation(((command: string, args: string[], ...rest: unknown[]) => {
+      const callback = rest.at(-1) as (err: Error | null, stdout: string) => void
+      if (command === 'bash') callback(new Error('instance already removed'), '')
+      else callback(null, args.includes('label=com.docker.compose.project') ? '' : 'standalone-id\t\n')
+      return {}
+    }) as never)
+    await expect(stopDevServer('w')).resolves.toMatchObject({ status: 'stopped' })
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+it('keeps failure when a custom stop fails and a running container has no ownership labels', async () => {
+  vi.mocked(getWorkspace).mockReturnValue(makeWorkspace())
+  vi.mocked(getProjectSettings).mockReturnValue(
+    makeProjectSettings({ devServer: { startCommand: 'start-custom', stopCommand: 'stop-custom' } }),
+  )
+  vi.mocked(execFile).mockImplementation(((command: string, args: string[], ...rest: unknown[]) => {
+    const callback = rest.at(-1) as (err: Error | null, stdout: string) => void
+    if (command === 'bash') callback(new Error('stop failed'), '')
+    else callback(null, args.includes('label=com.docker.compose.project') ? '' : 'container-id\t\n')
+    return {}
+  }) as never)
+  await expect(stopDevServer('w')).rejects.toThrow('Dev server stop failed')
+  expect(updateDevServerStatus).not.toHaveBeenCalledWith('w', 'stopped')
+})
+
+it.each(['container-id\t\n', 'container-id\t/worktrees/missing/backend\n', 'offline'])(
+  'refuses a purge with no instance or worktree when Compose ownership is still uncertain: %s',
+  async (inspection) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kobo-stop-no-worktree-'))
+    try {
+      fs.mkdirSync(path.join(dir, '.container/instances'), { recursive: true })
+      vi.mocked(getWorkspace).mockReturnValue(
+        makeWorkspace({
+          id: 'w',
+          projectPath: dir,
+          worktreePath: '/worktrees/missing',
+          archivedAt: '2026-01-01',
+        }),
+      )
+      vi.mocked(getProjectSettings).mockReturnValue(
+        makeProjectSettings({ devServer: { startCommand: 'start', stopCommand: 'must-not-run' } }),
+      )
+      vi.mocked(execFile).mockImplementation(((command: string, args: string[], ...rest: unknown[]) => {
+        expect([command, args[0]]).toEqual(['docker', 'ps'])
+        const cb = rest.at(-1) as (err: Error | null, stdout: string) => void
+        cb(inspection === 'offline' ? new Error('docker offline') : null, inspection)
+        return {}
+      }) as never)
+      await expect(stopDevServer('w')).rejects.toThrow('Dev server stop failed')
+      expect(updateDevServerStatus).not.toHaveBeenCalledWith('w', 'stopped')
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  },
+)
+
 it('skips the custom stop command when the worktree is gone, but still tears Docker down by project', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kobo-missing-worktree-stop-'))
   try {
@@ -1103,6 +1239,34 @@ describe('dev-server admission', () => {
     await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(3))
   })
 
+  it('cancels a direct queued start without running the unstarted service’s custom teardown', async () => {
+    setup()
+    vi.mocked(getProjectSettings).mockReturnValue(
+      makeProjectSettings({ devServer: { startCommand: 'npm start', stopCommand: 'cleanup' } }),
+    )
+    startDevServer('a')
+    expect(startDevServer('b').status).toBe('queued')
+    mockCommandFailure(new Error('Docker not installed'))
+    await expect(stopDevServer('b')).resolves.toMatchObject({ status: 'stopped' })
+    expect(execFile).not.toHaveBeenCalled()
+  })
+
+  it('checks a queued workspace whose instance file disappeared before cancelling its start', async () => {
+    setup()
+    const projectPath = fs.mkdtempSync(path.join(os.tmpdir(), 'kobo-queued-missing-'))
+    try {
+      fs.mkdirSync(path.join(projectPath, '.container/instances'), { recursive: true })
+      vi.mocked(getWorkspace).mockImplementation((id) => makeWorkspace({ id, projectPath, workingBranch: id }))
+      startDevServer('a')
+      expect(startDevServer('b').status).toBe('queued')
+      mockCommandOutput(`container-id\t${os.tmpdir()}`)
+      await expect(stopDevServer('b')).rejects.toThrow('containers are still running')
+      expect(updateDevServerStatus).not.toHaveBeenCalledWith('b', 'stopped')
+    } finally {
+      fs.rmSync(projectPath, { recursive: true, force: true })
+    }
+  })
+
   it('counts running servers, retries settings changes, and cancels queued stops', async () => {
     const processes = setup()
     vi.mocked(getGlobalSettings).mockReturnValue({ serializeDevServerStarts: true, maxRunningDevServers: 1 } as never)
@@ -1245,7 +1409,9 @@ describe('dev-server admission', () => {
         let finishStop!: (err: Error | null, stdout: string) => void
         vi.mocked(execFile).mockImplementation(((command: string, args: string[], ...rest: unknown[]) => {
           const callback = rest.at(-1) as (err: Error | null, stdout: string) => void
-          if (command === 'docker' && args[0] === 'ps') finishInspection = callback
+          if (command === 'docker' && args[0] === 'ps' && args.includes('{{.ID}}'))
+            callback(new Error('daemon unavailable'), '')
+          else if (command === 'docker' && args[0] === 'ps') finishInspection = callback
           else if (command === 'docker' && args[0] === 'compose') finishStop = callback
           return {}
         }) as never)

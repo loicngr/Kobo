@@ -1,10 +1,12 @@
 import { type ChildProcess, execFile, spawn } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, realpathSync } from 'node:fs'
 import { isIP } from 'node:net'
+import path from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { stripVTControlCharacters } from 'node:util'
 import { resolveInstance, sanitizeBranchName } from '../utils/dev-server-instance.js'
 
+import { isPathInside } from '../utils/safe-path.js'
 import { assertWorkspaceLifecycleAvailable } from '../utils/workspace-lifecycle-guard.js'
 import { getGlobalSettings, getProjectSettings } from './settings-service.js'
 import { emitEphemeral } from './websocket-service.js'
@@ -593,16 +595,11 @@ export async function stopDevServer(workspaceId: string): Promise<DevServerStatu
   if (pending) return pending
   const workspace = getWorkspace(workspaceId)
   generations.set(workspaceId, (generations.get(workspaceId) ?? 0) + 1)
+  const usesComposeInstances = !!workspace && existsSync(path.join(workspace.projectPath, '.container', 'instances'))
   const queued = queuedStarts.get(workspaceId)
   if (queued) {
     queuedStarts.delete(workspaceId)
-    // A queued request may be recovering Docker services preserved across restart.
-    if (
-      !trackedProcesses.has(workspaceId) &&
-      !reservations.has(workspaceId) &&
-      workspace &&
-      !resolveInstance(workspace.projectPath, workspace.workingBranch)
-    ) {
+    if (workspace && !usesComposeInstances && !trackedProcesses.has(workspaceId) && !reservations.has(workspaceId)) {
       const status: DevServerStatus = { ...queued, status: 'stopped' }
       publishStatus(workspaceId, status)
       resumeQueuedDevServers()
@@ -614,7 +611,7 @@ export async function stopDevServer(workspaceId: string): Promise<DevServerStatu
   if (workspace && resolveInstance(workspace.projectPath, workspace.workingBranch))
     reservations.set(workspaceId, reservations.get(workspaceId) ?? 'running')
   directServerStatuses.delete(workspaceId)
-  const stopping = stopDevServerOwned(workspaceId)
+  const stopping = stopDevServerOwned(workspaceId, !!queued, usesComposeInstances)
   stoppingProcesses.set(workspaceId, stopping)
   try {
     const status = await stopping
@@ -709,7 +706,46 @@ async function stopTrackedProcess(workspaceId: string): Promise<void> {
   directServerStatuses.delete(workspaceId)
 }
 
-async function stopDevServerOwned(workspaceId: string): Promise<DevServerStatus> {
+async function hasWorkspaceContainers(
+  projectName: string | undefined,
+  worktree: string,
+  usesComposeInstances: boolean,
+): Promise<boolean> {
+  if (projectName) {
+    const ids = await runCommand(
+      'docker',
+      ['ps', '--filter', `label=com.docker.compose.project=${projectName}`, '--format', '{{.ID}}'],
+      { timeout: 10_000 },
+    )
+    return !!ids.trim()
+  }
+  // The stop script may have already removed the instance file. Compose records the checkout it ran from.
+  if (!path.isAbsolute(worktree)) throw new Error('Cannot identify the Compose working directory')
+  const physicalWorktree = existsSync(worktree) ? realpathSync(worktree) : worktree
+  const filter = usesComposeInstances ? ['--filter', 'label=com.docker.compose.project'] : []
+  const directories = await runCommand(
+    'docker',
+    ['ps', ...filter, '--format', '{{.ID}}\t{{.Label "com.docker.compose.project.working_dir"}}'],
+    { timeout: 10_000 },
+  )
+  return directories
+    .split('\n')
+    .filter(Boolean)
+    .some((line) => {
+      const directory = line.slice(line.indexOf('\t') + 1)
+      if (!path.isAbsolute(directory)) throw new Error('Cannot identify the Compose working directory')
+      return (
+        isPathInside(worktree, directory) ||
+        isPathInside(physicalWorktree, existsSync(directory) ? realpathSync(directory) : directory)
+      )
+    })
+}
+
+async function stopDevServerOwned(
+  workspaceId: string,
+  wasQueued: boolean,
+  usesComposeInstances: boolean,
+): Promise<DevServerStatus> {
   const workspace = getWorkspace(workspaceId)
   if (!workspace) {
     throw new Error(`Workspace '${workspaceId}' not found`)
@@ -728,11 +764,26 @@ async function stopDevServerOwned(workspaceId: string): Promise<DevServerStatus>
   const settings = getProjectSettings(workspace.projectPath)
 
   let stopError: unknown
-  let customStopSucceeded = false
-  // Like the start command, the user's stop command must never run in the main repository.
-  if (settings?.devServer.stopCommand && worktreeExists) {
+  const stopCommand = worktreeExists && settings?.devServer.stopCommand
+  const canRunStop = stopCommand || config?.projectName
+  let alreadyStopped = false
+  if (
+    (!canRunStop || (wasQueued && !config) || (workspace.archivedAt && workspace.devServerStatus === 'stopped')) &&
+    (config || usesComposeInstances || (!worktreeExists && settings?.devServer.stopCommand))
+  ) {
     try {
-      await runCommand('bash', ['-c', settings.devServer.stopCommand], {
+      alreadyStopped = !(await hasWorkspaceContainers(config?.projectName, worktreePath, usesComposeInstances))
+      if (!canRunStop && !alreadyStopped) throw new Error('containers are still running')
+    } catch (error) {
+      // If the checkout disappeared we cannot run its stop command to recover from an inconclusive probe.
+      if (!canRunStop)
+        throw new Error(`Dev server stop failed: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+  // Like the start command, the user's stop command must never run in the main repository.
+  if (!alreadyStopped && stopCommand) {
+    try {
+      await runCommand('bash', ['-c', stopCommand], {
         cwd,
         env: {
           ...cleanEnv(),
@@ -741,7 +792,6 @@ async function stopDevServerOwned(workspaceId: string): Promise<DevServerStatus>
         },
         timeout: 30_000,
       })
-      customStopSucceeded = true
     } catch (err) {
       stopError = err
     }
@@ -749,31 +799,26 @@ async function stopDevServerOwned(workspaceId: string): Promise<DevServerStatus>
 
   // Always try docker compose down with project name if we have one
   // (handles cases where custom stop command doesn't use -p flag)
-  if (config?.projectName) {
+  if (!alreadyStopped && config?.projectName) {
     try {
       await runCommand('docker', ['compose', '-p', config.projectName, 'down'], { cwd, timeout: 30_000 })
-      stopError = undefined
     } catch (err) {
       stopError = err
-      // The custom command may use -f/--env-file absent from the generic fallback.
-      // Only an independent, successful Docker query can confirm it stopped everything.
-      if (customStopSucceeded) {
-        try {
-          const remaining = await runCommand(
-            'docker',
-            ['ps', '--filter', `label=com.docker.compose.project=${config.projectName}`, '--format', '{{.ID}}'],
-            { timeout: 10_000 },
-          )
-          if (!remaining.trim()) stopError = undefined
-        } catch {
-          // An unavailable daemon is not confirmation of shutdown.
-        }
-      }
     }
   }
 
-  if (stopError)
-    throw new Error(`Dev server stop failed: ${stopError instanceof Error ? stopError.message : String(stopError)}`)
+  if (stopError) {
+    const message = stopError instanceof Error ? stopError.message : String(stopError)
+    let running: boolean
+    try {
+      running = await hasWorkspaceContainers(config?.projectName, worktreePath, usesComposeInstances)
+    } catch (inspectionError) {
+      throw new Error(
+        `Dev server stop failed: ${message}; inspection failed: ${inspectionError instanceof Error ? inspectionError.message : String(inspectionError)}`,
+      )
+    }
+    if (running) throw new Error(`Dev server stop failed: ${message}; containers are still running`)
+  }
 
   const status: DevServerStatus = {
     status: 'stopped',

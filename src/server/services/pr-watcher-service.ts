@@ -191,13 +191,19 @@ interface MergeReceipts {
   hooks: Map<string, Promise<void>>
   lastHook?: Promise<void>
   nativeUrl?: string
+  stopUnconfirmedAtArchive?: string
 }
 const mergeReceipts = new Map<string, MergeReceipts>()
 
+function getMergeReceipts(id: string): MergeReceipts {
+  const receipts = mergeReceipts.get(id) ?? { hooks: new Map() }
+  mergeReceipts.set(id, receipts)
+  return receipts
+}
+
 /** The same forge merge can be observed several polls apart by a workspace and its ancestors. */
 function startMergeHook(id: string, pr: MergedPr, native = false): Promise<void> {
-  const receipts: MergeReceipts = mergeReceipts.get(id) ?? { hooks: new Map() }
-  mergeReceipts.set(id, receipts)
+  const receipts = getMergeReceipts(id)
   if (native && receipts.nativeUrl !== pr.url) {
     emitEphemeral(id, 'pr:merged', { prNumber: pr.number, prUrl: pr.url })
     receipts.nativeUrl = pr.url
@@ -256,6 +262,24 @@ function reportCascadeFailure(family: MergeFamily, id: string, name: string, err
   })
 }
 
+function warnDevServerStop(workspace: Pick<Workspace, 'id' | 'name'>, error: unknown): void {
+  console.warn(
+    `[pr-watcher] dev server stop unconfirmed for '${workspace.name}':`,
+    error instanceof Error ? error.message : error,
+  )
+  broadcastAll('workspace:dev-server-stop-unconfirmed', { workspaceId: workspace.id, workspaceName: workspace.name })
+}
+
+async function stopDevServerForArchive(workspace: Workspace): Promise<boolean> {
+  try {
+    await stopDevServer(workspace.id)
+    return true
+  } catch (error) {
+    warnDevServerStop(workspace, error)
+    return false
+  }
+}
+
 async function applyMergedPrs(id: string, families: MergeFamily[]): Promise<void> {
   if (isWorkspaceLifecycleBusy(id) || activeChecks.has(id)) return // Retry on a subsequent poll under the original snapshot.
   return withWorkspaceLifecycleGuard(id, async () => {
@@ -275,9 +299,10 @@ async function applyMergedPrs(id: string, families: MergeFamily[]): Promise<void
       return false
     })
     if (!current || !valid.length) return
+    let canPurge = true
     if (!current.archivedAt) {
       assertAgentStopped(await stopAgentAndWait(id, undefined, 'archive'))
-      await stopDevServer(id)
+      canPurge = await stopDevServerForArchive(current)
       await destroyTerminal(id)
     }
     const applicable = valid.filter((family) => inMergeScope(family, id))
@@ -288,6 +313,7 @@ async function applyMergedPrs(id: string, families: MergeFamily[]): Promise<void
         if (!archivedAt) {
           const archived = archiveWorkspace(id)
           archivedAt = archived.archivedAt
+          if (archivedAt && !canPurge) getMergeReceipts(id).stopUnconfirmedAtArchive = archivedAt
           invalidateWorkspacePrCaches(id)
           emitEphemeral(id, 'workspace:archived', {
             workspace: archived,
@@ -354,7 +380,12 @@ async function drainMergedPrs(): Promise<void> {
     const families = [...pendingMerges].filter((family) => family.purges.has(id))
     const currentArchive = getWorkspace(id)?.archivedAt
     const eligible = families.filter((family) => family.purges.get(id) === currentArchive && inMergeScope(family, id))
-    if (currentArchive && eligible.length && getGlobalSettings().autoPurgeOnPrMerged) {
+    if (
+      currentArchive &&
+      eligible.length &&
+      getGlobalSettings().autoPurgeOnPrMerged &&
+      mergeReceipts.get(id)?.stopUnconfirmedAtArchive !== currentArchive
+    ) {
       if (
         isWorkspaceLifecycleBusy(id) ||
         [...pendingMerges].some((family) => family.members.has(id) && !family.completed.has(id))
@@ -362,7 +393,10 @@ async function drainMergedPrs(): Promise<void> {
         return
       try {
         const result = await purgeWorktree(id, currentArchive)
-        if (!['purged', 'already-purged', 'cancelled'].includes(result.outcome))
+        if (result.outcome === 'dev-server-stop-failed') {
+          getMergeReceipts(id).stopUnconfirmedAtArchive = currentArchive
+          warnDevServerStop(eligible[0]!.members.get(id)!, result.warnings.join('; '))
+        } else if (!['purged', 'already-purged', 'cancelled'].includes(result.outcome))
           console.warn(`[pr-watcher] auto-purge for '${id}' ended as '${result.outcome}':`, result.warnings.join('; '))
       } catch (error) {
         for (const family of eligible) reportCascadeFailure(family, id, family.members.get(id)!.name, error)
@@ -528,11 +562,7 @@ export async function checkPrStatuses(waitForMergeWork = true): Promise<void> {
 
         // Best-effort cleanup (same as manual archive): stop dev server + terminal.
         // Agent is already not running here (guarded above).
-        try {
-          await stopDevServer(ws.id)
-        } catch (err) {
-          console.error(`[pr-watcher] stopDevServer failed for '${ws.name}':`, err instanceof Error ? err.message : err)
-        }
+        const canPurge = await stopDevServerForArchive(ws)
         if (stale()) return
         const current = getWorkspace(ws.id)
         if (!current || keepBusyWorkspace(current)) return
@@ -543,6 +573,7 @@ export async function checkPrStatuses(waitForMergeWork = true): Promise<void> {
           return archiveWorkspace(ws.id)
         })
         if (!archived) return
+        if (archived.archivedAt && !canPurge) getMergeReceipts(ws.id).stopUnconfirmedAtArchive = archived.archivedAt
         lastKnownPr.delete(ws.id)
         lastProcessedPr.delete(ws.id)
         emitEphemeral(ws.id, 'workspace:archived', {

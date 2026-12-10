@@ -72,6 +72,7 @@ describe('memory HTTP routes', () => {
   })
 
   it('validates create JSON and passes only a human actor to the service', async () => {
+    vi.mocked(memoryService.createMemory).mockReturnValueOnce(entry)
     expect(
       (
         await app.request('/api/memory/entries', {
@@ -93,6 +94,7 @@ describe('memory HTTP routes', () => {
       }),
     })
     expect(response.status).toBe(201)
+    expect(await response.json()).toEqual(entry)
     expect(memoryService.createMemory).toHaveBeenCalledWith({
       scopeId: 'scope-1',
       key: 'preference.editor',
@@ -193,6 +195,7 @@ describe('memory HTTP routes', () => {
   })
 
   it('keeps proposal approval and rejection on the human route surface', async () => {
+    vi.mocked(memoryService.approveMemoryProposal).mockReturnValueOnce(entry)
     vi.mocked(memoryService.listMemoryProposals).mockReturnValue([])
     expect((await app.request('/api/memory/proposals?scopeId=scope-1')).status).toBe(200)
     expect(memoryService.listMemoryProposals).toHaveBeenCalledWith('scope-1')

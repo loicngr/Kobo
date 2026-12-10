@@ -152,7 +152,7 @@ const app = new Hono<{
 }>()
 
 app.post('/family-preview', async (c) => {
-  const body = await c.req.json().catch(() => null)
+  const body = await c.req.json<{ workspaceIds?: unknown }>().catch(() => null)
   const ids = body?.workspaceIds
   if (
     !Array.isArray(ids) ||
@@ -2125,7 +2125,7 @@ app.get('/:id/auto-loop/final-review', (c) => {
 })
 app.patch('/:id/auto-loop/final-review', migrationGuard, async (c) => {
   try {
-    const body = await c.req.json()
+    const body = await c.req.json<{ configuration?: unknown }>()
     const config = finalReviewService.parseFinalReviewConfiguration(body?.configuration)
     if (config)
       await preflightMistralConfiguration(
@@ -2143,7 +2143,7 @@ app.patch('/:id/auto-loop/final-review', migrationGuard, async (c) => {
 })
 app.post('/:id/auto-loop/final-review/report', migrationGuard, async (c) => {
   try {
-    const body = await c.req.json()
+    const body = await c.req.json<{ sessionId?: unknown; token?: unknown; report?: unknown }>()
     return c.json(
       finalReviewService.submitFinalReviewReport(c.req.param('id'), body.sessionId, body.token, body.report),
     )
@@ -4395,9 +4395,11 @@ app.get('/:id/git-stats', async (c) => {
       return c.json({ error: `Workspace '${id}' not found` }, 404)
     }
 
-    const freshFetch = c.req.query('freshFetch') === '1'
-    if (freshFetch) {
-      await gitOps.fetchSourceBranchAsync(workspace.worktreePath, workspace.sourceBranch)
+    const freshFetch = c.req.query('freshFetch')
+    if (freshFetch === '1' || freshFetch === 'auto') {
+      await gitOps.fetchSourceBranchAsync(workspace.worktreePath, workspace.sourceBranch, 'origin', {
+        freshFetch: freshFetch === '1',
+      })
     } else {
       // Fire-and-forget: explicitly catch to avoid unhandled rejection.
       void gitOps.fetchSourceBranchAsync(workspace.worktreePath, workspace.sourceBranch).catch(() => {})

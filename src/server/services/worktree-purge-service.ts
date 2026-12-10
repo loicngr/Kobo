@@ -27,6 +27,7 @@ export type PurgeOutcome =
   | 'purged'
   | 'already-purged'
   | 'worktree-not-owned'
+  | 'dev-server-stop-failed'
   | 'not-found'
   | 'removal-failed'
   | 'keep-failed'
@@ -58,6 +59,10 @@ async function purgeWorktreeGuarded(workspaceId: string, expectedArchivedAt?: st
     await devServerService.stopDevServer(workspaceId)
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
+    if (expectedArchivedAt !== undefined) {
+      // The merge watcher consumes this outcome once. An operator can retry after checking the server.
+      return { outcome: 'dev-server-stop-failed', warnings: [msg] }
+    }
     logError('purge', `stopDevServer failed for '${workspace.name}'`, { workspaceId: workspace.id, error: msg })
     throw err
   }

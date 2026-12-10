@@ -1956,6 +1956,8 @@ export default {
   'toast.prCiFailed': 'CI für PR #{n} ist fehlgeschlagen',
   'toast.prCiRecovered': 'CI für PR #{n} ist wieder erfolgreich',
   'toast.prMergeConflict': 'PR #{n} hat Merge-Konflikte',
+  'toast.devServerStopUnconfirmed':
+    'Kōbō konnte nicht bestätigen, dass der Entwicklungsserver für „{name}“ beendet wurde. Prüfe ihn vor dem Löschen des Worktrees.',
   'toast.mergeCascadeFailed': 'Die Verarbeitung von „{name}“ nach dem Merge steht noch aus. Kōbō versucht es erneut.',
   'toast.prMerged': 'PR #{n} wurde gemergt',
 

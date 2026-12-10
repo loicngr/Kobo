@@ -1823,6 +1823,7 @@ export const useWebSocketStore = defineStore('websocket', {
           break
         }
 
+        case 'workspace:dev-server-stop-unconfirmed':
         case 'workspace:merge-cascade-failed': {
           if (isWorkspacePane) break
           const p = (payload ?? {}) as { workspaceId?: unknown; workspaceName?: unknown }
@@ -1833,7 +1834,12 @@ export const useWebSocketStore = defineStore('websocket', {
             position: 'top',
             timeout: 0,
             closeBtn: true,
-            message: t('toast.mergeCascadeFailed', { name }),
+            message: t(
+              msg.type === 'workspace:dev-server-stop-unconfirmed'
+                ? 'toast.devServerStopUnconfirmed'
+                : 'toast.mergeCascadeFailed',
+              { name },
+            ),
           })
           break
         }

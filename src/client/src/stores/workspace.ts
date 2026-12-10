@@ -1593,9 +1593,13 @@ export const useWorkspaceStore = defineStore('workspace', {
       return parsePushResult(res)
     },
 
-    async fetchGitStats(id: string, opts: { freshFetch?: boolean; signal?: AbortSignal } = {}): Promise<GitStats> {
+    async fetchGitStats(
+      id: string,
+      opts: { freshFetch?: boolean | 'auto'; signal?: AbortSignal } = {},
+    ): Promise<GitStats> {
       const lifecycleVersion = this.workspaceLifecycleVersions[id] ?? 0
-      const url = `/api/workspaces/${id}/git-stats${opts.freshFetch ? '?freshFetch=1' : ''}`
+      const refresh = opts.freshFetch === true ? '1' : opts.freshFetch
+      const url = `/api/workspaces/${id}/git-stats${refresh ? `?freshFetch=${refresh}` : ''}`
       const stats = await apiFetch<GitStats>(url, { signal: opts.signal, timeoutMs: 60_000 })
       const cached = this.gitStatsCache[id]
       if (

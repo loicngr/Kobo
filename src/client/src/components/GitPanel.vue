@@ -1242,18 +1242,18 @@ function openDivergence(tab: 'ahead' | 'behind') {
 let inflightController: AbortController | null = null
 let inflightFreshFetch = false
 
-async function loadGitStats(opts: { freshFetch?: boolean } = {}) {
+async function loadGitStats(opts: { freshFetch?: boolean | 'auto' } = {}) {
   if (!props.workspace) {
     gitStats.value = null
     return
   }
   // Background updates must not replace the fresh read that unlocks cached values.
   if (inflightFreshFetch && inflightController && !inflightController.signal.aborted && !opts.freshFetch) return
-  const freshFetch = opts.freshFetch === true || statsReadOnly.value
+  const freshFetch = opts.freshFetch || (statsReadOnly.value && 'auto')
   inflightController?.abort()
   const controller = new AbortController()
   inflightController = controller
-  inflightFreshFetch = freshFetch
+  inflightFreshFetch = !!freshFetch
   const wsIdAtStart = props.workspace.id
   loadingStats.value = true
   try {
@@ -1308,7 +1308,7 @@ watch(
       sourceChangeErrorDialog.value = false
     }
     if (newId) {
-      loadGitStats({ freshFetch: true })
+      loadGitStats({ freshFetch: 'auto' })
     }
   },
   { immediate: true },

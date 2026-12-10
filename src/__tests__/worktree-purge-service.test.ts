@@ -116,6 +116,23 @@ beforeEach(() => {
 })
 
 describe('purgeWorktree()', () => {
+  it('leaves automatic purge to the operator when dev server shutdown cannot be confirmed', async () => {
+    const archivedAt = '2026-08-01T00:00:00.000Z'
+    getWorkspaceMock.mockReturnValue(makeWorkspace({ archivedAt, devServerStatus: 'stopped' }))
+    stopDevServerMock.mockRejectedValueOnce(new Error('Docker daemon unreachable'))
+    await expect(purgeWorktree('ws-1', archivedAt)).resolves.toEqual({
+      outcome: 'dev-server-stop-failed',
+      warnings: [expect.stringContaining('Docker daemon unreachable')],
+    })
+    expect(destroyTerminalMock).not.toHaveBeenCalled()
+    expect(removeWorktreeMock).not.toHaveBeenCalled()
+    expect(markWorktreePurgedMock).not.toHaveBeenCalled()
+
+    // A later explicit purge can still reclaim the checkout.
+    existsSyncMock.mockImplementation(() => !removeWorktreeMock.mock.calls.length)
+    await expect(purgeWorktree('ws-1')).resolves.toMatchObject({ outcome: 'purged' })
+  })
+
   it('retains the worktree and database state when terminal exit is unconfirmed', async () => {
     getWorkspaceMock.mockReturnValue(makeWorkspace())
     destroyTerminalMock.mockRejectedValueOnce(new Error('Terminal exit unconfirmed'))

@@ -1888,14 +1888,6 @@ export async function getUnpushedCountAsync(repoPath: string, workingBranch: str
 }
 
 /**
- * Best-effort async `git fetch <remote> <branch>`. Never throws — by contract,
- * suitable for both fire-and-forget and `await` use without try/catch at the
- * call site. Logs a warning on failure but resolves cleanly.
- *
- * Mirrors the sync `fetchSourceBranch` sibling, including the optional `remote`
- * parameter (defaults to `'origin'`).
- */
-/**
  * Async twin of `fetchSourceBranch`: it PROPAGATES the failure.
  *
  * Distinct from `fetchSourceBranchAsync` right below, which swallows it — that
@@ -1917,16 +1909,35 @@ export async function fetchSourceBranchOrThrowAsync(
   }
 }
 
-export async function fetchSourceBranchAsync(repoPath: string, branch: string, remote = 'origin'): Promise<void> {
+const missingSourceBranches = new Map<string, number>()
+const MISSING_SOURCE_RECHECK_MS = 15 * 60_000
+
+/** Best-effort refresh for stats. A local-only base need not be fetched on every watcher tick. */
+export async function fetchSourceBranchAsync(
+  repoPath: string,
+  branch: string,
+  remote = 'origin',
+  { freshFetch = false } = {},
+): Promise<void> {
+  const key = JSON.stringify([resolve(repoPath), remote, branch])
+  if (!freshFetch && (missingSourceBranches.get(key) ?? 0) > Date.now()) return
   try {
-    // Non-interactive env like every other network call: without it a
-    // credential or passphrase prompt hangs this fetch for its whole timeout.
-    await execFileAsync('git', ['fetch', remote, branch], {
+    await execFileAsync('git', ['fetch', '--end-of-options', remote, branch], {
       cwd: repoPath,
       timeout: 30_000,
       env: NON_INTERACTIVE_GIT_ENV,
     })
+    missingSourceBranches.delete(key)
   } catch (err) {
+    const stderr = (err as { stderr?: string }).stderr
+    if (stderr?.split('\n').includes(`fatal: couldn't find remote ref ${branch}`)) {
+      const now = Date.now()
+      for (const [entry, expiry] of missingSourceBranches) {
+        if (expiry <= now) missingSourceBranches.delete(entry)
+      }
+      missingSourceBranches.set(key, now + MISSING_SOURCE_RECHECK_MS)
+      return
+    }
     const msg = err instanceof Error ? err.message : String(err)
     console.warn(`[git-ops] fetchSourceBranchAsync(${remote}/${branch}) failed: ${msg}`)
   }

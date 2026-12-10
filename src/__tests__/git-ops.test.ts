@@ -2,7 +2,7 @@ import { execFileSync, execSync } from 'node:child_process'
 import fs, { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os, { tmpdir } from 'node:os'
 import path, { join } from 'node:path'
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import {
   assertNoIndexLock,
   BranchAlreadyExistsError,
@@ -1107,25 +1107,34 @@ describe('fetchSourceBranchAsync', () => {
     rmSync(repo, { recursive: true, force: true })
   })
 
-  it('does not throw when the branch does not exist on origin', async () => {
-    const bare = mkdtempSync(path.join(tmpdir(), 'at-async-fetch-bare2-'))
-    execFileSync('git', ['init', '--bare', '-b', 'main'], { cwd: bare })
+  it.each([false, true])(
+    'discovers a previously missing ref after expiry or an explicit refresh (fresh=%s)',
+    async (freshFetch) => {
+      const bare = mkdtempSync(path.join(tmpdir(), 'at-async-fetch-bare2-'))
+      const repo = mkdtempSync(path.join(tmpdir(), 'at-async-fetch-repo2-'))
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const now = vi.spyOn(Date, 'now')
+      try {
+        execFileSync('git', ['clone', '--bare', repoDir, bare])
+        execFileSync('git', ['clone', bare, repo])
+        const branch = 'feature/new-remote-branch'
+        await fetchSourceBranchAsync(repo, branch)
+        expect(warn).not.toHaveBeenCalled()
 
-    const repo = mkdtempSync(path.join(tmpdir(), 'at-async-fetch-repo2-'))
-    execFileSync('git', ['init', '-b', 'main'], { cwd: repo })
-    execFileSync('git', ['config', 'user.email', 'test@test.com'], { cwd: repo })
-    execFileSync('git', ['config', 'user.name', 'test'], { cwd: repo })
-    writeFileSync(path.join(repo, 'f.txt'), 'hello')
-    execFileSync('git', ['add', '.'], { cwd: repo })
-    execFileSync('git', ['commit', '-m', 'init'], { cwd: repo })
-    execFileSync('git', ['remote', 'add', 'origin', bare], { cwd: repo })
-    execFileSync('git', ['push', 'origin', 'main'], { cwd: repo })
-
-    await expect(fetchSourceBranchAsync(repo, 'feature/does-not-exist')).resolves.toBeUndefined()
-
-    rmSync(repo, { recursive: true, force: true })
-    rmSync(bare, { recursive: true, force: true })
-  })
+        execFileSync('git', ['branch', branch, 'main'], { cwd: bare })
+        await fetchSourceBranchAsync(repo, branch)
+        expect(listRemoteBranches(repo)).not.toContain(`origin/${branch}`)
+        if (!freshFetch) now.mockReturnValue(Date.now() + 60 * 60_000)
+        await fetchSourceBranchAsync(repo, branch, 'origin', { freshFetch })
+        expect(listRemoteBranches(repo)).toContain(`origin/${branch}`)
+      } finally {
+        now.mockRestore()
+        warn.mockRestore()
+        rmSync(repo, { recursive: true, force: true })
+        rmSync(bare, { recursive: true, force: true })
+      }
+    },
+  )
 })
 
 describe('rebaseBranch dirty-worktree handling', () => {

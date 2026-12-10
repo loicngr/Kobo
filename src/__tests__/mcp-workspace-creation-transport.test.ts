@@ -47,7 +47,7 @@ vi.mock('../server/routes/workspaces.js', async () => {
         }),
       )
       .patch('/:id', async (c) => {
-        const body = await c.req.json()
+        const body = await c.req.json<Record<string, unknown>>()
         captured.lifecycleCalls.push({ path: c.req.path, body })
         return c.json({ id: c.req.param('id'), parentWorkspaceId: 'private-workflow', ...body })
       })
@@ -100,7 +100,7 @@ vi.mock('../server/routes/pull-requests.js', async () => {
   return {
     default: new Hono()
       .post('/diagnose', async (c) => {
-        const input = await c.req.json()
+        const input = await c.req.json<{ prNumber: number; projectPath: string }>()
         captured.prCalls.push('diagnose')
         return c.json({
           fingerprint: 'fresh',

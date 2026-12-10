@@ -4,6 +4,11 @@ All notable changes to Kōbō are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/). Each release is an `## <version>`
 section — the in-app "What's new" dialog reads released version sections.
 
+## Unreleased
+
+- Treat an already stopped dev server as stopped after checking its resources. An unconfirmed stop leaves the checkout in place and warns the operator while post-merge archiving and descendant hooks continue.
+- Avoid repeatedly fetching and logging missing remote source branches during Git status refreshes.
+
 ## 2.1.57
 
 - feat(slack): route bot messages and decision cards across shared channels
