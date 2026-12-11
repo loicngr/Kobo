@@ -18,6 +18,7 @@ import {
   initSlackQuestionsSchema,
   initSlackSchema,
 } from './slack-schema.js'
+import { initWorkflowRunSchema } from './workflow-run-schema.js'
 import { initWorkspaceMessageBatchSchema } from './workspace-message-batch-schema.js'
 import { initWorkspaceNotificationPrefsSchema } from './workspace-notification-schema.js'
 
@@ -290,4 +291,5 @@ export function initSchema(db: Database.Database): void {
   initWorkspaceNotificationPrefsSchema(db)
   initWorkspaceParentSchema(db)
   initSharedSlackChannels(db)
+  initWorkflowRunSchema(db)
 }

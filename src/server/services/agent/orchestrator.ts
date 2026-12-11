@@ -83,6 +83,7 @@ import { isUpdateMaintenanceActive } from '../update-maintenance-service.js'
 import { refreshNow } from '../usage/poller.js'
 import * as wakeupService from '../wakeup-service.js'
 import { emit, emitEphemeral } from '../websocket-service.js'
+import { interruptWorkflowRunsForSession } from '../workflow-run-service.js'
 import * as permissionPolicyService from '../workspace-permission-policy-service.js'
 import {
   getWorkspace as getWs,
@@ -2188,6 +2189,8 @@ function launchAgent(
       revokeControllerCapabilities(controller)
       closeProgressCapability(progressCapability)
       controllerProgressCapabilities.delete(controller)
+      // Same closed-database guard as progress bars: no engine means no running workflow.
+      if (progressCapability.database.open) interruptWorkflowRunsForSession(agentSessionId)
       if (launch?.parallelReview) {
         setImmediate(() => {
           if (
@@ -2523,6 +2526,19 @@ export function interruptAgent(workspaceId: string, options: InterruptAgentOptio
   if (options.disableAutoLoop && autoLoopService.getStatus(workspaceId).auto_loop) {
     autoLoopService.disable(workspaceId, 'user-action')
   }
+}
+
+/** Stop a workflow run through the live controller of its own session. */
+export async function stopWorkflowTask(
+  workspaceId: string,
+  sessionId: string,
+  taskId: string,
+): Promise<'requested' | 'no-controller'> {
+  const ctrl = [controllers.get(workspaceId), parallelReviewControllers.get(workspaceId)].find(
+    (candidate) => candidate?.agentSessionId === sessionId && !candidate.isClosed,
+  )
+  if (!ctrl) return 'no-controller'
+  return (await ctrl.stopTask(taskId)) ? 'requested' : 'no-controller'
 }
 
 /**

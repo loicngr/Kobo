@@ -155,6 +155,7 @@ proxy authorization in the preview component/service tests. See
 | `workspace_message_batches` | immutable recipient snapshots, request fingerprint and per-recipient delivery outcomes (v53); no stored message body |
 | `session_progress_bars` | agent-reported session activities, producer ordering, terminal state and durable individual dismissal (v54); CASCADE DELETE on workspace/session |
 | `mcp_message_requests` | durable external-message idempotency ledger; independent of event retention |
+| `workflow_runs` | Claude `Workflow` runs (v71): session, tool call, task/run ids, status, merged phase/agent snapshot, totals and the engine-reported script/transcript paths; CASCADE DELETE on workspace/session |
 | `schema_migrations` | applied migration versions, names and timestamps |
 | `slack_messages` | stored Slack traffic per linked channel, keyed `(channel_id, ts)`: direction `in`/`out`, state `queued \| dispatching \| delivered \| rejected \| unknown \| context \| awaiting-files`, display name, text, `files` (file references including a Slack download URL, which must never leave the backend), outbound rows use state `sent` (v62); v63 adds `buttons` (stored labels), `buttons_multiple`, `answered_at` (single-answer compare-and-set) and `click_of` (a click row's bot message); CASCADE DELETE on workspace |
 | `workspaces.slack_channel_id` | nullable Slack channel link, shared by workspaces since v70; `slack_trigger_text` is the optional workspace routing filter |
@@ -989,6 +990,48 @@ journal entries; `ActivityDigest.vue` hides its entry/dialog and removes its tim
 and visibility/network listeners. Wait for settings to load before starting the
 tracker. Disabling invalidates in-flight activity responses without acknowledging
 unread events or deleting history; re-enabling resumes from the saved checkpoint.
+
+### Claude workflow runs
+
+The Claude mapper emits `workflow:update` for `local_workflow` tasks in addition
+to their `subagent:progress` (kept for engine liveness; workflows stay excluded
+from agent cards). `workflow_progress` is untyped in the SDK: parse it tolerantly
+(`shared/workflow-runs.ts`), degrade to name/status/totals, merge snapshots by
+index. Paths come only from the engine's own `Workflow` tool result
+(`tool_use_result`), never from a request. `event-router` hands the update to
+`workflow-run-service.ts`, which upserts one row per `(session, tool call)` and
+broadcasts the public run as the ephemeral `workflow:run`; nothing reaches
+`ws_events`. A resumed run reuses the Claude run id with a new task id, so rows
+link through `resumed_from_id`, and the run summary `<session>/workflows/<runId>.json`
+is rewritten by each run: a result whose `taskId` differs is reported superseded.
+Controller closure (same closed-database guard as progress bars) and startup turn
+`running` rows into `interrupted`; a terminal row never goes back to running.
+
+Operator routes live in `routes/workflow-runs.ts` under `/api/workspaces/:id/workflow-runs`.
+Files (`workflow-run-files.ts`) must resolve inside `CLAUDE_CONFIG_DIR` (default
+`~/.claude`) through `resolvePathInside`; agent ids must be in the stored snapshot;
+scripts, summaries and transcript pages are size-bounded. Stop goes through
+`Query.stopTask` of the live controller of the run's own session; without one the
+run is marked interrupted. Resume and edited-script runs are chat requests to the
+run's session through `deliverWorkspaceMessage` (all chat guards apply, a ready
+auto-loop pauses); the edited script is written with `wx` next to the original,
+after a sha256 check, and removed again when delivery is definitively refused
+(kept when dispatch is uncertain, code `delivery_unknown`). Only one relaunch per
+`(session, run id)`: `reserveWorkflowRelaunch` refuses with `run_already_active`
+while a row with that run id runs or another request is pending (until the new run
+reports its run id, the session closes, or three minutes pass). Launch results are
+accepted only for tool ids of a `Workflow` call, since parallel results share one
+`tool_use_result`. A symlinked `CLAUDE_CONFIG_DIR` accepts paths recorded through
+the link or the real location. Resume after the engine process exited replays finished
+agent calls from cache when the session has Read access to the script path.
+
+Client: `stores/workflow-runs.ts` holds the selected workspace's runs (hydrated by
+`MainLayout` on selection and by `refreshLiveState` on reconnect, merged from
+`workflow:run`, stale responses dropped by generation; no polling).
+`WorkflowRunsPanel.vue` sits in the sub-agents tab, which stays visible while the
+workspace has runs. Resume and edited-script runs confirm first when the auto-loop
+is ready (`use-workflow-request.ts`). The `Workflow` chat line shows the run name
+(or `export const meta` name) and live status, never the script source.
 
 ### Pinned conversation blocks
 

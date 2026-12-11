@@ -43,7 +43,8 @@
     <div class="tool-header" @click="canToggleOutput && toggleExpand()">
       <q-icon :name="toolIcon" size="14px" class="tool-icon" />
       <span class="tool-name">{{ item.name }}</span>
-      <span v-if="fallbackLabel" class="tool-arg" :title="extractRawLabel(item.input) || fallbackLabel">{{ fallbackLabel }}</span>
+      <span v-if="fallbackLabel" class="tool-arg" :title="item.name === 'Workflow' ? fallbackLabel : extractRawLabel(item.input) || fallbackLabel">{{ fallbackLabel }}</span>
+      <span v-if="workflowRun" class="tool-workflow-status" :data-status="workflowRun.status">{{ t(`workflows.status.${workflowRun.status}`) }}</span>
       <q-icon
         v-if="item.result?.isError"
         name="error_outline"
@@ -72,10 +73,12 @@
 <script setup lang="ts">
 import type { ConversationItem } from 'src/services/agent-event-view'
 import { computeInlineDiff, type DiffLine, getFileChangeInfo } from 'src/services/inline-diff'
+import { useWorkflowRunsStore } from 'src/stores/workflow-runs'
 import { useWorkspaceStore } from 'src/stores/workspace'
 import { compactPath } from 'src/utils/compact-path'
 import { isUnexplainedMemoryError } from 'src/utils/memory-tool-error'
 import { requestDiffOpen } from 'src/utils/pending-diff-open'
+import { workflowMetaName } from 'src/utils/workflow-runs'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
@@ -83,7 +86,14 @@ const props = defineProps<{ item: Extract<ConversationItem, { type: 'tool' }>; s
 
 const expanded = ref(false)
 const workspaceStore = useWorkspaceStore()
+const workflowRuns = useWorkflowRunsStore()
 const { t } = useI18n()
+// Saved copies render outside their conversation: no live run status for them.
+const workflowRun = computed(() =>
+  props.item.name === 'Workflow' && !props.staticContent
+    ? workflowRuns.runForToolCall(props.item.toolCallId)
+    : undefined,
+)
 
 const fileChange = computed(() => getFileChangeInfo(props.item.name, props.item.input))
 const displayFilePath = computed(() =>
@@ -121,11 +131,14 @@ const TOOL_ICONS: Record<string, string> = {
   ExitPlanMode: 'check_circle_outline',
   KillShell: 'stop_circle',
   BashOutput: 'terminal',
+  Workflow: 'account_tree',
 }
 const toolIcon = computed(() => TOOL_ICONS[props.item.name] ?? 'build')
 
 const fallbackLabel = computed(() => {
   if (fileChange.value) return ''
+  // The input holds the whole script: show its name, never its source.
+  if (props.item.name === 'Workflow') return workflowRun.value?.name || workflowMetaName(props.item.input) || ''
   const input = props.item.input
   const raw = extractRawLabel(input)
   return raw ? compactPath(raw, props.staticContent ? null : workspaceStore.selectedWorkspace) : ''
@@ -262,6 +275,15 @@ watch(
   font-size: 11.5px;
 }
 .tool-open-diff { flex-shrink: 0; }
+.tool-workflow-status {
+  flex-shrink: 0;
+  color: var(--kobo-text-3);
+  font-size: 11px;
+}
+.tool-workflow-status[data-status='running'] { color: var(--kobo-success); }
+.tool-workflow-status[data-status='failed'] { color: var(--kobo-danger); }
+.tool-workflow-status[data-status='stopped'],
+.tool-workflow-status[data-status='interrupted'] { color: var(--kobo-warning); }
 .tool-path {
   flex: 1;
 }

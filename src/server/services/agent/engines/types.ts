@@ -1,5 +1,6 @@
 import type { KoboLaunchInstructions } from '../../../../shared/launch-instructions.js'
 import type { QuestionSelections } from '../../../../shared/question-selections.js'
+import type { WorkflowSnapshot } from '../../../../shared/workflow-runs.js'
 import type { EffectiveSettings } from '../../settings-service.js'
 
 // ── Engine contract ───────────────────────────────────────────────────────────
@@ -71,6 +72,8 @@ export interface EngineProcess {
    * stop was requested for. Omitted by engines that cannot stop one sub-agent.
    */
   stopSubagents?(ids?: string[]): number
+  /** Stop one SDK background task by task id (Claude workflow runs). */
+  stopTask?(taskId: string): Promise<void>
   stop(): Promise<void>
   /** Non-consuming synchronous lookup in the same live map used by resolution. */
   hasPendingUserInput?(toolCallId: string): boolean
@@ -266,6 +269,28 @@ type AgentEventPayload =
       toolUses?: number
       durationMs?: number
     }
+  /**
+   * Claude dynamic workflow run (task type `local_workflow`), in addition to its
+   * `subagent:progress`. Routed to the workflow-run service and broadcast as the
+   * ephemeral `workflow:run` event; never persisted to `ws_events`.
+   */
+  | {
+      kind: 'workflow:update'
+      toolCallId: string
+      taskId?: string
+      runId?: string
+      resumeFromRunId?: string
+      name?: string
+      status?: 'running' | 'completed' | 'failed' | 'stopped'
+      /** Only from the engine's own `Workflow` tool result. */
+      scriptPath?: string
+      transcriptDir?: string
+      /** Absent when the message carried no (parsable) `workflow_progress`. */
+      snapshot?: WorkflowSnapshot
+      totalTokens?: number
+      toolCalls?: number
+      durationMs?: number
+    }
   // Meta
   | { kind: 'session:context-usage'; usedTokens: number; maxTokens: number }
   | { kind: 'skills:discovered'; skills: string[] }
@@ -304,6 +329,7 @@ export const ALL_AGENT_EVENT_KINDS = [
   'tool:call',
   'tool:result',
   'subagent:progress',
+  'workflow:update',
   'skills:discovered',
   'usage',
   'session:context-usage',

@@ -208,12 +208,16 @@ describe('event-mapper', () => {
           asMsg({ type: 'system', subtype: 'task_started', task_id: 'job', tool_use_id: 'tool', task_type: taskType }),
           state,
         )
+        // A workflow also emits its own `workflow:update` after the subagent:progress.
         for (const message of [
           { subtype: 'task_progress', task_id: 'job' },
           { subtype: 'task_notification', tool_use_id: 'tool', status: 'completed' },
           { subtype: 'task_updated', task_id: 'job', patch: { status: 'killed' } },
         ])
-          expect(mapSdkMessage(asMsg({ type: 'system', ...message }), state)).toMatchObject([{ taskType }])
+          expect(mapSdkMessage(asMsg({ type: 'system', ...message }), state)[0]).toMatchObject({
+            kind: 'subagent:progress',
+            taskType,
+          })
       },
     )
 

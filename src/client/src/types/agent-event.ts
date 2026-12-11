@@ -2,6 +2,8 @@
 // sync — the frontend has its own tsconfig + package root, so the backend file
 // cannot be imported directly. See `src/server/services/agent/engines/types.ts`.
 
+import type { WorkflowSnapshot } from '../../../shared/workflow-runs.js'
+
 export interface RateLimitBucket {
   id: string
   label?: string
@@ -92,6 +94,28 @@ type AgentEventPayload =
       toolUses?: number
       durationMs?: number
     }
+  /**
+   * Claude dynamic workflow run (task type `local_workflow`), in addition to its
+   * `subagent:progress`. Routed to the workflow-run service and broadcast as the
+   * ephemeral `workflow:run` event; never persisted to `ws_events`.
+   */
+  | {
+      kind: 'workflow:update'
+      toolCallId: string
+      taskId?: string
+      runId?: string
+      resumeFromRunId?: string
+      name?: string
+      status?: 'running' | 'completed' | 'failed' | 'stopped'
+      /** Only from the engine's own `Workflow` tool result. */
+      scriptPath?: string
+      transcriptDir?: string
+      /** Absent when the message carried no (parsable) `workflow_progress`. */
+      snapshot?: WorkflowSnapshot
+      totalTokens?: number
+      toolCalls?: number
+      durationMs?: number
+    }
   // Meta
   | { kind: 'session:context-usage'; usedTokens: number; maxTokens: number }
   | { kind: 'skills:discovered'; skills: string[] }
@@ -130,6 +154,7 @@ export const ALL_AGENT_EVENT_KINDS = [
   'tool:call',
   'tool:result',
   'subagent:progress',
+  'workflow:update',
   'skills:discovered',
   'usage',
   'session:context-usage',

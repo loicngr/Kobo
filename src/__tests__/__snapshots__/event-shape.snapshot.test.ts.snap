@@ -79,6 +79,29 @@ exports[`AgentEvent shape snapshot > matches the snapshot > agent-event-shape 1`
     "toolUses": 2,
     "durationMs": 1500
   },
+  "workflow:update": {
+    "kind": "workflow:update",
+    "toolCallId": "t3",
+    "taskId": "w1",
+    "name": "review",
+    "status": "running",
+    "snapshot": {
+      "phases": [
+        {
+          "index": 1,
+          "title": "Scan"
+        }
+      ],
+      "agents": [
+        {
+          "index": 1,
+          "label": "scan",
+          "state": "start"
+        }
+      ]
+    },
+    "totalTokens": 10
+  },
   "skills:discovered": {
     "kind": "skills:discovered",
     "skills": [

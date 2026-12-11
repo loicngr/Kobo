@@ -30,6 +30,38 @@ beforeEach(() => {
 })
 afterEach(() => vi.unstubAllGlobals())
 
+function mountLayout() {
+  return shallowMount(MainLayout, {
+    global: {
+      plugins: [createI18n({ legacy: false, locale: 'en', messages: { en } })],
+      renderStubDefaultSlot: true,
+      stubs: Object.fromEntries(
+        [
+          'q-layout',
+          'q-drawer',
+          'q-tabs',
+          'q-badge',
+          'q-icon',
+          'q-btn',
+          'q-banner',
+          'q-tab',
+          'q-tab-panels',
+          'q-tab-panel',
+          'q-separator',
+          'q-tooltip',
+          'q-page-container',
+          'router-view',
+          'GitPanel',
+          'DocumentsPanel',
+          'TerminalPanel',
+          'SchedulePanel',
+          'MemoryPanel',
+        ].map((name) => [name, true]),
+      ),
+    },
+  })
+}
+
 it.each(['claude-code', 'codex'])(
   'shows %s reviewer subagents on Vibe and follows session selection',
   async (engine) => {
@@ -41,35 +73,7 @@ it.each(['claude-code', 'codex'])(
       { id: 'review', workspaceId: 'w', engine, role: 'parallel-review', status: 'running' },
     ] as typeof store.sessions
     store.selectedSessionId = 'review'
-    const wrapper = shallowMount(MainLayout, {
-      global: {
-        plugins: [createI18n({ legacy: false, locale: 'en', messages: { en } })],
-        renderStubDefaultSlot: true,
-        stubs: Object.fromEntries(
-          [
-            'q-layout',
-            'q-drawer',
-            'q-tabs',
-            'q-badge',
-            'q-icon',
-            'q-btn',
-            'q-banner',
-            'q-tab',
-            'q-tab-panels',
-            'q-tab-panel',
-            'q-separator',
-            'q-tooltip',
-            'q-page-container',
-            'router-view',
-            'GitPanel',
-            'DocumentsPanel',
-            'TerminalPanel',
-            'SchedulePanel',
-            'MemoryPanel',
-          ].map((name) => [name, true]),
-        ),
-      },
-    })
+    const wrapper = mountLayout()
     try {
       expect(wrapper.find('[data-tour="ws-tabnav-subagents"]').exists()).toBe(true)
       expect(wrapper.findComponent({ name: 'SubagentsPanel' }).exists()).toBe(true)
@@ -93,3 +97,40 @@ it.each(['claude-code', 'codex'])(
     }
   },
 )
+
+it('shows the workflow runs of a workspace in the sub-agents tab, even without sub-agent support', async () => {
+  const fetchMock = vi.fn(async (url: string) =>
+    String(url).includes('/workflow-runs')
+      ? Response.json({
+          runs: [
+            {
+              id: 'r1',
+              workspaceId: 'w',
+              sessionId: 's',
+              toolCallId: 't',
+              status: 'completed',
+              phases: [],
+              agents: [],
+              startedAt: '2026-12-11T10:00:00.000Z',
+              updatedAt: '2026-12-11T10:00:00.000Z',
+            },
+          ],
+        })
+      : Response.json({ sounds: [], documents: [], proposals: [] }),
+  )
+  vi.stubGlobal('fetch', fetchMock)
+  const store = useWorkspaceStore()
+  store.workspaces = [{ id: 'w', engine: 'mistral-vibe' }] as typeof store.workspaces
+  store.selectedWorkspaceId = 'w'
+  const wrapper = mountLayout()
+  try {
+    expect(wrapper.find('[data-tour="ws-tabnav-subagents"]').exists()).toBe(false)
+    await flushPromises()
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/api/workspaces/w/workflow-runs'))).toBe(true)
+    expect(wrapper.find('[data-tour="ws-tabnav-subagents"]').exists()).toBe(true)
+    expect(wrapper.findComponent({ name: 'WorkflowRunsPanel' }).exists()).toBe(true)
+    expect(wrapper.findComponent({ name: 'SubagentsPanel' }).exists()).toBe(false)
+  } finally {
+    wrapper.unmount()
+  }
+})

@@ -113,6 +113,7 @@ import { startUpdateChecker, stopUpdateChecker } from './services/update-check-s
 import { startUsagePoller, stopUsagePoller } from './services/usage/index.js'
 import * as wakeupService from './services/wakeup-service.js'
 import { handleConnection, setMessageHandler } from './services/websocket-service.js'
+import { reconcileWorkflowRuns } from './services/workflow-run-service.js'
 import { reconcileGroupMessageBatches, stopGroupMessageBatches } from './services/workspace-group-message-service.js'
 import { deliverWorkspaceMessage } from './services/workspace-message-service.js'
 import { getWorkspace } from './services/workspace-service.js'
@@ -200,6 +201,7 @@ const dailyBackupScheduler = startDailyDbBackupScheduler(async () => {
 // Initialize process cleanup, agent watchdog, PR watcher, and wakeup rehydration
 reconcileOrphanSessions()
 reconcileOrphanedProgressBars()
+reconcileWorkflowRuns()
 reconcileReviewReturns()
 reconcileSessionHandoffs()
 // Deliver any new default prompt templates to existing installs (seed-once via the

@@ -179,6 +179,13 @@ export class SessionController {
     return this._engineProcess.stopSubagents(ids)
   }
 
+  /** Stop one SDK background task; false when the engine cannot. */
+  async stopTask(taskId: string): Promise<boolean> {
+    if (!this._engineProcess?.stopTask) return false
+    await this._engineProcess.stopTask(taskId)
+    return true
+  }
+
   stop(): Promise<void> {
     if (!this._stopPromise) {
       this._stopPromise = this.stopEngine().catch((err) => {

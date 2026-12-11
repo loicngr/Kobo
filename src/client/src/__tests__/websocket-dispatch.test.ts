@@ -2237,6 +2237,55 @@ it('rehydrates the selected progress scope on live-state refresh after reconnect
   progress.reset()
 })
 
+it('merges live workflow runs of the envelope workspace and rehydrates them on reconnect', async () => {
+  setActivePinia(createPinia())
+  const { useWebSocketStore } = await import('../stores/websocket')
+  const { useWorkspaceStore } = await import('../stores/workspace')
+  const { useWorkflowRunsStore } = await import('../stores/workflow-runs')
+  const { useAutoLoopReviewStore } = await import('../stores/auto-loop-review')
+  const runs = useWorkflowRunsStore()
+  runs.selectWorkspace('w1')
+  const run = {
+    id: 'r1',
+    workspaceId: 'w1',
+    sessionId: 's1',
+    toolCallId: 'toolu_1',
+    taskId: 't1',
+    runId: 'run-1',
+    resumedFromId: null,
+    name: 'spike',
+    status: 'running',
+    phases: [],
+    agents: [],
+    totalTokens: null,
+    toolCalls: null,
+    durationMs: null,
+    hasScript: true,
+    startedAt: '2026-12-11T10:00:00.000Z',
+    updatedAt: '2026-12-11T10:00:00.000Z',
+    endedAt: null,
+  }
+  const ws = useWebSocketStore()
+  const addActivity = vi.spyOn(useWorkspaceStore(), 'addActivityItem')
+  ws._routeMessage({ type: 'workflow:run', workspaceId: 'other', sessionId: 's1', payload: run })
+  expect(runs.runs).toEqual([])
+  ws._routeMessage({ type: 'workflow:run', workspaceId: 'w1', sessionId: 's1', payload: run })
+  expect(runs.runs.map((item) => item.id)).toEqual(['r1'])
+  expect(addActivity).not.toHaveBeenCalled()
+
+  ws.connected = true
+  const workspace = useWorkspaceStore()
+  workspace.workspaces = []
+  workspace.selectedWorkspaceId = null
+  workspace.autoLoopMessages = {}
+  vi.spyOn(workspace, 'fetchWorkspacesInfo').mockResolvedValue()
+  vi.spyOn(workspace, 'fetchAutoLoopStates').mockResolvedValue()
+  vi.spyOn(useAutoLoopReviewStore(), 'refreshKnown').mockResolvedValue()
+  const refresh = vi.spyOn(runs, 'refresh').mockResolvedValue()
+  await ws.refreshLiveState()
+  expect(refresh).toHaveBeenCalledOnce()
+})
+
 it.each(['claude-code', 'mistral-vibe'])(
   'reports refused forced delivery for %s without queueing or resending',
   async (engine) => {

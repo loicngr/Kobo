@@ -12,6 +12,7 @@ import { useProgressBarsStore } from 'src/stores/progress-bars'
 import { useSessionHandoffStore } from 'src/stores/session-handoff'
 import { type GlobalSettings, useSettingsStore } from 'src/stores/settings'
 import { useUpdateStore } from 'src/stores/update'
+import { useWorkflowRunsStore } from 'src/stores/workflow-runs'
 import type { AgentEvent } from 'src/types/agent-event'
 import type { ProviderId, UsageSnapshot } from 'src/types/usage'
 import { authenticatedWebSocketUrl } from 'src/utils/auth-token'
@@ -28,6 +29,7 @@ import type { ParallelReviewStatus } from '../../../shared/review'
 import type { ReviewReturnStatus } from '../../../shared/review-return'
 import type { SessionHandoff } from '../../../shared/session-handoff'
 import { isSlackQuestionMirror } from '../../../shared/slack-question-mirror'
+import { WORKFLOW_RUN_EVENT, type WorkflowRun } from '../../../shared/workflow-runs'
 import { allowsToast, normalizeWorkspaceNotificationPrefs } from '../../../shared/workspace-notifications'
 import { parseMessageSource } from '../utils/message-source'
 import type { DevServerStatus } from './dev-server'
@@ -744,6 +746,7 @@ export const useWebSocketStore = defineStore('websocket', {
           workspaceStore.refreshSessionContextUsage(workspaceStore.selectedWorkspaceId),
         workspaceStore.fetchAutoLoopStates(),
         useProgressBarsStore().refresh(),
+        useWorkflowRunsStore().refresh(),
         usePinnedMessagesStore().refresh(),
         useAutoLoopReviewStore().refreshKnown(),
         useParallelReviewStore().refreshKnown(),
@@ -1041,6 +1044,11 @@ export const useWebSocketStore = defineStore('websocket', {
             break
           if (typeof payload.id === 'string' && typeof payload.revision === 'number')
             useProgressBarsStore().apply(payload as unknown as ProgressBar)
+          break
+        }
+        case WORKFLOW_RUN_EVENT: {
+          if (wid && !this._replaying && payload.workspaceId === wid && typeof payload.id === 'string')
+            useWorkflowRunsStore().apply(payload as unknown as WorkflowRun)
           break
         }
         case 'workspace:handoff': {

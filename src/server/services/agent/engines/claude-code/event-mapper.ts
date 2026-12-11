@@ -1,4 +1,5 @@
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk'
+import { parseWorkflowProgress } from '../../../../../shared/workflow-runs.js'
 import type { AgentEvent, AgentEventOrigin, RateLimitBucket, RateLimitInfo } from '../types.js'
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -132,6 +133,18 @@ export interface MapperState {
    * of the task (task_progress, task_updated) with the same classification.
    */
   taskFlags: Map<string, { ambient?: boolean; skipTranscript?: boolean }>
+  /** Every `Workflow` tool call id -> the `resumeFromRunId` of its input, if any. */
+  workflowCalls: Map<string, { resumeFromRunId?: string }>
+}
+
+const WORKFLOW_STATUS: Record<
+  'running' | 'done' | 'failed' | 'stopped',
+  'running' | 'completed' | 'failed' | 'stopped'
+> = {
+  running: 'running',
+  done: 'completed',
+  failed: 'failed',
+  stopped: 'stopped',
 }
 
 /** SDKTaskNotificationMessage.status -> subagent:progress terminal status. */
@@ -163,6 +176,7 @@ export function createMapperState(): MapperState {
     taskToolUseIds: new Map(),
     taskTypes: new Map(),
     taskFlags: new Map(),
+    workflowCalls: new Map(),
   }
 }
 
@@ -238,6 +252,33 @@ export function mapSdkMessage(msg: SDKMessage, state: MapperState): AgentEvent[]
     }
     return event
   })
+}
+
+/** The engine's own `Workflow` tool result: the only source of run paths. */
+function workflowLaunch(block: Record<string, unknown>, result: unknown, state: MapperState): AgentEvent | undefined {
+  if (!result || typeof result !== 'object' || typeof block.tool_use_id !== 'string') return undefined
+  // Parallel results share one message-level tool_use_result: only a Workflow call owns it.
+  const call = state.workflowCalls.get(block.tool_use_id)
+  if (!call) return undefined
+  const launch = result as Record<string, unknown>
+  if (launch.taskType !== 'local_workflow' || launch.status !== 'async_launched') return undefined
+  const text = (value: unknown) => (typeof value === 'string' && value ? value : undefined)
+  const resumeFromRunId = call.resumeFromRunId
+  const taskId = text(launch.taskId)
+  if (taskId) {
+    state.taskToolUseIds.set(taskId, block.tool_use_id)
+    state.taskTypes.set(taskId, 'local_workflow')
+  }
+  return {
+    kind: 'workflow:update',
+    toolCallId: block.tool_use_id,
+    ...(taskId ? { taskId } : {}),
+    ...(text(launch.runId) ? { runId: text(launch.runId) } : {}),
+    ...(text(launch.workflowName) ? { name: text(launch.workflowName) } : {}),
+    ...(resumeFromRunId ? { resumeFromRunId } : {}),
+    ...(text(launch.scriptPath) ? { scriptPath: text(launch.scriptPath) } : {}),
+    ...(text(launch.transcriptDir) ? { transcriptDir: text(launch.transcriptDir) } : {}),
+  }
 }
 
 function sdkCompactionId(msg: SDKMessage): string | undefined {
@@ -392,6 +433,22 @@ function mapSdkMessagePayload(msg: SDKMessage, state: MapperState): AgentEvent[]
         toolUses: typeof usage?.tool_uses === 'number' ? (usage.tool_uses as number) : undefined,
         durationMs: typeof usage?.duration_ms === 'number' ? (usage.duration_ms as number) : undefined,
       })
+      if (taskType === 'local_workflow') {
+        const snapshot = parseWorkflowProgress(parsed.workflow_progress)
+        const resumeFromRunId = state.workflowCalls.get(toolCallId)?.resumeFromRunId
+        events.push({
+          kind: 'workflow:update',
+          toolCallId,
+          ...(taskId ? { taskId } : {}),
+          ...(resumeFromRunId ? { resumeFromRunId } : {}),
+          ...(typeof parsed.workflow_name === 'string' ? { name: parsed.workflow_name as string } : {}),
+          status: WORKFLOW_STATUS[status],
+          ...(snapshot ? { snapshot } : {}),
+          ...(typeof usage?.total_tokens === 'number' ? { totalTokens: usage.total_tokens as number } : {}),
+          ...(typeof usage?.tool_uses === 'number' ? { toolCalls: usage.tool_uses as number } : {}),
+          ...(typeof usage?.duration_ms === 'number' ? { durationMs: usage.duration_ms as number } : {}),
+        })
+      }
       return events
     }
     if (subtype === 'init') {
@@ -461,6 +518,12 @@ function mapSdkMessagePayload(msg: SDKMessage, state: MapperState): AgentEvent[]
         }
       }
       if (blockType === 'tool_use') {
+        const input = block.input as Record<string, unknown> | undefined
+        if (block.name === 'Workflow' && typeof block.id === 'string')
+          state.workflowCalls.set(
+            block.id,
+            typeof input?.resumeFromRunId === 'string' ? { resumeFromRunId: input.resumeFromRunId } : {},
+          )
         events.push({
           kind: 'tool:call',
           messageId,
@@ -501,6 +564,8 @@ function mapSdkMessagePayload(msg: SDKMessage, state: MapperState): AgentEvent[]
           output: block.content ?? null,
           isError: block.is_error === true,
         })
+        const launched = workflowLaunch(block, parsed.tool_use_result, state)
+        if (launched) events.push(launched)
       }
     }
     return events

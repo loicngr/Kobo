@@ -413,6 +413,7 @@ function foldRange(
       case 'usage':
       case 'rate_limit':
       case 'subagent:progress':
+      case 'workflow:update':
         break
       default: {
         // Exhaustiveness check — a new AgentEvent kind added upstream must be

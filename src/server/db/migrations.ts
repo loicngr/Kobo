@@ -20,6 +20,7 @@ import {
   initSlackQuestionsSchema,
   initSlackSchema,
 } from './slack-schema.js'
+import { initWorkflowRunSchema } from './workflow-run-schema.js'
 import { initWorkspaceMessageBatchSchema } from './workspace-message-batch-schema.js'
 import { initWorkspaceNotificationPrefsSchema } from './workspace-notification-schema.js'
 
@@ -918,6 +919,7 @@ export const migrations: Migration[] = [
     },
   },
   { version: 70, name: 'shared-slack-channels', migrate: initSharedSlackChannels },
+  { version: 71, name: 'claude-workflow-runs', migrate: initWorkflowRunSchema },
 ]
 
 /** Current schema version — always equals the highest migration version. */

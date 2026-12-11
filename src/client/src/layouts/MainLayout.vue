@@ -84,7 +84,9 @@
               </q-tab-panel>
 
               <q-tab-panel v-if="subagentsTabVisible" name="subagents" data-tour="ws-tab-subagents" class="q-pa-none">
-                <SubagentsPanel />
+                <WorkflowRunsPanel v-if="workflowRuns.runs.length || workflowRuns.error" />
+                <q-separator v-if="workflowRuns.runs.length && subagentsSupported" dark />
+                <SubagentsPanel v-if="subagentsSupported" />
               </q-tab-panel>
 
               <q-tab-panel name="documents" data-tour="ws-tab-documents" class="q-pa-none">
@@ -180,6 +182,7 @@ import SubagentsPanel from 'src/components/SubagentsPanel.vue'
 import TasksPanel from 'src/components/TasksPanel.vue'
 import ToolsPanel from 'src/components/ToolsPanel.vue'
 import WhatsNewDialog from 'src/components/WhatsNewDialog.vue'
+import WorkflowRunsPanel from 'src/components/WorkflowRunsPanel.vue'
 import WorkspaceList from 'src/components/WorkspaceList.vue'
 import { usePointerResize } from 'src/composables/use-pointer-resize'
 import { useTours } from 'src/composables/use-tours'
@@ -194,6 +197,7 @@ import { useCustomSoundsStore } from 'src/stores/custom-sounds'
 import { useDocumentsStore } from 'src/stores/documents'
 import { useLayoutStore } from 'src/stores/layout'
 import { useMemoryStore } from 'src/stores/memory'
+import { useWorkflowRunsStore } from 'src/stores/workflow-runs'
 import { useWorkspaceStore } from 'src/stores/workspace'
 import { getCurrentSession } from 'src/utils/current-session'
 import { cappedDrawerWidth } from 'src/utils/drawer-width'
@@ -363,12 +367,23 @@ watch(
   { immediate: true },
 )
 
-const subagentsTabVisible = computed(() =>
+const subagentsSupported = computed(() =>
   supportsSubagents(
     store.sessions.find(
       (session) => session.id === store.selectedSessionId && session.workspaceId === store.selectedWorkspaceId,
     )?.engine ?? store.selectedWorkspace?.engine,
   ),
+)
+// Claude workflow runs share this tab and keep it visible after an engine change.
+const workflowRuns = useWorkflowRunsStore()
+const subagentsTabVisible = computed(() => subagentsSupported.value || workflowRuns.runs.length > 0)
+watch(
+  () => store.selectedWorkspaceId,
+  (workspaceId) => {
+    workflowRuns.selectWorkspace(workspaceId)
+    void workflowRuns.refresh()
+  },
+  { immediate: true },
 )
 
 // If the user was viewing the SUB-AGENTS tab and switches to a workspace where

@@ -1153,6 +1153,9 @@ export function createClaudeCodeEngine(): AgentEngine {
           for (const taskId of targets) requestStopTask(taskId)
           return targets.size
         },
+        stopTask(taskId: string): Promise<void> {
+          return q.stopTask(taskId)
+        },
         interrupt() {
           userInterrupted = true
           // The SDK ends an interrupted run by emitting a `result` with

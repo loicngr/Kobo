@@ -39,6 +39,7 @@ import {
 import autoLoopMessagesRoutes from './auto-loop-messages.js'
 import ciJobLogsRoutes from './ci-job-logs.js'
 import parallelReviewRoutes from './parallel-reviews.js'
+import workflowRunRoutes from './workflow-runs.js'
 
 const execFileAsync = promisify(execFileCb)
 
@@ -230,6 +231,7 @@ for (const route of [
 }
 
 app.route('/', parallelReviewRoutes)
+app.route('/', workflowRunRoutes)
 app.route('/', ciJobLogsRoutes)
 
 // User prompt actions must reject before cancelling timers, stopping engines,
