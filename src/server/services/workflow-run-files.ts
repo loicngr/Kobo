@@ -30,8 +30,10 @@ function contained(recorded: string | null): string {
     // Claude may report paths through a symlinked config dir (dotfiles) or through
     // its real location; resolvePathInside still checks the real path against the real root.
     const configured = path.resolve(claudeConfigDir())
-    const root = isPathInside(configured, recorded) ? configured : fs.realpathSync(configured)
-    return resolvePathInside(root, recorded)
+    if (isPathInside(configured, recorded)) return resolvePathInside(configured, recorded)
+    // Any other spelling (macOS /var, a linked home) is compared on real locations.
+    const canonical = path.join(fs.realpathSync(path.dirname(recorded)), path.basename(recorded))
+    return resolvePathInside(fs.realpathSync(configured), canonical)
   } catch (error) {
     if (error instanceof Error && /escapes allowed root/.test(error.message))
       throw new WorkflowRunError(403, 'outside_claude_config', 'Workflow path is outside the Claude configuration')
