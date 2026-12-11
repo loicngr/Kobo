@@ -1035,22 +1035,25 @@ it('ignores unrelated standalone containers when a Compose instance file was rem
   }
 })
 
-it('keeps failure when a custom stop fails and a running container has no ownership labels', async () => {
+it.each([
+  ['stopped', 'container-id\t\n'],
+  ['failed', 'container-id\t\nowned-id\t<worktree>\n'],
+])('ignores containers without a Compose working directory label: %s', async (outcome, listing) => {
   vi.mocked(getWorkspace).mockReturnValue(makeWorkspace())
   vi.mocked(getProjectSettings).mockReturnValue(
     makeProjectSettings({ devServer: { startCommand: 'start-custom', stopCommand: 'stop-custom' } }),
   )
-  vi.mocked(execFile).mockImplementation(((command: string, args: string[], ...rest: unknown[]) => {
+  vi.mocked(execFile).mockImplementation(((command: string, _args: string[], ...rest: unknown[]) => {
     const callback = rest.at(-1) as (err: Error | null, stdout: string) => void
     if (command === 'bash') callback(new Error('stop failed'), '')
-    else callback(null, args.includes('label=com.docker.compose.project') ? '' : 'container-id\t\n')
+    else callback(null, listing.replace('<worktree>', os.tmpdir()))
     return {}
   }) as never)
-  await expect(stopDevServer('w')).rejects.toThrow('Dev server stop failed')
-  expect(updateDevServerStatus).not.toHaveBeenCalledWith('w', 'stopped')
+  if (outcome === 'failed') await expect(stopDevServer('w')).rejects.toThrow('containers are still running')
+  else await expect(stopDevServer('w')).resolves.toMatchObject({ status: 'stopped' })
 })
 
-it.each(['container-id\t\n', 'container-id\t/worktrees/missing/backend\n', 'offline'])(
+it.each(['container-id\t/worktrees/missing/backend\n', 'offline'])(
   'refuses a purge with no instance or worktree when Compose ownership is still uncertain: %s',
   async (inspection) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kobo-stop-no-worktree-'))
@@ -1599,4 +1602,13 @@ describe('startDevServer worktree preconditions', () => {
     expect(() => startDevServer('ws-guard')).toThrow(error)
     expect(spawn).not.toHaveBeenCalled()
   })
+})
+
+it('treats a host without the docker command as having no containers', async () => {
+  vi.mocked(getWorkspace).mockReturnValue(makeWorkspace({ id: 'w', worktreePath: '/worktrees/missing' }))
+  vi.mocked(getProjectSettings).mockReturnValue(
+    makeProjectSettings({ devServer: { startCommand: 'npm run dev', stopCommand: 'must-not-run' } }),
+  )
+  mockCommandFailure(Object.assign(new Error('spawn docker ENOENT'), { code: 'ENOENT' }))
+  await expect(stopDevServer('w')).resolves.toMatchObject({ status: 'stopped' })
 })

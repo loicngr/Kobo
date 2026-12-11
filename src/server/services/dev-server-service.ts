@@ -711,29 +711,39 @@ async function hasWorkspaceContainers(
   worktree: string,
   usesComposeInstances: boolean,
 ): Promise<boolean> {
+  // Without a docker command there is no container to protect (projects running without Docker).
+  const dockerPs = (args: string[]) =>
+    runCommand('docker', args, { timeout: 10_000 }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return ''
+      throw error
+    })
   if (projectName) {
-    const ids = await runCommand(
-      'docker',
-      ['ps', '--filter', `label=com.docker.compose.project=${projectName}`, '--format', '{{.ID}}'],
-      { timeout: 10_000 },
-    )
+    const ids = await dockerPs([
+      'ps',
+      '--filter',
+      `label=com.docker.compose.project=${projectName}`,
+      '--format',
+      '{{.ID}}',
+    ])
     return !!ids.trim()
   }
   // The stop script may have already removed the instance file. Compose records the checkout it ran from.
   if (!path.isAbsolute(worktree)) throw new Error('Cannot identify the Compose working directory')
   const physicalWorktree = existsSync(worktree) ? realpathSync(worktree) : worktree
   const filter = usesComposeInstances ? ['--filter', 'label=com.docker.compose.project'] : []
-  const directories = await runCommand(
-    'docker',
-    ['ps', ...filter, '--format', '{{.ID}}\t{{.Label "com.docker.compose.project.working_dir"}}'],
-    { timeout: 10_000 },
-  )
+  const directories = await dockerPs([
+    'ps',
+    ...filter,
+    '--format',
+    '{{.ID}}\t{{.Label "com.docker.compose.project.working_dir"}}',
+  ])
   return directories
     .split('\n')
     .filter(Boolean)
     .some((line) => {
       const directory = line.slice(line.indexOf('\t') + 1)
-      if (!path.isAbsolute(directory)) throw new Error('Cannot identify the Compose working directory')
+      // `docker run` containers carry no Compose directory and cannot be tied to this checkout.
+      if (!path.isAbsolute(directory)) return false
       return (
         isPathInside(worktree, directory) ||
         isPathInside(physicalWorktree, existsSync(directory) ? realpathSync(directory) : directory)
