@@ -4,6 +4,11 @@ All notable changes to Kōbō are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/). Each release is an `## <version>`
 section — the in-app "What's new" dialog reads released version sections.
 
+## 2.1.60
+
+- chore(deps): bump actions/setup-node from 7.1.0 to 7.2.0 (#51)
+- chore(npm): update npm pwa packages
+
 ## 2.1.59
 
 - fix: ignore containers without a Compose directory on teardown
