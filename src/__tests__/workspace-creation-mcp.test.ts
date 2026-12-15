@@ -100,6 +100,24 @@ describe('MCP workspace creation', () => {
       autoLoopFinalReview: null,
     })
   })
+  it('accepts persistent effort for Codex only', async () => {
+    const dispatch = vi.fn().mockResolvedValue(response({ id: 'new' }))
+    await executeWorkspaceCreationTool(
+      'create_workspace',
+      { ...base, engine: 'codex', model: 'gpt-6.3-astra', reasoning_effort: 'persistent' },
+      dispatch,
+    )
+    expect(JSON.parse(dispatch.mock.calls[0]![1].body)).toMatchObject({ reasoningEffort: 'persistent' })
+    dispatch.mockClear()
+    await expect(
+      executeWorkspaceCreationTool(
+        'create_workspace',
+        { ...base, engine: 'claude-code', reasoning_effort: 'persistent' },
+        dispatch,
+      ),
+    ).rejects.toThrow('Codex reasoning efforts')
+    expect(dispatch).not.toHaveBeenCalled()
+  })
   it('rejects unsupported reviewer effort before checkout', async () => {
     const dispatch = vi.fn()
     await expect(

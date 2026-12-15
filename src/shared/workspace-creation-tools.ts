@@ -24,7 +24,7 @@ const object = (properties: Record<string, Schema>, required: string[] = []): Sc
   required,
   additionalProperties: false,
 })
-const effort = choice('auto', 'off', 'none', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra')
+const effort = choice('auto', 'off', 'none', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent')
 const engine = choice('claude-code', 'codex', 'mistral-vibe')
 const path = string(4096)
 const url = string(4096)
@@ -174,12 +174,13 @@ export function validateWorkspaceCreationArguments(name: string, input: unknown)
     const review = value.auto_loop_final_review as Record<string, unknown> | null | undefined
     if (review && review.engine !== 'mistral-vibe' && review.reasoning_effort === 'off')
       throw new Error('off is a native Mistral Vibe thinking value')
+    const codexOnly = (effortValue: unknown) => effortValue === 'ultra' || effortValue === 'persistent'
     if (
       (value.engine !== 'codex' &&
-        (value.reasoning_effort === 'ultra' || value.brainstorm_reasoning_effort === 'ultra')) ||
-      (review && review.engine !== 'codex' && review.reasoning_effort === 'ultra')
+        (codexOnly(value.reasoning_effort) || codexOnly(value.brainstorm_reasoning_effort))) ||
+      (review && review.engine !== 'codex' && codexOnly(review.reasoning_effort))
     )
-      throw new Error('ultra is a Codex reasoning effort')
+      throw new Error('ultra and persistent are Codex reasoning efforts')
     const { attachments: _attachments, ...metadataFields } = value
     // Keep room for multipart file headers within the downstream 1 MiB allowance.
     if (new TextEncoder().encode(JSON.stringify(metadataFields)).byteLength > 960 * 1024)

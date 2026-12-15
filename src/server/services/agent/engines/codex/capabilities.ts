@@ -12,6 +12,7 @@ export const CODEX_CAPABILITIES: EngineCapabilities = {
     { id: 'xhigh', label: 'Extra High' },
     { id: 'max', label: 'Maximum' },
     { id: 'ultra', label: 'Ultra' },
+    { id: 'persistent', label: 'Persistent' },
   ],
   permissionModes: ['plan', 'bypass', 'strict', 'interactive'],
   supportsResume: true,

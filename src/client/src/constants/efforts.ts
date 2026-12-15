@@ -49,6 +49,7 @@ export const CODEX_EFFORT_OPTION_DEFS: readonly EffortDef[] = [
   effort('xhigh'),
   effort('max'),
   effort('ultra'),
+  effort('persistent'),
 ]
 
 /** Lookup by engine id. Unknown engines fall back to Claude's list. */

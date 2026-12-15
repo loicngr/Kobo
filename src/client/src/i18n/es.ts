@@ -583,6 +583,9 @@ export default {
   'model.gpt62solDescription': 'Modelo rápido para programación diaria y tareas de agentes',
   'model.gpt62astra': 'GPT-6.2 Astra',
   'model.gpt62astraDescription': 'Razonamiento avanzado para el desarrollo de software complejo',
+  'model.gpt63astra': 'GPT-6.3 Astra',
+  'model.gpt63astraDescription':
+    'El Astra más reciente, con modo persistente para tareas largas (Codex 0.177 o superior)',
   'model.gpt61sol': 'GPT-6.1 Sol',
   'model.gpt61solDescription': 'Modelo versátil para programación y trabajo cotidiano',
   'model.gpt61terra': 'GPT-6.1 Terra',
@@ -660,6 +663,8 @@ export default {
   'reasoning.max': 'max',
   'reasoning.ultra': 'ultra',
   'reasoning.ultraDescription': 'Nivel de razonamiento más alto de Codex',
+  'reasoning.persistent': 'persistente',
+  'reasoning.persistentDescription': 'Sigue trabajando en tareas largas (GPT-6.3 Astra)',
   'reasoning.autoDescription': 'Deja que el motor decida',
   'reasoning.minimalDescription': 'Razonamiento más rápido y superficial',
   'reasoning.noneDescription': 'Sin razonamiento adicional',

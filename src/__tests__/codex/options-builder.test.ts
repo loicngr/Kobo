@@ -84,6 +84,13 @@ describe('buildCodexOptions — effort', () => {
     ).toBeUndefined()
   })
 
+  it('passes persistent for GPT-6.3 Astra only', () => {
+    const effort = (model: string) =>
+      buildCodexOptions({ ...BASE_INPUT, model, effort: 'persistent' }).threadParams.modelReasoningEffort
+    expect(effort('gpt-6.3-astra')).toBe('persistent')
+    expect(effort('gpt-6.2-astra')).toBeUndefined()
+  })
+
   it('effort undefined is omitted from threadParams', () => {
     const { threadParams } = buildCodexOptions({ ...BASE_INPUT })
     expect(threadParams.modelReasoningEffort).toBeUndefined()

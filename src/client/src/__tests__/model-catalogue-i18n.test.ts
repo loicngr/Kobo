@@ -19,6 +19,7 @@ describe('Codex model catalogue', () => {
     const ids = CODEX_MODELS.map((m) => m.id)
     expect(ids).toEqual([
       'auto',
+      'gpt-6.3-astra',
       'gpt-6.2-sol',
       'gpt-6.2-astra',
       'gpt-6.1-sol',
@@ -71,6 +72,14 @@ describe('model i18n keys', () => {
 
 it('keeps native Vibe auto copy separate from Claude auto', () => {
   expect(MISTRAL_MODELS[0]?.i18nDescriptionKey).toBe('model.mistralAutoDescription')
+})
+
+it('offers the persistent reasoning level only for GPT-6.3 Astra', () => {
+  const levels = (model: string) => effortOptionsForModel('codex', model).map((option) => option.value)
+  expect(levels('gpt-6.3-astra')).toEqual(['auto', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'])
+  expect(levels('gpt-6.2-astra')).not.toContain('persistent')
+  expect(levels('gpt-5.5')).not.toContain('persistent')
+  expect(levels('custom-model')).not.toContain('persistent')
 })
 
 it.each(['gpt-6.2-sol', 'gpt-6.2-astra'])('offers the CLI reasoning levels for %s', (model) => {

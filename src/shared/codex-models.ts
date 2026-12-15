@@ -18,6 +18,12 @@ export const CODEX_MODELS: readonly AgentModel[] = [
     i18nDescriptionKey: 'model.autoDescription',
   },
   {
+    id: 'gpt-6.3-astra',
+    label: 'GPT-6.3 Astra',
+    i18nLabelKey: 'model.gpt63astra',
+    i18nDescriptionKey: 'model.gpt63astraDescription',
+  },
+  {
     id: 'gpt-6.2-sol',
     label: 'GPT-6.2 Sol',
     i18nLabelKey: 'model.gpt62sol',
@@ -87,6 +93,11 @@ export const CODEX_MODELS: readonly AgentModel[] = [
 
 /** Known model-specific restrictions. Leave custom model IDs to the CLI. */
 export function codexEffortAllowed(model: string | undefined, effort: string): boolean {
+  // `persistent` (long-running tasks) exists only on GPT-6.3 Astra, which also needs Codex >= 0.177.
+  if (model === 'gpt-6.3-astra') {
+    return ['auto', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'].includes(effort)
+  }
+  if (effort === 'persistent') return false
   if (model === 'gpt-6.2-sol' || model === 'gpt-6.2-astra') {
     return ['auto', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(effort)
   }
