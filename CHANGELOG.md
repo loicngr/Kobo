@@ -4,6 +4,10 @@ All notable changes to Kōbō are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/). Each release is an `## <version>`
 section — the in-app "What's new" dialog reads released version sections.
 
+## 2.1.64
+
+- fix(workspaces): preserve session selection and review destinations
+
 ## 2.1.63
 
 - feat(claude): add Opus 5.6 and Sonnet 5.6, default to Opus 5.6
