@@ -4,6 +4,10 @@ All notable changes to Kōbō are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/). Each release is an `## <version>`
 section — the in-app "What's new" dialog reads released version sections.
 
+## 2.1.63
+
+- feat(claude): add Opus 5.6 and Sonnet 5.6, default to Opus 5.6
+
 ## 2.1.62
 
 - feat(codex): add GPT-6.3 Astra and the persistent reasoning effort
