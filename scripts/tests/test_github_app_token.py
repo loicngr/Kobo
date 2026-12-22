@@ -241,7 +241,7 @@ class WrapperTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             gh = root / 'gh'
-            gh.write_text('#!/usr/bin/env python3\nimport json,os,sys\n'
+            gh.write_text(f'#!{sys.executable}\nimport json,os,sys\n'
                           'print(json.dumps([os.getenv("GH_TOKEN"),os.getenv("GITHUB_TOKEN"),sys.argv[1:]]))\n')
             helper = root / 'helper'
             helper.write_text('#!/bin/sh\necho called >> "' + str(root / 'calls') + '"\necho minted\n')
