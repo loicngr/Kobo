@@ -2,7 +2,7 @@ import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import {
   createExternalMcpCredential,
-  EXTERNAL_TOOL_CATALOGUE,
+  grantableExternalMcpTools,
   listExternalMcpCredentials,
   revokeExternalMcpCredential,
 } from '../services/external-mcp-credentials-service.js'
@@ -17,7 +17,7 @@ app.use('*', async (c, next) => {
 app.get('/', (c) =>
   c.json({
     credentials: listExternalMcpCredentials(),
-    tools: EXTERNAL_TOOL_CATALOGUE.map((tool) => ({
+    tools: grantableExternalMcpTools().map((tool) => ({
       name: tool.name,
       readOnly: tool.annotations?.readOnlyHint === true,
     })),

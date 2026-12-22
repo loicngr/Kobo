@@ -4,11 +4,11 @@
       type="button"
       class="quota-trigger"
       data-action="usage-menu"
-      :aria-label="title"
       aria-haspopup="dialog"
       :aria-expanded="menuOpen"
       @click="menuOpen = !menuOpen"
     >
+      <span class="sr-only">{{ title }}</span>
       <template v-if="!snapshot">
         <q-icon v-if="accounts?.available || accountError" name="manage_accounts" size="16px" />
         <span class="text-kobo-3">{{ accounts?.available || accountError ? $t('quotaFooter.accounts.trigger') : $t('quotaFooter.empty') }}</span>

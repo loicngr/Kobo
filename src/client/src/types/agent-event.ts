@@ -2,6 +2,7 @@
 // sync — the frontend has its own tsconfig + package root, so the backend file
 // cannot be imported directly. See `src/server/services/agent/engines/types.ts`.
 
+import type { SessionContextReading } from '../../../shared/session-context-usage.js'
 import type { WorkflowSnapshot } from '../../../shared/workflow-runs.js'
 
 export interface RateLimitBucket {
@@ -117,7 +118,7 @@ type AgentEventPayload =
       durationMs?: number
     }
   // Meta
-  | { kind: 'session:context-usage'; usedTokens: number; maxTokens: number }
+  | ({ kind: 'session:context-usage' } & SessionContextReading)
   | { kind: 'skills:discovered'; skills: string[] }
   | {
       kind: 'usage'

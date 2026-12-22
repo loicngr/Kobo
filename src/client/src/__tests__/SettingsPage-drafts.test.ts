@@ -49,7 +49,7 @@ const Slot = defineComponent({
       h('div', slots.default?.()),
 })
 const wrappers: Array<ReturnType<typeof shallowMount>> = []
-async function setup() {
+async function setup(initialSettings?: Promise<void>, voiceRuntime?: Promise<void>) {
   const pinia = createPinia()
   setActivePinia(pinia)
   const store = useSettingsStore()
@@ -59,11 +59,11 @@ async function setup() {
     { path: '/a', displayName: 'A', workflowPolicy: { push: 'manual' } },
     { path: '/b', displayName: 'B', workflowPolicy: {} },
   ] as ProjectSettings[]
-  vi.spyOn(store, 'fetchSettings').mockResolvedValue(undefined)
+  vi.spyOn(store, 'fetchSettings').mockImplementation(async () => initialSettings)
   vi.spyOn(store, 'fetchActiveMcpServers').mockResolvedValue(undefined)
   vi.spyOn(store, 'fetchGlobalDefaults').mockResolvedValue({} as Awaited<ReturnType<typeof store.fetchGlobalDefaults>>)
   vi.spyOn(store, 'fetchVoiceModels').mockResolvedValue(undefined)
-  vi.spyOn(store, 'fetchVoiceRuntime').mockResolvedValue(undefined)
+  vi.spyOn(store, 'fetchVoiceRuntime').mockImplementation(async () => voiceRuntime)
   vi.spyOn(useWorkspaceTemplatesStore(), 'fetchTemplates').mockResolvedValue(undefined)
   api.mockImplementation(async (url: string, options?: { body: Record<string, unknown> }) => {
     if (url === '/api/settings/global') return { ...store.global, ...options?.body }
@@ -148,6 +148,88 @@ afterEach(() => {
 })
 
 describe('settings drafts', () => {
+  it('only exposes loaded settings and keeps early edits when voice discovery finishes', async () => {
+    const settings = Promise.withResolvers<void>()
+    const voice = Promise.withResolvers<void>()
+    const { wrapper, store } = await setup(settings.promise, voice.promise)
+    const selector = 'input[aria-label="Enable sprints"]'
+    expect(wrapper.find(selector).exists()).toBe(false)
+    store.global.sprintsEnabled = false
+    settings.resolve()
+    await flushPromises()
+    const toggle = wrapper.getComponent<typeof Field>(selector)
+    expect(toggle.props('modelValue')).toBe(false)
+    toggle.vm.$emit('update:modelValue', true)
+    voice.resolve()
+    await flushPromises()
+    expect(toggle.props('modelValue')).toBe(true)
+    expect(hasUnsavedWork()).toBe(true)
+  })
+
+  it('saves the global sprint preference and keeps it when changing another setting', async () => {
+    const { wrapper, store, tab, vm } = await setup()
+    const toggle = () => wrapper.getComponent<typeof Field>('input[aria-label="Enable sprints"]')
+    expect(store.global.sprintsEnabled).toBe(true)
+    expect(toggle().props('modelValue')).toBe(true)
+    toggle().vm.$emit('update:modelValue', false)
+    await flushPromises()
+    expect(hasUnsavedWork()).toBe(true)
+    expect(store.global.sprintsEnabled).toBe(true)
+    await vm.savebarSave()
+    await flushPromises()
+    expect(store.global.sprintsEnabled).toBe(false)
+    expect(hasUnsavedWork()).toBe(false)
+    vm.syncGlobalForm()
+    await flushPromises()
+    expect(toggle().props('modelValue')).toBe(false)
+    await tab('agents')
+    wrapper
+      .getComponent<typeof Field>('[data-tour="settings-progress-bars"] input')
+      .vm.$emit('update:modelValue', false)
+    await vm.savebarSave()
+    await flushPromises()
+    expect(store.global.showProgressBars).toBe(false)
+    expect(store.global.sprintsEnabled).toBe(false)
+  })
+
+  it.each([true, false])('keeps a sprint edit made while saving the previous value (%s)', async (submitted) => {
+    const { wrapper, store, vm } = await setup()
+    const toggle = wrapper.getComponent<typeof Field>('input[aria-label="Enable sprints"]')
+    const pending = Promise.withResolvers<typeof store.global>()
+    wrapper.getComponent<typeof Field>('input[aria-label="Flatten workspace list"]').vm.$emit('update:modelValue', true)
+    toggle.vm.$emit('update:modelValue', submitted)
+    await flushPromises()
+    api.mockReturnValueOnce(pending.promise)
+    vm.savebarSave()
+    await flushPromises()
+    toggle.vm.$emit('update:modelValue', !submitted)
+    pending.resolve({ ...store.global, flattenWorkspaceList: true, sprintsEnabled: submitted })
+    await flushPromises()
+    expect(store.global.sprintsEnabled).toBe(submitted)
+    expect(toggle.props('modelValue')).toBe(!submitted)
+    expect(hasUnsavedWork()).toBe(true)
+    vm.savebarSave()
+    await flushPromises()
+    expect(store.global.sprintsEnabled).toBe(!submitted)
+    expect(hasUnsavedWork()).toBe(false)
+  })
+
+  it('syncs sprint changes from another browser without resetting an unrelated draft', async () => {
+    const { wrapper, store, vm } = await setup()
+    const flat = wrapper.getComponent<typeof Field>('input[aria-label="Flatten workspace list"]')
+    flat.vm.$emit('update:modelValue', true)
+    store.setSprintsEnabled(false)
+    await flushPromises()
+    expect(wrapper.getComponent<typeof Field>('input[aria-label="Enable sprints"]').props('modelValue')).toBe(false)
+    expect(hasUnsavedWork()).toBe(true)
+    await vm.savebarSave()
+    await flushPromises()
+    expect(store.global).toMatchObject({ flattenWorkspaceList: true, sprintsEnabled: false })
+    store.setSprintsEnabled(true)
+    await flushPromises()
+    expect(hasUnsavedWork()).toBe(false)
+  })
+
   it('saves, reloads and discards concurrent-agent limits, preserving unlimited on unrelated saves', async () => {
     const { wrapper, store, tab, vm } = await setup()
     await tab('agents')
@@ -260,6 +342,10 @@ describe('settings drafts', () => {
   it('saves shutdown options and restores the persisted draft', async () => {
     const { wrapper, store, tab, vm } = await setup()
     await tab('scripts')
+    const reset = wrapper
+      .findAll('button')
+      .find((button) => button.text() === en['settings.changeSourceBranchScript.resetDefault'])
+    expect(reset?.attributes('disabled')).toBeDefined()
     const controls = () => [
       wrapper.getComponent<typeof Field>(
         '[data-test="dev-server-settings"] input[aria-label="Stop development servers when Kōbō exits"]',

@@ -13,6 +13,7 @@ vi.mock('../server/services/websocket-service.js', () => ({
 vi.mock('../server/services/agent/orchestrator.js', () => ({
   startAgent: vi.fn(() => ({ agentSessionId: 'mock-agent-session-id' })),
   hasController: vi.fn(() => false),
+  stopAgentAndWait: vi.fn(),
   getActiveSessionId: vi.fn(),
   runningAgentCount: vi.fn(() => 0),
   isShuttingDown: vi.fn(() => false),
@@ -168,6 +169,139 @@ describe('durable auto-loop lifecycle', () => {
     getDb().prepare('UPDATE workspaces SET no_progress_streak=5 WHERE id=?').run(wsId)
     svc.onSessionEnded(wsId, 'completed', 0)
     expect(svc.getStatus(wsId)).toMatchObject({ auto_loop: false, state: 'completed' })
+  })
+
+  describe('DELETE /:id/quota-backoff', () => {
+    async function cancelResume() {
+      const { default: router } = await import('../server/routes/workspaces.js')
+      return router.request(`/${wsId}/quota-backoff`, { method: 'DELETE' })
+    }
+
+    beforeEach(async () => {
+      const { getDb } = await import('../server/db/index.js')
+      getDb().prepare("UPDATE workspaces SET auto_loop=1,status='quota' WHERE id=?").run(wsId)
+    })
+
+    afterEach(async () => {
+      const quota = await import('../server/services/quota-backoff-service.js')
+      quota.cancel(wsId, 'completed')
+    })
+
+    it('keeps an explicit cancellation across restart until manual resume', async () => {
+      const svc = await import('../server/services/auto-loop-service.js')
+      const quota = await import('../server/services/quota-backoff-service.js')
+      const orch = await import('../server/services/agent/orchestrator.js')
+      quota.arm(wsId, 60_000, { resetsAt: null, source: 'fallback_ladder', reason: 'quota', retryCount: 1 })
+      expect((await cancelResume()).status).toBe(204)
+      expect((await cancelResume()).status).toBe(204)
+      expect(quota.getPending(wsId)).toBeNull()
+      quota.restoreOnBoot(svc.onQuotaBackoffExpired)
+      svc.rehydrate()
+      expect(quota.getPending(wsId)).toBeNull()
+      expect(svc.getStatus(wsId)).toMatchObject({ auto_loop: true, state: 'blocked' })
+      expect(orch.startAgent).not.toHaveBeenCalled()
+      svc.enable(wsId)
+      expect(orch.startAgent).toHaveBeenCalledOnce()
+    })
+
+    it('rejects a resume during quota shutdown and accepts a retry once the controller closes', async () => {
+      const { default: router } = await import('../server/routes/workspaces.js')
+      const svc = await import('../server/services/auto-loop-service.js')
+      const quota = await import('../server/services/quota-backoff-service.js')
+      const orch = await import('../server/services/agent/orchestrator.js')
+      const resume = () => router.request(`/${wsId}/auto-loop`, { method: 'POST' })
+      let finishStop!: () => void
+      const stop = new Promise<'stopped'>((resolve) => {
+        finishStop = () => resolve('stopped')
+      })
+      vi.mocked(orch.hasController).mockReturnValue(true)
+      vi.mocked(orch.stopAgentAndWait).mockReturnValueOnce(stop)
+      try {
+        svc.onQuotaBackoffExpired(wsId)
+        expect((await cancelResume()).status).toBe(204)
+        const rejected = await resume()
+        expect(rejected.status).toBe(400)
+        expect(await rejected.json()).toMatchObject({ error: expect.stringMatching(/stop.*retry/i) })
+        expect(svc.getStatus(wsId)).toMatchObject({ state: 'blocked', auto_loop: true })
+        expect(orch.resetAutoLoopRetries).not.toHaveBeenCalled()
+      } finally {
+        vi.mocked(orch.hasController).mockReturnValue(false)
+        finishStop()
+        await stop
+      }
+      svc.resumeWaitingWorkspaces()
+      expect(quota.getPending(wsId)).toBeNull()
+      expect(orch.startAgent).not.toHaveBeenCalled()
+      expect((await resume()).status).toBe(200)
+      expect(orch.startAgent).toHaveBeenCalledOnce()
+      expect(svc.getStatus(wsId).state).toBe('active')
+    })
+
+    it('leaves a missing timer recoverable when a late DELETE finds nothing', async () => {
+      const quota = await import('../server/services/quota-backoff-service.js')
+      expect((await cancelResume()).status).toBe(204)
+      quota.restoreOnBoot(vi.fn())
+      expect(quota.getPending(wsId)?.reason).toBe('quota')
+    })
+
+    it('can re-enable a loop after cancelling the quota timer and explicitly stopping the loop', async () => {
+      const { createTask } = await import('../server/services/workspace-service.js')
+      const svc = await import('../server/services/auto-loop-service.js')
+      const quota = await import('../server/services/quota-backoff-service.js')
+      const orch = await import('../server/services/agent/orchestrator.js')
+      svc._test_setAutoLoopReady(wsId, true)
+      createTask(wsId, { title: 'work' })
+      quota.arm(wsId, 60_000, { resetsAt: null, source: 'fallback_ladder', reason: 'quota', retryCount: 1 })
+      const deadline = quota.getPending(wsId)!.targetAt
+      svc.enable(wsId)
+      expect(svc.getStatus(wsId)).toMatchObject({ state: 'waiting', retry_at: deadline })
+      expect((await cancelResume()).status).toBe(204)
+      svc.disable(wsId, 'user-action')
+      expect(orch.startAgent).not.toHaveBeenCalled()
+      svc.enable(wsId)
+      expect(orch.startAgent).toHaveBeenCalledOnce()
+      expect(svc.getStatus(wsId).state).toBe('active')
+    })
+
+    it('keeps the original retry armed when recording the cancellation fails', async () => {
+      const { getDb } = await import('../server/db/index.js')
+      const quota = await import('../server/services/quota-backoff-service.js')
+      quota.arm(wsId, 60_000, { resetsAt: null, source: 'fallback_ladder', reason: 'transient', retryCount: 2 })
+      const timer = quota._timers.get(wsId)
+      getDb().exec(`CREATE TRIGGER reject_block BEFORE INSERT ON auto_loop_runs
+        BEGIN SELECT RAISE(ABORT, 'write failed'); END`)
+      expect((await cancelResume()).status).toBe(500)
+      expect(quota.getPending(wsId)?.retryCount).toBe(2)
+      expect(quota._timers.get(wsId)).toBe(timer)
+    })
+
+    it.each([
+      ['timeout', false],
+      ['timeout', true],
+      ['stopped', true],
+    ] as const)('honors cancellation during controller stop (%s, rearmed: %s)', async (outcome, rearm) => {
+      const svc = await import('../server/services/auto-loop-service.js')
+      const quota = await import('../server/services/quota-backoff-service.js')
+      const orch = await import('../server/services/agent/orchestrator.js')
+      const { getWorkspace } = await import('../server/services/workspace-service.js')
+      let finishStop!: (result: typeof outcome) => void
+      const stop = new Promise<typeof outcome>((resolve) => {
+        finishStop = resolve
+      })
+      vi.mocked(orch.hasController).mockReturnValueOnce(true)
+      vi.mocked(orch.stopAgentAndWait).mockReturnValueOnce(stop)
+      svc.onQuotaBackoffExpired(wsId)
+      expect(quota.getPending(wsId)).not.toBeNull()
+      expect((await cancelResume()).status).toBe(204)
+      expect(quota.getPending(wsId)).toBeNull()
+      if (rearm) quota.arm(wsId, 3_600_000, { resetsAt: null, source: 'usage_api', reason: 'quota', retryCount: 2 })
+      const expected = quota.getPending(wsId)
+      finishStop(outcome)
+      await stop
+      expect(quota.getPending(wsId)).toEqual(expected)
+      expect(getWorkspace(wsId)?.status).toBe('quota')
+      expect(orch.startAgent).not.toHaveBeenCalled()
+    })
   })
 
   it('does not recreate a quota timer for an explicitly blocked mission on boot', async () => {

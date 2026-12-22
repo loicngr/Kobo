@@ -2,6 +2,7 @@
 """No Docker, network or production state: exercise updater failure boundaries."""
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -157,6 +158,18 @@ class UpdateTests(unittest.TestCase):
 
     def updater(self, fail=None, installed='2.1.16'):
         return Simulated(self.stack, fail, installed)
+
+    def test_https_verification_closes_error_responses_between_probes(self):
+        u = self.updater()
+        u.public_url = 'https://test.invalid'
+        unavailable = urllib.error.HTTPError(u.public_url, 503, 'unavailable', {}, None)
+        unauthorized = urllib.error.HTTPError(u.public_url, 401, 'unauthorized', {}, None)
+        healthy = io.BytesIO(b'{"version":"2.1.17","status":"ok"}')
+        with patch.object(m.urllib.request, 'urlopen', side_effect=[unavailable, healthy, unauthorized]), \
+                patch.object(m.time, 'sleep'):
+            m.Updater.verify(u, '2.1.17')
+        self.assertTrue(unavailable.closed)
+        self.assertTrue(unauthorized.closed)
 
     def test_compose_uses_selected_directory_not_private_project_name(self):
         u = m.Updater(self.stack)
@@ -709,10 +722,11 @@ class UiRequestTests(unittest.TestCase):
         self.assertEqual(held, [True])
 
     def test_registry_http_error_reports_unknown_not_its_status(self):
-        def resolve(requested):
-            raise urllib.error.HTTPError('https://registry', 503, 'unavailable', {}, None)
-        u = self.serve(resolve=resolve)
+        error = urllib.error.HTTPError('https://registry', 503, 'unavailable', {}, None)
+        with patch.object(Simulated, 'resolve', m.Updater.resolve), patch.object(m.urllib.request, 'urlopen', side_effect=error):
+            u = self.serve()
         self.assertEqual(u.reports[-1], ('refused', 'unknown'))
+        self.assertTrue(error.closed)
 
     def test_report_only_sends_known_reasons(self):
         u = Simulated(self.stack)
@@ -1424,7 +1438,7 @@ class InstallTests(unittest.TestCase):
             for extra in (['--skip-backup'], ['2.1.17']):
                 argv = ['kobo-update', mode, '--directory', str(self.stack), *extra]
                 with patch.object(sys, 'argv', argv), patch.object(m.signal, 'signal'), \
-                        patch.object(sys, 'stderr', new=open(os.devnull, 'w')):
+                        patch.object(sys, 'stderr', new=io.StringIO()):
                     with self.assertRaises(SystemExit) as caught:
                         m.main()
                 self.assertEqual(caught.exception.code, 2)

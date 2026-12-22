@@ -454,8 +454,12 @@ it.each([
       expect(fetch).toHaveBeenCalledTimes(1)
       expect(fetch.mock.calls[0]![1]?.signal?.aborted).toBe(false)
       if (navigate) ws.selectSession('other')
-      resolve(Response.json([session('review', 'parallel-review'), session('main'), session('other')]))
+      const current = [session('review', 'parallel-review'), session('main'), session('other')]
+      fetch.mockResolvedValueOnce(Response.json(current))
+      resolve(Response.json([session('main'), session('other')]))
       await pending
+      expect(fetch).toHaveBeenCalledTimes(2)
+      expect(ws.sessions).toEqual(current)
       expect(ws.selectedSessionId).toBe(navigate ? 'other' : 'review')
     }
   },

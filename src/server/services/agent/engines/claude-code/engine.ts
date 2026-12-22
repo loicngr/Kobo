@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import {
   type CanUseTool,
+  type HookCallback,
   type McpStdioServerConfig,
   type Options,
   type PermissionResult,
@@ -17,7 +18,7 @@ import { isSubagentTask } from '../../../../../shared/subagent-classification.js
 import { isWorkspacePermissionAllowed } from '../../../workspace-permission-policy-service.js'
 import { createStreamingBatcher } from '../../streaming-batcher.js'
 import { createTurnLiveness } from '../../turn-liveness.js'
-import { contextUsageEvent } from '../context-usage.js'
+import { contextUsageEvent, NOT_ENOUGH_MESSAGES_TO_COMPACT } from '../context-usage.js'
 import { observeNativeSpawn } from '../native-spawn.js'
 import {
   AGENT_NO_LONGER_RUNNING_TEXT,
@@ -407,6 +408,17 @@ export function createClaudeCodeEngine(): AgentEngine {
         })
       }
 
+      // Both maxTokens and rawMaxTokens describe Claude Code's compaction
+      // window. Existing tool hooks also report the model capacity mid-turn.
+      const modelWindows = new Map<string, number>()
+      const withModelWindow =
+        (hook: HookCallback): HookCallback =>
+        (input, toolId, context) => {
+          const capacity = input.context_window?.context_window_size
+          if (!input.agent_id && input.model && capacity) recordModelWindow(input.session_id, input.model, capacity)
+          return hook(input, toolId, context)
+        }
+
       // Re-inject the workspace's task/criteria reminder after a compaction.
       // The current Claude Code hook schema dropped PreCompact's
       // hookSpecificOutput, so the old `{ hookEventName: 'PreCompact', … }`
@@ -417,7 +429,7 @@ export function createClaudeCodeEngine(): AgentEngine {
       const hooks: Options['hooks'] = {
         ...(options.mcpServers?.some((server) => server.name === 'kobo-tasks' && server.env.KOBO_PROGRESS_SESSION_TOKEN)
           ? {
-              PostToolUse: [{ hooks: [createProgressReportingHook()] }],
+              PostToolUse: [{ hooks: [withModelWindow(createProgressReportingHook())] }],
               SubagentStart: [
                 {
                   hooks: [
@@ -446,7 +458,7 @@ export function createClaudeCodeEngine(): AgentEngine {
         Stop: [
           {
             hooks: [
-              async (input) =>
+              withModelWindow(async (input) =>
                 buildStopHookOutput(options.workspaceId, input as Parameters<typeof buildStopHookOutput>[1], {
                   canScheduleWakeup:
                     !options.readOnly &&
@@ -455,6 +467,7 @@ export function createClaudeCodeEngine(): AgentEngine {
                     !promptCapabilities.finalReview,
                   autoLoop: options.autoLoop,
                 }),
+              ),
             ],
           },
         ],
@@ -633,6 +646,15 @@ export function createClaudeCodeEngine(): AgentEngine {
       let settlementPending = false
       let readingContext = false
       let contextChanged = false
+      let lastContext: Extract<AgentEvent, { kind: 'session:context-usage' }> | undefined
+      function recordModelWindow(sessionId: string, model: string, capacity: number): void {
+        if (sessionId && discoveredSessionId && sessionId !== discoveredSessionId) return
+        if (!Number.isSafeInteger(capacity) || capacity <= 0 || modelWindows.get(model) === capacity) return
+        modelWindows.set(model, capacity)
+        // A compact-only command can finish before another context read is possible.
+        if (lastContext?.model === model && !sessionEndedEmitted && !queryCloseRequested)
+          safeEmit({ ...lastContext, modelContextWindow: capacity })
+      }
       async function refreshContext(): Promise<void> {
         if (!q.getContextUsage) return
         contextChanged = true
@@ -645,7 +667,15 @@ export function createClaudeCodeEngine(): AgentEngine {
               const summary = await q.getContextUsage({ detail: 'summary' })
               const event = contextUsageEvent(summary.totalTokens, summary.maxTokens)
               // A newer response or compaction took place while the SDK was answering.
-              if (event && !contextChanged && !sessionEndedEmitted && !queryCloseRequested) safeEmit(event)
+              if (!event || contextChanged || sessionEndedEmitted || queryCloseRequested) continue
+              if (typeof summary.model === 'string' && summary.model) {
+                event.model = summary.model
+                event.engineSessionId = discoveredSessionId
+                const capacity = modelWindows.get(summary.model)
+                if (capacity) event.modelContextWindow = capacity
+              }
+              lastContext = event
+              safeEmit(event)
             } catch {
               // Telemetry can be unavailable while the CLI is starting or closing.
             }
@@ -867,6 +897,11 @@ export function createClaudeCodeEngine(): AgentEngine {
             inputStream.acknowledgeInitialInput(msg)
             const events = mapSdkMessage(msg, mapperState)
             const isForeground = !('parent_tool_use_id' in msg && msg.parent_tool_use_id != null)
+            if (isForeground && msg.type === 'result') {
+              for (const [model, usage] of Object.entries(msg.modelUsage ?? {})) {
+                if (usage?.contextWindow) recordModelWindow(msg.session_id, model, usage.contextWindow)
+              }
+            }
             const streamingContent = hasStreamingContent(msg)
             const foregroundProgress =
               isForeground &&
@@ -965,7 +1000,13 @@ export function createClaudeCodeEngine(): AgentEngine {
               armContinuationGrace(BACKGROUND_CONTINUATION_GRACE_MS)
             }
             for (const ev of events) {
-              if (ev.kind === 'session:started') discoveredSessionId = ev.engineSessionId
+              if (ev.kind === 'session:started') {
+                if (discoveredSessionId !== ev.engineSessionId) {
+                  modelWindows.clear()
+                  lastContext = undefined
+                }
+                discoveredSessionId = ev.engineSessionId
+              }
               safeEmit(ev)
             }
             const compacted = events.some((ev) => ev.kind === 'session:compacted')
@@ -998,7 +1039,7 @@ export function createClaudeCodeEngine(): AgentEngine {
               pendingToolCallIds.size > 0 ? CLAUDE_TOOL_IDLE_TIMEOUT_MS : CLAUDE_STREAM_IDLE_TIMEOUT_MS,
             )
             reevaluateLivenessPause()
-            if ((msg as { type?: string }).type === 'result') {
+            if (msg.type === 'result') {
               waitingForBackground = false
               settlementPending = true
               clearContinuationGrace()
@@ -1006,8 +1047,14 @@ export function createClaudeCodeEngine(): AgentEngine {
               turnLiveness.setTimeoutMs(CLAUDE_STREAM_IDLE_TIMEOUT_MS)
               completedResponses++
               inputStream.acknowledgeResult(msg as { user_message_uuid?: string; user_message_uuids?: string[] })
+              // Claude reports a refused /compact as a successful local command without a boundary.
+              const tooShort =
+                isForeground && msg.subtype === 'success' && msg.result === NOT_ENOUGH_MESSAGES_TO_COMPACT
+              if (options.compactOnly && tooShort)
+                safeEmit({ kind: 'error', category: 'other', message: NOT_ENOUGH_MESSAGES_TO_COMPACT })
               if (manualCompact && !inputStream.isAwaitingResult(manualCompact.uuid)) {
                 if (manualCompact.confirmed) manualCompact.resolve()
+                else if (tooShort) manualCompact.reject(new Error(NOT_ENOUGH_MESSAGES_TO_COMPACT))
                 else manualCompact.reject(new Error('Claude did not confirm context compaction'))
                 manualCompact = undefined
               }

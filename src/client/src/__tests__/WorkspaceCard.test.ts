@@ -149,7 +149,10 @@ describe('WorkspaceCard.vue', () => {
     expect(root.attributes('role')).toBe('option')
     expect(root.attributes('tabindex')).toBe('0')
     expect(root.attributes('aria-selected')).toBe('true')
-    expect(root.attributes('aria-label')).toContain('Test')
+    // Let the option keep its visible name, including the changing time label.
+    expect(root.attributes('aria-label')).toBeUndefined()
+    expect(root.get('.wl-item-name').text()).toContain('Test')
+    expect(root.attributes('aria-description')).toBe('idle')
   })
 
   it('selects on Enter and on Space, exactly like a click', async () => {

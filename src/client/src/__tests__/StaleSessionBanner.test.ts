@@ -1,6 +1,6 @@
 import { mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
-import { beforeEach, expect, it } from 'vitest'
+import { beforeEach, expect, it, vi } from 'vitest'
 import { createI18n } from 'vue-i18n'
 import StaleSessionBanner from '../components/StaleSessionBanner.vue'
 import en from '../i18n/en'
@@ -31,6 +31,51 @@ beforeEach(() => {
     session('review', '2026-09-17T10:00:00Z', '2026-09-17T10:05:00Z'),
     session('original', '2026-09-17T09:00:00Z', '2026-09-17T10:06:00Z'),
   ]
+})
+
+it('does not call an empty new session a previous conversation', () => {
+  const store = useWorkspaceStore()
+  store.sessions[1]!.activationOrder = 2
+  store.sessions.unshift(session('draft', '2026-09-17T10:07:00Z', null, 'idle'))
+  store.selectedSessionId = 'draft'
+  const view = mountBanner()
+  expect(view.find('.banner').exists()).toBe(false)
+  view.unmount()
+})
+
+it('offers the running primary from a new empty session, excluding a parallel reviewer', async () => {
+  const store = useWorkspaceStore()
+  store.sessions[1]!.status = 'running'
+  store.sessions.unshift(
+    { ...session('reviewer', '2026-09-17T10:08:00Z', null, 'running'), role: 'parallel-review' },
+    session('draft', '2026-09-17T10:07:00Z', null, 'idle'),
+  )
+  store.selectedSessionId = 'draft'
+  const view = mountBanner()
+  expect(view.find('.banner').exists()).toBe(true)
+  expect(view.text()).toContain(en['staleSessionBanner.otherRunning'])
+  await view.get('button').trigger('click')
+  expect(store.selectedSessionId).toBe('original')
+  expect(view.find('.banner').exists()).toBe(false)
+  view.unmount()
+})
+
+it('loads the confirmed active session if it has not yet appeared in the list', async () => {
+  const store = useWorkspaceStore()
+  store.sessions = [session('draft', '2026-09-17T10:07:00Z', null, 'idle')]
+  store.selectedSessionId = 'draft'
+  store.applyAgentLiveness('ws-1', {
+    agentSessionId: 'running',
+    status: 'running',
+    startedAt: '2026-09-17T10:08:00Z',
+    lastEventAt: '2026-09-17T10:08:00Z',
+  })
+  const load = vi.spyOn(store, 'fetchSessions').mockResolvedValue()
+  const view = mountBanner()
+  await view.get('button').trigger('click')
+  expect(load).toHaveBeenCalledWith('ws-1', 'running')
+  expect(store.selectedSessionId).toBe('draft')
+  view.unmount()
 })
 
 it('recognizes the returned original session after completion and reload without live events', () => {

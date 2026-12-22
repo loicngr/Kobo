@@ -136,6 +136,8 @@
           </q-input>
           <q-input
             v-model="wakeupPrompt"
+            :error="wakeupTooLong"
+            :error-message="$t('schedule.promptTooLong', { max: MAX_AUTO_LOOP_MESSAGE_LENGTH })"
             type="textarea"
             autogrow
             dense
@@ -166,7 +168,7 @@
             color="primary"
             icon="alarm_add"
             :loading="creatingWakeup"
-            :disable="!wakeupPrompt.trim() || !(wakeupMinutes > 0)"
+            :disable="!canScheduleWakeup"
             :label="$t('schedule.addWakeupBtn')"
             class="full-width action-button"
             @click="onScheduleWakeup"
@@ -284,6 +286,7 @@ import { apiFetch, apiFetchOk, apiFetchResponse, apiResponseError } from 'src/ut
 import { type CronUnit, cronDaysHasMonthBoundaryDrift, cronExpressionFromPicker } from 'src/utils/cron-expression'
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { MAX_AUTO_LOOP_MESSAGE_LENGTH } from '../../../shared/auto-loop-types'
 import type { AutomaticAdmissionStatus } from '../../../shared/automatic-admission'
 
 const props = defineProps<{ workspaceId: string }>()
@@ -437,9 +440,11 @@ const wakeupMinutes = ref(15)
 const wakeupPrompt = ref('')
 const wakeupSessionMode = ref<'fresh' | 'resume'>('fresh')
 const creatingWakeup = ref(false)
+const wakeupTooLong = computed(() => wakeupPrompt.value.length > MAX_AUTO_LOOP_MESSAGE_LENGTH)
+const canScheduleWakeup = computed(() => !wakeupTooLong.value && !!wakeupPrompt.value.trim() && wakeupMinutes.value > 0)
 
 async function onScheduleWakeup(): Promise<void> {
-  if (!wakeupPrompt.value.trim() || !(wakeupMinutes.value > 0) || creatingWakeup.value) return
+  if (!canScheduleWakeup.value || creatingWakeup.value) return
   creatingWakeup.value = true
   try {
     await store.scheduleManualWakeup(props.workspaceId, {

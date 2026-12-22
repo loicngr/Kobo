@@ -35,7 +35,11 @@ export const homeTour: TourDefinition = {
       when: () => anchorPresent('activity-digest'),
     },
     drawerStep('home-list', 'workspace-list', 'tours.home.list'),
-    drawerStep('home-sprints', 'sprint-tabs', 'tours.home.sprints'),
+    {
+      ...drawerStep('home-sprints', 'sprint-tabs', 'tours.home.sprints'),
+      when: () => anchorPresent('sprint-tabs'),
+      gate: 'dom',
+    },
     drawerStep('home-create', 'create-workspace', 'tours.home.create'),
     drawerStep('home-search', 'search', 'tours.home.search'),
     drawerStep('home-sort', 'workspace-sort', 'tours.home.sort'),

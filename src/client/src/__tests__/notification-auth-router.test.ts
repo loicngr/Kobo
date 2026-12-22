@@ -3,6 +3,7 @@ import { Dialog } from 'quasar'
 import { afterEach, expect, it, vi } from 'vitest'
 import bootAuth from '../boot/network-auth'
 import createKoboRouter from '../router'
+import { useSettingsStore } from '../stores/settings'
 import { useSprintStore } from '../stores/sprints'
 import { authenticateBrowser } from '../utils/auth-token'
 import { closeNetworkLogin, networkLoginOpen, openNetworkLogin } from '../utils/network-login-bus'
@@ -27,8 +28,9 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-it('conserve le lien froid refusé en 401 puis restaure workspace, session et sprint après connexion', async () => {
+it.each([true, false])('restores a 401 target after login with sprints enabled = %s', async (enabled) => {
   setActivePinia(createPinia())
+  useSettingsStore().global.sprintsEnabled = enabled
   sessionStorage.clear()
   window.history.replaceState({}, '', '/#/workspace/w1?session=s1')
   let authenticated = false
@@ -60,7 +62,7 @@ it('conserve le lien froid refusé en 401 puis restaure workspace, session et sp
   installNotificationNavigation(reloaded)
   await reloaded.push('/workspace')
   await vi.waitFor(() => expect(reloaded.currentRoute.value.params.id).toBe('w1'))
-  expect(reloaded.currentRoute.value.query).toMatchObject({ session: 's1', sprint: 'sprint0' })
+  expect(reloaded.currentRoute.value.query).toEqual(enabled ? { session: 's1', sprint: 'sprint0' } : { session: 's1' })
 })
 
 it('ne mémorise pas une cible refusée par la garde même si le dialogue de connexion est ouvert', async () => {

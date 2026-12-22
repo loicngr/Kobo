@@ -15,6 +15,7 @@ import { useUpdateStore } from 'src/stores/update'
 import { useWorkflowRunsStore } from 'src/stores/workflow-runs'
 import type { AgentEvent } from 'src/types/agent-event'
 import type { ProviderId, UsageSnapshot } from 'src/types/usage'
+import { apiFetch } from 'src/utils/api'
 import { authenticatedWebSocketUrl } from 'src/utils/auth-token'
 import { hookSender, parseHookEventType } from 'src/utils/hook-events'
 import { openNotificationTarget } from 'src/utils/notification-navigation'
@@ -181,7 +182,7 @@ function _handleSessionStarted(workspaceId: string, event: AgentEvent, sessionId
   // Drop the head if it belongs to THIS session (resume reuses the original
   // agentSessionId). Siblings owned by other sessions are kept.
   if (sessionId) {
-    workspaceStore.setActiveAgentSession(workspaceId, sessionId)
+    workspaceStore.setActiveAgentSession(workspaceId, sessionId, _replayingNotifications)
     const head = workspaceStore.peekPending(workspaceId, sessionId)
     if (head && head.agentSessionId === sessionId) {
       workspaceStore.dequeuePending(workspaceId, head.toolCallId, sessionId)
@@ -199,6 +200,10 @@ function _handleSessionStarted(workspaceId: string, event: AgentEvent, sessionId
   if (_replayingNotifications) return
   if (!sessionId) return
   if (workspaceStore.selectedWorkspaceId !== workspaceId) return
+  if (workspaceStore.hasPendingSessionNavigation(workspaceId)) {
+    void workspaceStore.refreshSessions(workspaceId)
+    return
+  }
   if (workspaceStore.selectedSessionId === sessionId) return
 
   if (workspaceStore.isParallelReviewSession(workspaceId, workspaceStore.selectedSessionId)) return
@@ -322,8 +327,7 @@ export function dispatchAgentEvent(
   if (!reviewer) _handleSessionStarted(workspaceId, event, sessionId ?? undefined)
   else if (event.kind === 'session:started' && sessionId) {
     reviews.settled[sessionId] = false
-    if (workspaceStore.selectedWorkspaceId === workspaceId && !workspaceStore.loadingSessions[workspaceId])
-      void workspaceStore.fetchSessions(workspaceId)
+    if (!_replayingNotifications) void workspaceStore.refreshSessions(workspaceId)
   }
 
   if (event.kind === 'session:user-input-requested') {
@@ -408,8 +412,7 @@ export function dispatchAgentEvent(
       workspaceStore.cancelQueuedMessage(workspaceId, sessionId)
       if (!_replayingNotifications) {
         void reviews.fetchStatus(workspaceId).catch(() => {})
-        if (workspaceStore.selectedWorkspaceId === workspaceId && !workspaceStore.loadingSessions[workspaceId])
-          void workspaceStore.fetchSessions(workspaceId)
+        void workspaceStore.refreshSessions(workspaceId)
       }
     }
     return
@@ -520,6 +523,7 @@ export function dispatchAgentEvent(
     // keep reporting "1 sub-agent en cours" on a completed workspace.
     workspaceStore.finalizeRunningSubagents(workspaceId)
     workspaceStore.fetchWorkspaces()
+    if (!_replayingNotifications && sessionId) void workspaceStore.refreshSessions(workspaceId)
     if (!_replayingNotifications && event.reason !== 'killed' && event.reason !== 'error') {
       // During auto-loop, defer the notification to the autoloop:disabled
       // handler — otherwise every iteration end fires a notification.
@@ -661,9 +665,20 @@ export const useWebSocketStore = defineStore('websocket', {
 
         // Re-subscribe to all known workspaces (subscriptions are lost on reconnect)
         const workspaceStore = useWorkspaceStore()
-        void useSprintStore()
-          .fetchSprints()
-          .catch((err) => console.error('[sprints]', err))
+        // The drawer loads the catalogue on first settings load and reactivation.
+        // Reconnect also catches settings changes missed while disconnected.
+        const settings = useSettingsStore()
+        if (settings.loaded || settings.loading) {
+          const revision = settings.sprintsRevision
+          const refreshCatalogue = settings.loaded && useSprintStore().enabled
+          void apiFetch<Pick<GlobalSettings, 'sprintsEnabled'>>('/api/settings/global')
+            .then(({ sprintsEnabled }) => {
+              if (_ws !== ws || epoch !== _connectionEpoch || settings.sprintsRevision !== revision) return
+              settings.setSprintsEnabled(sprintsEnabled !== false)
+              if (refreshCatalogue && sprintsEnabled !== false) return useSprintStore().fetchSprints()
+            })
+            .catch((err) => console.error('[sprints]', err))
+        }
         const allIds = subscribedWorkspaceIds()
         void workspaceStore.fetchWorkspaces().then(() => {
           if (_ws !== ws || epoch !== _connectionEpoch) return
@@ -742,8 +757,7 @@ export const useWebSocketStore = defineStore('websocket', {
       const handoffWorkspaces = new Set(Object.keys(handoffs.current))
       if (workspaceStore.selectedWorkspaceId) handoffWorkspaces.add(workspaceStore.selectedWorkspaceId)
       await Promise.allSettled([
-        workspaceStore.selectedWorkspaceId &&
-          workspaceStore.refreshSessionContextUsage(workspaceStore.selectedWorkspaceId),
+        workspaceStore.selectedWorkspaceId && workspaceStore.refreshSessions(workspaceStore.selectedWorkspaceId),
         workspaceStore.fetchAutoLoopStates(),
         useProgressBarsStore().refresh(),
         useWorkflowRunsStore().refresh(),
@@ -1223,9 +1237,6 @@ export const useWebSocketStore = defineStore('websocket', {
 
         case 'sync:empty':
         case 'sync:error':
-          this.pendingSyncRequests.shift()
-          break
-
         case 'sync:response': {
           const pendingRequest = this.pendingSyncRequests[0]
           // Replay persisted events — suppress notifications during replay.
@@ -1342,7 +1353,7 @@ export const useWebSocketStore = defineStore('websocket', {
                     if (reviewer) continue
                     if (evSessionId) {
                       const store = useWorkspaceStore()
-                      store.setActiveAgentSession(workspaceId, evSessionId)
+                      store.setActiveAgentSession(workspaceId, evSessionId, true)
                       const head = store.peekPending(workspaceId, evSessionId)
                       if (head && head.agentSessionId === evSessionId) {
                         store.dequeuePending(workspaceId, head.toolCallId, evSessionId)
@@ -1783,6 +1794,11 @@ export const useWebSocketStore = defineStore('websocket', {
           break
         }
 
+        case 'settings:sprints':
+          if (!this._replaying && typeof payload.enabled === 'boolean')
+            useSettingsStore().setSprintsEnabled(payload.enabled)
+          break
+
         case 'sprint:changed':
         case 'workspace:sprint-updated': {
           const { workspaceIds, sprintId } = payload
@@ -1798,9 +1814,9 @@ export const useWebSocketStore = defineStore('websocket', {
               affected.has(workspace.id) ? { ...workspace, sprintId } : workspace,
             )
           }
-          void useSprintStore()
-            .fetchSprints()
-            .catch((err) => console.error('[sprints]', err))
+          const sprints = useSprintStore()
+          if (!sprints.enabled) break
+          if (useSettingsStore().loaded) void sprints.fetchSprints().catch((err) => console.error('[sprints]', err))
           void workspaceStore.fetchWorkspaces()
           if (workspaceStore.archivedLoaded) void workspaceStore.fetchArchivedWorkspaces()
           break
@@ -2065,6 +2081,7 @@ export const useWebSocketStore = defineStore('websocket', {
             review.returnToSession &&
             previous?.phase !== 'completed' &&
             workspaceStore.selectedWorkspaceId === wid &&
+            !workspaceStore.hasPendingSessionNavigation(wid) &&
             workspaceStore.selectedSessionId === review.reviewSessionId
           ) {
             workspaceStore.selectSession(review.originalSessionId)

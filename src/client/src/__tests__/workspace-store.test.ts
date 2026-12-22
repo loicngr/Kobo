@@ -1984,6 +1984,151 @@ describe('workspace store', () => {
   })
 
   describe('fetchSessions ordering', () => {
+    afterEach(() => {
+      localStorage.removeItem('kobo:session:w1')
+      vi.unstubAllGlobals()
+    })
+
+    it.each(['other', 'original'])(
+      'keeps a later selection of %s when a new session finishes creating',
+      async (choice) => {
+        const store = useWorkspaceStore()
+        store.selectedWorkspaceId = 'w1'
+        store.selectSession('original')
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ id: 'created', workspaceId: 'w1' })))
+
+        const creating = store.createSession('w1')
+        store.selectSession('other')
+        if (choice === 'original') store.selectSession(choice)
+        await creating
+
+        expect(store.sessions[0]?.id).toBe('created')
+        expect(store.selectedSessionId).toBe(choice)
+        expect(localStorage.getItem('kobo:session:w1')).toBe(choice)
+      },
+    )
+
+    it('does not follow a late session start after the user deliberately returned to the original session', async () => {
+      const store = useWorkspaceStore()
+      store.selectedWorkspaceId = 'w1'
+      store.selectSession('original')
+      const sessions = ['original', 'other', 'started'].map((id) => ({ id, workspaceId: 'w1' }))
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(sessions)))
+      const loading = store.fetchSessions('w1', 'started')
+      store.selectSession('other')
+      store.selectSession('original')
+      await loading
+      expect(store.sessions).toEqual(sessions)
+      expect(store.selectedSessionId).toBe('original')
+      expect(localStorage.getItem('kobo:session:w1')).toBe('original')
+    })
+
+    it.each(['refresh', 'review'])(
+      'waits for the latest %s during navigation without replacing its target',
+      async (kind) => {
+        const store = useWorkspaceStore()
+        store.selectedWorkspaceId = 'w1'
+        store.selectSession('original')
+        const first = Promise.withResolvers<Response>()
+        const sessions = ['original', 'target', 'review'].map((id) => ({ id, workspaceId: 'w1' }))
+        vi.stubGlobal(
+          'fetch',
+          vi.fn().mockReturnValueOnce(first.promise).mockResolvedValueOnce(Response.json(sessions)),
+        )
+        const navigation = store.fetchSessions('w1', 'target', new AbortController())
+        const read = store
+          .fetchSessions('w1', kind === 'review' ? () => 'review' : undefined)
+          .then(() => store.sessions)
+        first.resolve(Response.json([{ id: 'original' }]))
+        await navigation
+        expect(await read).toEqual(sessions)
+        expect(store.selectedSessionId).toBe('target')
+      },
+    )
+
+    it('keeps the created session when an earlier list arrives late', async () => {
+      const store = useWorkspaceStore()
+      store.selectedWorkspaceId = 'w1'
+      const read = Promise.withResolvers<Response>()
+      const created = { id: 'created', workspaceId: 'w1', status: 'idle' }
+      vi.stubGlobal(
+        'fetch',
+        vi
+          .fn()
+          .mockReturnValueOnce(read.promise)
+          .mockResolvedValueOnce(Response.json(created))
+          .mockResolvedValueOnce(Response.json([created, { id: 'old' }])),
+      )
+
+      const listing = store.fetchSessions('w1')
+      await store.createSession('w1')
+      read.resolve(Response.json([{ id: 'old' }]))
+      await listing
+
+      expect(store.sessions.map((session) => session.id)).toEqual(['created', 'old'])
+      expect(store.selectedSessionId).toBe('created')
+      expect(localStorage.getItem('kobo:session:w1')).toBe('created')
+    })
+
+    it('keeps a newer session state when the creation receipt arrives after a refresh', async () => {
+      const store = useWorkspaceStore()
+      store.selectedWorkspaceId = 'w1'
+      const receipt = Promise.withResolvers<Response>()
+      const ended = { id: 'created', workspaceId: 'w1', status: 'completed' }
+      vi.stubGlobal(
+        'fetch',
+        vi
+          .fn()
+          .mockReturnValueOnce(receipt.promise)
+          .mockResolvedValueOnce(Response.json([ended])),
+      )
+
+      const creating = store.createSession('w1')
+      await store.fetchSessions('w1')
+      receipt.resolve(Response.json({ ...ended, status: 'idle' }))
+      await creating
+
+      expect(store.sessions).toEqual([ended])
+    })
+
+    it('keeps a later selection during the refresh after deleting the selected session', async () => {
+      const store = useWorkspaceStore()
+      store.selectedWorkspaceId = 'w1'
+      store.selectSession('removed')
+      const refresh = Promise.withResolvers<Response>()
+      const fetch = vi
+        .fn()
+        .mockResolvedValueOnce(Response.json({ ok: true }))
+        .mockReturnValueOnce(refresh.promise)
+      vi.stubGlobal('fetch', fetch)
+
+      const deleting = store.deleteSession('w1', 'removed')
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+      store.selectSession('other')
+      refresh.resolve(
+        Response.json([
+          { id: 'current', activationOrder: 2 },
+          { id: 'other', activationOrder: 1 },
+        ]),
+      )
+      await deleting
+
+      expect(store.selectedSessionId).toBe('other')
+      expect(localStorage.getItem('kobo:session:w1')).toBe('other')
+    })
+
+    it('clears the selection when the last session disappeared in another client', async () => {
+      const store = useWorkspaceStore()
+      store.selectedWorkspaceId = 'w1'
+      store.selectSession('removed')
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json([])))
+
+      await store.fetchSessions('w1')
+
+      expect(store.selectedSessionId).toBeNull()
+      expect(localStorage.getItem('kobo:session:w1')).toBeNull()
+    })
+
     it('retains the latest session loader when an older request ends, and clears it on failure', async () => {
       const store = useWorkspaceStore()
       const resolve: Array<(response: Response) => void> = []
@@ -2246,6 +2391,26 @@ describe('workspace store', () => {
   })
 
   describe('agentLivenessLoaded — confirmed-absence tracking (liveness false-positive fix)', () => {
+    it('trusts a fresh empty poll over replayed starts but ignores a poll started before a live session', async () => {
+      const store = useWorkspaceStore()
+      store.selectedWorkspaceId = 'w1'
+      store.selectedSessionId = 'draft'
+      store.workspaces = [makeWorkspace({ id: 'w1', status: 'executing' })]
+      const snapshot = () =>
+        Response.json({ workspaces: store.workspaces, agentLiveness: {}, prSnapshots: {}, gitStats: {} })
+      const delayed = Promise.withResolvers<Response>()
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(snapshot()).mockReturnValueOnce(delayed.promise))
+      store.setActiveAgentSession('w1', 'orphan')
+      await store.fetchWorkspacesInfo()
+      expect(store.otherRunningPrimaryId).toBeUndefined()
+      const poll = store.fetchWorkspacesInfo()
+      store.setActiveAgentSession('w1', 'live')
+      delayed.resolve(snapshot())
+      await poll
+      expect(store.otherRunningPrimaryId).toBe('live')
+      vi.unstubAllGlobals()
+    })
+
     it('does not treat an unloaded workspace as a confirmed absent controller', () => {
       const store = useWorkspaceStore()
       // Never fetched: no entry in either map.
@@ -3024,6 +3189,8 @@ describe('workspace store', () => {
 
       const poll = store.fetchWorkspacesInfo()
       store.updateWorkspaceFromEvent('ws-live', { status: 'executing' })
+      const live = { status: 'running' as const, agentSessionId: 's1', startedAt: 't0', lastEventAt: 't1' }
+      store.applyAgentLiveness('ws-live', live)
       resolve({
         ok: true,
         status: 200,
@@ -3037,6 +3204,7 @@ describe('workspace store', () => {
       await poll
 
       expect(store.workspaces[0]?.status).toBe('executing')
+      expect(store.agentLiveness['ws-live']).toEqual(live)
     })
 
     it('does not overwrite a refreshed PR snapshot received while the bulk poll is in flight', async () => {
@@ -3693,6 +3861,31 @@ it.each(['setup', 'cleanup', 'archive', 'user', 'system-prompt'])(
 describe('read acknowledgement races', () => {
   beforeEach(() => setActivePinia(createPinia()))
   afterEach(() => vi.unstubAllGlobals())
+
+  it.each(['details', 'list', 'info'])(
+    'keeps new unread events without discarding a cleared prompt from %s',
+    async (kind) => {
+      const store = useWorkspaceStore()
+      const saved = makeWorkspace({ status: 'completed', initialPrompt: null })
+      store.workspaces = [{ ...saved, initialPrompt: 'Run the mission' }]
+      store.selectedWorkspaceId = saved.id
+      const body =
+        kind === 'details'
+          ? { workspace: saved, agentLiveness: null }
+          : { workspaces: [saved], prSnapshots: {}, gitStats: {} }
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(body)))
+      const read =
+        kind === 'details'
+          ? store.fetchWorkspaceDetails(saved.id)
+          : kind === 'list'
+            ? store.fetchWorkspaces()
+            : store.fetchWorkspacesInfo()
+      store.updateWorkspaceFromEvent(saved.id, { hasUnread: true })
+      await read
+      expect(store.selectedWorkspace).toMatchObject({ hasUnread: true, initialPrompt: null })
+      if (kind !== 'list') expect(store.agentLivenessLoaded[saved.id]).toBe(true)
+    },
+  )
 
   it('does not let an older details response restore the unread indicator', async () => {
     const store = useWorkspaceStore()

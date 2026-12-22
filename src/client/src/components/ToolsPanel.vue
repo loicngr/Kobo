@@ -255,7 +255,13 @@ const currentSession = computed(() => {
 })
 const canReturnToSession = computed(() => {
   const current = currentSession.value
-  return !!current?.engineSessionId && (!current.engine || current.engine === props.workspace?.engine)
+  if (!current) return parallel.value
+  return (
+    (current.status === 'running' || !!current.engineSessionId) &&
+    (!current.engine ||
+      current.engine === props.workspace?.engine ||
+      (parallel.value && parallelReviews.statuses[workspaceId.value]?.originalSessionId === current.id))
+  )
 })
 
 const hasCiFailure = computed(() => {
@@ -466,12 +472,15 @@ async function startReview(payload: StartReviewRequest) {
       workspaceStore.selectedSessionId === selected
     ) {
       reviewDialogOpen.value = false
-      const status = parallelReviews.statuses[id]
-      const target =
-        status && status.reviewSessionId === data.sessionId && status.phase === 'completed' && status.returnToSession
+      await workspaceStore.fetchSessions(id, () => {
+        const status = parallelReviews.statuses[id]
+        return status &&
+          status.reviewSessionId === data.sessionId &&
+          status.phase === 'completed' &&
+          status.returnToSession
           ? status.originalSessionId
           : data.sessionId
-      await workspaceStore.fetchSessions(id, target)
+      })
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : t('review.failed')

@@ -1,5 +1,7 @@
 import type { AgentEvent } from './types.js'
 
+export const NOT_ENOUGH_MESSAGES_TO_COMPACT = 'Not enough messages to compact.'
+
 export function contextUsageEvent(
   usedTokens: number,
   maxTokens?: number | null,

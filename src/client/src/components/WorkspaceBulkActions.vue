@@ -6,7 +6,7 @@
     </div>
     <q-btn outline dense no-caps color="kobo-2" :label="t('bulk.actions')" :loading="busy" :disable="busy || !workspaces.length">
       <q-menu>
-        <q-list dense>
+        <q-list dense role="group" :aria-label="t('bulk.actions')">
           <ActionAvailability v-for="action in actions" :key="action.id" :reason="action.id === 'message' && !messageTargets.length ? t('bulk.groupMessageNone') : null">
             <!-- dense here: `q-list dense` only reaches direct children, and each item is wrapped. -->
             <q-item dense clickable v-close-popup :data-test="`bulk-${action.id}`" :disable="action.id === 'message' && !messageTargets.length" @click="choose(action.id)">
@@ -22,7 +22,7 @@
       :loading="busy"
       :workspace="reviewTargets[0] ?? null"
       :parallel="reviewParallel"
-      :can-return-to-session="false"
+      :can-return-to-session="reviewParallel"
       @submit="startReviews"
     >
       <template #context>
@@ -77,7 +77,11 @@ const reviewParallel = computed(() =>
 async function startReviews(payload: StartReviewRequest) {
   if (busy.value || !reviewOpen.value) return
   try {
-    await run('review', reviewTargets.value, { ...payload })
+    // The server decides per target which reviews are parallel.
+    await run('review', reviewTargets.value, {
+      ...payload,
+      returnToSession: payload.returnToSession === false ? false : undefined,
+    })
   } finally {
     reviewOpen.value = false
   }

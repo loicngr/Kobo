@@ -138,6 +138,15 @@ def say(message):
     print(message, flush=True)
 
 
+def open_url(url, timeout):
+    try:
+        return urllib.request.urlopen(url, timeout=timeout)
+    except urllib.error.HTTPError as error:
+        # An HTTP error owns a response stream even when urlopen never entered the with block.
+        error.close()
+        raise
+
+
 class Updater:
     def __init__(self, stack):
         self.stack = stack.resolve()
@@ -313,7 +322,7 @@ class Updater:
 
     def resolve(self, requested):
         if requested == 'latest':
-            with urllib.request.urlopen('https://registry.npmjs.org/@loicngr%2fkobo/latest', timeout=30) as r:
+            with open_url('https://registry.npmjs.org/@loicngr%2fkobo/latest', timeout=30) as r:
                 requested = json.load(r)['version']
         version = normalize_version(requested)
         if tuple(map(int, version.split('.'))) < tuple(map(int, self.installed.split('.'))):
@@ -417,12 +426,12 @@ class Updater:
         last_error = None
         for attempt in range(15):
             try:
-                with urllib.request.urlopen(self.public_url + '/api/health', timeout=10) as r:
+                with open_url(self.public_url + '/api/health', timeout=10) as r:
                     health = json.load(r)
                 if health.get('version') != version or health.get('status') != 'ok':
                     raise UpdateError('Unexpected HTTPS version or health status.')
                 try:
-                    with urllib.request.urlopen(self.public_url + '/api/workspaces', timeout=10):
+                    with open_url(self.public_url + '/api/workspaces', timeout=10):
                         raise UpdateError('The public API no longer requires authentication.')
                 except urllib.error.HTTPError as e:
                     if e.code != 401:

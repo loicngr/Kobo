@@ -1,6 +1,6 @@
 <template>
   <q-menu ref="menu" dark context-menu self="center middle" max-height="calc(100dvh - 16px)" max-width="calc(100vw - 16px)">
-    <q-list dense style="min-width: 180px;">
+    <q-list dense role="group" :aria-label="workspace.name" style="min-width: 180px;">
       <q-item v-if="!isWorkspacePane" clickable v-close-popup
         @click="router.push({ name: 'split', query: splitWorkspaceQuery(workspaceStore.selectedWorkspaceId, workspace.id) })">
         <q-item-section>{{ $t('split.openBeside') }}</q-item-section>
@@ -54,7 +54,7 @@
           {{ workspace.prWatchDisabledAt ? $t('contextMenu.resumePrWatch') : $t('contextMenu.ignorePrWatch') }}
         </q-item-section>
       </q-item>
-      <q-item clickable v-close-popup @click="assignSprint">
+      <q-item v-if="settingsStore.loaded && sprintStore.enabled" clickable v-close-popup @click="assignSprint">
         <q-item-section side><q-icon name="view_kanban" size="xs" /></q-item-section>
         <q-item-section>{{ $t('sprints.label') }}</q-item-section>
       </q-item>
@@ -179,7 +179,7 @@
 <script setup lang="ts">
 import { useQuasar } from 'quasar'
 import { useSettingsStore } from 'src/stores/settings'
-import { useSprintStore } from 'src/stores/sprints'
+import { useSprintStore, watchSprintDialog } from 'src/stores/sprints'
 import { useWorkspaceStore, type Workspace } from 'src/stores/workspace'
 import { apiFetchResponse, apiResponseError } from 'src/utils/api'
 import { exportWorkspaceEvents } from 'src/utils/export-workspace-events'
@@ -256,7 +256,7 @@ const settingsStore = useSettingsStore()
 const workspaceStore = useWorkspaceStore()
 const sprintStore = useSprintStore()
 function assignSprint() {
-  $q.dialog({
+  const dialog = $q.dialog({
     title: t('sprints.label'),
     dark: true,
     options: {
@@ -268,7 +268,10 @@ function assignSprint() {
       ],
     },
     cancel: true,
-  }).onOk(async (id: string) => {
+  })
+  watchSprintDialog(dialog)
+  dialog.onOk(async (id: string) => {
+    if (!sprintStore.enabled) return
     try {
       const response = await apiFetchResponse(`/api/workspaces/${encodeURIComponent(props.workspace.id)}/sprint`, {
         method: 'PATCH',

@@ -146,7 +146,7 @@ proxy authorization in the preview component/service tests. See
 | `pending_review_returns` | durable review-to-source return, original LLM configuration and dispatch phase (v44, extended v52) |
 | `parallel_reviews` | concurrent manual reviewer, exact source session, optional report return and durable delivery phase |
 | `auto_loop_final_reviews` | configured final reviewer, review/correction cycle, scoped verdict and progress tracking (v52) |
-| `pending_wakeups` | one-row-per-workspace scheduler for the `schedule_wakeup` MCP tool: target_at (ISO UTC), prompt, reason; CASCADE DELETE on workspace |
+| `pending_wakeups` | one wakeup per workspace with target, prompt, optional session and retry time. A non-null `delivered_at` (v72) marks an accepted instruction awaiting cleanup. Never dispatch or list it as pending. |
 | `pending_quota_backoffs` | persisted quota retries and their attempt counts |
 | `pending_crons` | recurring workspace schedules and their next run |
 | `session_event_metrics` / `usage_snapshots` | session event counters and provider usage snapshots |
@@ -714,6 +714,11 @@ input JSON, signature), not just mapped UI events: long reasoning/tool argument
 generation can otherwise be killed as idle. Do not count empty deltas or neutral
 metadata, or let child deltas cancel a settled parent's drain/grace.
 
+Claude context summaries can report a smaller window than the model capacity.
+Persist both in `agent_sessions.context_usage`. Reuse a confirmed capacity only
+for the same workspace session, native conversation ID and effective model.
+A fresh SDK reading takes precedence.
+
 **OpenAI Codex** (`codex/`): uses the **`codex app-server` JSON-RPC protocol** (line-delimited JSON over stdio with a long-lived `codex` subprocess). The engine layers are:
 - `jsonrpc/transport.ts` + `jsonrpc/peer.ts`: generic JSON-RPC 2.0 stdio peer (request correlation, notifications, server-initiated requests)
 - `client.ts`: typed `AppServerClient` wrapping the peer (initialize / thread.start / thread.resume / turn.start / turn.interrupt)
@@ -797,8 +802,12 @@ forced to Plan; Vibe uses native permissions with read-only Kōbō MCP grants, s
 filesystem read-only access is not guaranteed. The reviewer reads the live worktree,
 not a snapshot; the report must mention concurrent changes. Events, questions,
 permissions, chat and subagents retain their session identity; primary selection,
-auto-loop and workspace status exclude the reviewer. The optional return targets
-the exact captured primary session, without applying fixes automatically.
+auto-loop and workspace status exclude the reviewer. Parallel reviews return the report
+to the captured primary by default across the UI, bulk actions and MCP. Honor an explicit
+`returnToSession: false` (`return_to_session: false` over MCP). Sequential manual reviews
+still require opt-in. Leave an untouched choice absent from the request. Capture the
+source before model discovery and resolve the default after Git preparation.
+The receiving agent waits for instructions before applying fixes.
 `parallel_reviews` tracks `reviewing`, `ready`, `dispatching`, `unknown`, `blocked`,
 `completed` and `interrupted`. Its GET status is under
 `/api/workspaces/:id/parallel-review`; POST `stop`, `retry-return` and `cancel-return`
@@ -1241,6 +1250,8 @@ Users import their own notification sounds through `custom-sound-service.ts` int
 
 
 ## Sprint catalogue and workspace assignment
+
+Global `sprintsEnabled` defaults to true (settings v80). Disabling it hides sprint controls and suspends the HTTP and MCP operations. Preserve the catalogue, assignments and credential grants. The `settings:sprints` event updates active tabs and reconnect refreshes the setting.
 
 Sprint membership is optional and exclusive (`workspaces.sprint_id`); archive and worktree purge preserve it. Migration v59 introduces the indexed foreign key with `ON DELETE SET NULL`. Sprint deletion and assignment use the workspace lifecycle guard and broadcast global ephemeral `sprint:changed` / `workspace:sprint-updated` notifications after the database change; reconnecting clients hydrate the catalogue and workspace list again.
 

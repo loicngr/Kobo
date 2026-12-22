@@ -30,26 +30,26 @@ export const useSessionHandoffStore = defineStore('session-handoff', {
       // by this pane (or explicitly initiated here) may change its selection.
       if (!isHandoffPending(handoff)) delete this.followedHandoffs[handoff.workspaceId]
       const workspace = useWorkspaceStore()
+      if (!shouldFollow || workspace.selectedWorkspaceId !== handoff.workspaceId) return
+      let selection: string | null
       const sourceSelection = `${handoff.id}:${handoff.targetSessionId}:${handoff.state === 'cancelled' ? 'cancelled' : 'restored'}`
       if (
-        shouldFollow &&
         ['failed', 'interrupted', 'cancelled'].includes(handoff.state) &&
-        workspace.selectedWorkspaceId === handoff.workspaceId &&
         this.selectedSources[handoff.workspaceId] !== sourceSelection
       ) {
         this.selectedSources[handoff.workspaceId] = sourceSelection
-        void workspace.fetchSessions(handoff.workspaceId, handoff.sourceSessionId)
-      }
-      if (
-        shouldFollow &&
+        selection = handoff.sourceSessionId
+      } else if (
         handoff.state === 'completed' &&
         handoff.targetSessionId &&
-        workspace.selectedWorkspaceId === handoff.workspaceId &&
         this.selectedTargets[handoff.workspaceId] !== handoff.id
       ) {
         this.selectedTargets[handoff.workspaceId] = handoff.id
-        void workspace.fetchSessions(handoff.workspaceId, handoff.targetSessionId)
-      }
+        selection = handoff.targetSessionId
+      } else return
+      if (workspace.hasPendingSessionNavigation(handoff.workspaceId))
+        void workspace.refreshSessions(handoff.workspaceId)
+      else void workspace.fetchSessions(handoff.workspaceId, selection)
     },
     async refresh(workspaceId: string) {
       const version = this.versions[workspaceId] ?? 0

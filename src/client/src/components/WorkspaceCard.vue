@@ -7,7 +7,7 @@
     role="option"
     tabindex="0"
     :aria-selected="selectionMode ? !!multiSelected : selected"
-    :aria-label="t('workspaceList.a11y.card', { name: workspace.name, status: statusLabel })"
+    :aria-description="statusLabel"
     :style="[
       { borderLeft: `3px solid ${borderColor}` },
       workspace.favoritedAt ? { borderBottom: '2px solid var(--kobo-warning)' } : {},

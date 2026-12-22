@@ -127,17 +127,17 @@ export async function readWorkflowTranscript(
     for await (const text of lines) {
       line += 1
       if (line < start) continue
-      if (entries.length === pageSize) {
-        nextOffset = line
-        break
-      }
       let parsed: Record<string, unknown>
       try {
         parsed = JSON.parse(text) as Record<string, unknown>
       } catch {
         continue
       }
-      if (parsed.type !== 'user' && parsed.type !== 'assistant') continue
+      if (parsed?.type !== 'user' && parsed?.type !== 'assistant') continue
+      if (entries.length === pageSize) {
+        nextOffset = line
+        break
+      }
       const timestamp = typeof parsed.timestamp === 'string' ? parsed.timestamp : null
       entries.push(
         Buffer.byteLength(text) > WORKFLOW_LIMITS.transcriptEntryBytes
@@ -168,6 +168,7 @@ export function readWorkflowResult(run: StoredWorkflowRun): WorkflowResult {
   } catch {
     throw unavailable()
   }
+  if (!summary || typeof summary !== 'object' || Array.isArray(summary)) throw unavailable()
   // A resumed run reuses the run id and rewrites the same summary file.
   if (typeof summary.taskId === 'string' && run.taskId && summary.taskId !== run.taskId)
     throw new WorkflowRunError(404, 'superseded', 'A later run of this workflow replaced this result')

@@ -290,7 +290,14 @@ function fireOrSkip(id: string): void {
       }
       try {
         if (wsRow.auto_loop === 1) {
-          if (!autoLoopService.queueInstruction(row.workspace_id, row.prompt, `cron:${id}:${row.next_fire_at}`)) {
+          if (
+            !autoLoopService.queueInstruction(
+              row.workspace_id,
+              row.prompt,
+              `cron:${id}:${row.next_fire_at}`,
+              row.agent_session_id === null ? { kind: 'cron', mode: 'fresh' } : undefined,
+            )
+          ) {
             scheduleAt(id, new Date(Date.now() + 15_000))
             return
           }

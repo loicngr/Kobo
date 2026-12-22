@@ -14,7 +14,7 @@ const fields = {
 export const START_CODE_REVIEW_TOOL: Tool = {
   name: 'start_code_review',
   description:
-    'Start a code review with the same options and lifecycle as the Kōbō review dialog. Choose engine, model, reasoning effort, permissions and additional instructions. new_session defaults to true; false permits reusing an idle session when configuration is unchanged. A running primary gets a separate parallel reviewer. return_to_session optionally sends the report to the original session; it requires a resumable source. Omitted LLM options inherit the workspace configuration, with the same engine-change defaults and permission restrictions as the UI. Reviews inspect committed and uncommitted changes in the live worktree. Do not retry an uncertain or timed-out launch automatically: inspect workspace sessions first.',
+    'Start a code review with the same options and lifecycle as the Kōbō review dialog. Choose engine, model, reasoning effort, permissions and additional instructions. new_session defaults to true. Set false to allow reuse of an idle session when configuration is unchanged. With a running primary, parallel reviews return their report to the original session by default. Set return_to_session to false to keep it in the review. Other reviews require true and a resumable source to return. Omitted LLM options inherit the workspace configuration, with the same engine-change defaults and permission restrictions as the UI. Reviews inspect committed and uncommitted changes in the live worktree. Inspect workspace sessions before retrying an uncertain or timed-out launch.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -25,7 +25,7 @@ export const START_CODE_REVIEW_TOOL: Tool = {
       agent_permission_mode: { type: 'string', enum: ['plan', 'bypass', 'strict', 'interactive'] },
       additional_instructions: { type: 'string', maxLength: 20_000 },
       new_session: { type: 'boolean', default: true },
-      return_to_session: { type: 'boolean', default: false },
+      return_to_session: { type: 'boolean', description: 'Defaults to true for parallel reviews and false otherwise.' },
     },
     required: ['workspace_id'],
     additionalProperties: false,

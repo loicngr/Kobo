@@ -1267,10 +1267,14 @@ function handleEvent(
     const prompt = typeof input?.prompt === 'string' ? input.prompt : ''
     const reason = typeof input?.reason === 'string' ? input.reason : undefined
     if (delay > 0 && prompt && !sourceControllerIsStopping) {
-      console.warn(
-        `[orchestrator] Legacy ScheduleWakeup intercepted for workspace '${workspaceId}' — agent should use kobo__schedule_wakeup instead.`,
-      )
-      wakeupService.schedule(workspaceId, delay, prompt, reason, agentSessionId)
+      try {
+        wakeupService.schedule(workspaceId, delay, prompt, reason, agentSessionId)
+        console.warn(
+          `[orchestrator] Legacy ScheduleWakeup intercepted for workspace '${workspaceId}' — agent should use kobo__schedule_wakeup instead.`,
+        )
+      } catch (err) {
+        console.error(`[orchestrator] Legacy ScheduleWakeup failed for workspace '${workspaceId}':`, err)
+      }
     }
   }
 
@@ -4004,11 +4008,12 @@ async function handleQuota(workspaceId: string, _agentSessionId?: string): Promi
       reason: 'quota',
       retryCount: retryCount + 1,
     })
+    const isCurrentFallback = quotaBackoffService.captureTimerGuard(workspaceId)
     const { delayMs, resetsAt, source } = await computeQuotaBackoffMs(workspaceId, retryCount)
     // A stop, recovery, replacement or newer quota may supersede this lookup.
     if (quotaLookups.get(workspaceId) !== generation) return
     quotaLookups.delete(workspaceId)
-    if (getWs(workspaceId)?.status !== 'quota' || !quotaBackoffService.getPending(workspaceId)) return
+    if (!isCurrentFallback() || getWs(workspaceId)?.status !== 'quota') return
 
     // The quotaBackoffService owns the timer + the persistent row + the
     // 'agent:quota-backoff' WS emit. Hand off everything to it.

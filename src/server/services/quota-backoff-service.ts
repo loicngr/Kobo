@@ -1,4 +1,5 @@
 import { getDb } from '../db/index.js'
+import { setRuntime } from './auto-loop-state-service.js'
 import { deferForUpdateMaintenance } from './update-maintenance-service.js'
 import { emitEphemeral } from './websocket-service.js'
 import { getWorkspace } from './workspace-service.js'
@@ -128,10 +129,21 @@ export function arm(
  * Cancel the pending backoff for a workspace. Returns true if a row existed
  * (and was deleted), false if there was nothing to cancel. Idempotent.
  */
-export function cancel(workspaceId: string, reason: 'user' | 'archive' | 'deleted' | 'completed'): boolean {
+export function cancel(
+  workspaceId: string,
+  reason: 'user' | 'archive' | 'deleted' | 'completed',
+  blockAutoLoop = false,
+): boolean {
   const db = getDb()
-  const result = db.prepare('DELETE FROM pending_quota_backoffs WHERE workspace_id = ?').run(workspaceId)
-  const existed = result.changes > 0
+  const remove = db.prepare('DELETE FROM pending_quota_backoffs WHERE workspace_id = ?')
+  // Only an explicit cancellation must survive boot's recovery of orphaned quota waits.
+  const existed = blockAutoLoop
+    ? db.transaction(() => {
+        if (!remove.run(workspaceId).changes) return false
+        setRuntime(workspaceId, { state: 'blocked', reason: null })
+        return true
+      })()
+    : remove.run(workspaceId).changes > 0
   const previous = timers.get(workspaceId)
   if (previous) {
     clearTimeout(previous)
@@ -149,6 +161,12 @@ export function getPending(workspaceId: string): PendingQuotaBackoff | null {
     | PendingQuotaBackoffRow
     | undefined
   return row ? rowToPending(row) : null
+}
+
+/** A replacement can have the same timestamps as the original timer. */
+export function captureTimerGuard(workspaceId: string): () => boolean {
+  const timer = timers.get(workspaceId)
+  return () => timer !== undefined && timers.get(workspaceId) === timer
 }
 
 export function listPending(): PendingQuotaBackoff[] {
@@ -198,10 +216,10 @@ export function restoreOnBoot(onFire: OnFire): void {
 /** Internal — invoked when a timer fires. */
 function fireOrSkip(workspaceId: string): void {
   if (suspended) return
-  const pendingTimer = timers.get(workspaceId)
+  const isCurrentTimer = captureTimerGuard(workspaceId)
   if (
     deferForUpdateMaintenance(`quota-backoff:${workspaceId}`, () => {
-      if (timers.get(workspaceId) === pendingTimer) fireOrSkip(workspaceId)
+      if (isCurrentTimer()) fireOrSkip(workspaceId)
     })
   )
     return

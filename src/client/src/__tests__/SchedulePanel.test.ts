@@ -2,6 +2,7 @@ import { flushPromises, shallowMount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createI18n } from 'vue-i18n'
+import { MAX_AUTO_LOOP_MESSAGE_LENGTH } from '../../../shared/auto-loop-types'
 import SchedulePanel from '../components/SchedulePanel.vue'
 import en from '../i18n/en'
 import { useWorkspaceStore } from '../stores/workspace'
@@ -17,6 +18,30 @@ describe('schedule admission visibility', () => {
   afterEach(() => {
     vi.useRealTimers()
   })
+  it('keeps overlong wakeup drafts intact and submits at the exact limit', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const store = useWorkspaceStore()
+    vi.spyOn(store, 'fetchCrons').mockResolvedValue(undefined)
+    const schedule = vi.spyOn(store, 'scheduleManualWakeup').mockResolvedValue(undefined)
+    const wrapper = shallowMount(SchedulePanel, {
+      props: { workspaceId: 'w' },
+      global: { plugins: [pinia, createI18n({ legacy: false, locale: 'en', messages: { en } })] },
+    })
+    const form = wrapper.vm as unknown as { wakeupPrompt: string; onScheduleWakeup(): Promise<void> }
+    const limit = 'x'.repeat(MAX_AUTO_LOOP_MESSAGE_LENGTH)
+    const overLimit = `${limit}x`
+    form.wakeupPrompt = overLimit
+    await form.onScheduleWakeup()
+    expect(schedule).not.toHaveBeenCalled()
+    expect(form.wakeupPrompt).toBe(overLimit)
+    form.wakeupPrompt = limit
+    await form.onScheduleWakeup()
+    expect(schedule).toHaveBeenCalledOnce()
+    expect(form.wakeupPrompt).toBe('')
+    wrapper.unmount()
+  })
+
   it('shows capacity reason without changing the scheduled deadline and refreshes read-only', async () => {
     const pinia = createPinia()
     setActivePinia(pinia)

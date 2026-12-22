@@ -6,7 +6,7 @@ import type { AgentEvent } from './engines/types.js'
 export function routeEvent(workspaceId: string, agentSessionId: string, event: AgentEvent): void {
   if (event.kind === 'session:context-usage') {
     try {
-      const snapshot = updateSessionContextUsage(workspaceId, agentSessionId, event.usedTokens, event.maxTokens)
+      const snapshot = updateSessionContextUsage(workspaceId, agentSessionId, event)
       if (snapshot) emitEphemeral(workspaceId, 'session:context-usage', snapshot, agentSessionId)
     } catch (error) {
       console.error('[event-router] Failed to publish session context usage', error)

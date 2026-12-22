@@ -18,12 +18,19 @@ function field(body: unknown, key: string): unknown {
 }
 function failure(c: Context, error: unknown) {
   const message = error instanceof Error ? error.message : 'Sprint operation failed'
+  if (error instanceof sprints.SprintsDisabledError) return c.json({ error: message }, 403)
   return c.json(
     { error: message },
     error instanceof WorkspaceLifecycleBusyError ? 409 : message.endsWith('not found') ? 404 : 400,
   )
 }
-app.get('/', (c) => c.json({ sprints: sprints.listSprints() }))
+app.get('/', (c) => {
+  try {
+    return c.json({ sprints: sprints.listSprints() })
+  } catch (err) {
+    return failure(c, err)
+  }
+})
 app.post('/', async (c) => {
   try {
     const body = await c.req.json()

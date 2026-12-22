@@ -9,7 +9,6 @@ import {
 import type { AutoLoopFinalReviewStatus } from '../../shared/auto-loop-review.js'
 import type { AutoLoopRuntime } from '../../shared/auto-loop-types.js'
 import type { AutomaticAdmissionReason, AutomaticAdmissionStatus } from '../../shared/automatic-admission.js'
-import type { MessageSource } from '../../shared/workspace-message-types.js'
 import { getDb } from '../db/index.js'
 import { slugifyProjectName } from '../utils/project-slug.js'
 import { deferUntilWorkspaceAvailable, isWorkspaceLifecycleBusy } from '../utils/workspace-lifecycle-guard.js'
@@ -21,6 +20,7 @@ import {
   claimLoopMessages,
   enqueueLoopMessage,
   hasLoopMessage,
+  type LoopMessageSource,
   listLoopMessages,
   recoverLoopMessages,
   settleLoopMessages,
@@ -124,7 +124,7 @@ export function queueInstruction(
   workspaceId: string,
   content: string,
   clientMessageId: string,
-  source?: MessageSource,
+  source?: LoopMessageSource,
 ): boolean {
   if (hasLoopMessage(workspaceId, clientMessageId)) {
     enqueueLoopMessage(workspaceId, content, clientMessageId, source)
@@ -198,13 +198,12 @@ export function enable(workspaceId: string): void {
     throw new Error(`Workspace '${workspaceId}' has no pending tasks; add or unmark a task before enabling auto-loop`)
   }
 
-  if (
-    getRuntime(workspaceId).state === 'blocked' &&
-    row.status === 'quota' &&
-    !quotaBackoffService.getPending(workspaceId) &&
-    !orchestrator.hasController(workspaceId)
-  )
+  // An explicit resume can release a cancelled quota wait only after the previous writer has closed.
+  if (row.status === 'quota' && !quotaBackoffService.getPending(workspaceId)) {
+    if (orchestrator.hasController(workspaceId))
+      throw new Error('Wait for the current agent to stop, then retry auto-loop.')
     updateWorkspaceStatus(workspaceId, 'idle')
+  }
   const db = getDb()
   db.prepare('UPDATE workspaces SET auto_loop = 1, no_progress_streak = 0 WHERE id = ?').run(workspaceId)
   orchestrator.resetAutoLoopRetries(workspaceId)
@@ -648,6 +647,8 @@ ${prompt}`
 
   let agentSessionId: string | undefined
   const instructions = claimLoopMessages(workspaceId)
+  // An explicit new-session schedule survives time spent waiting for admission.
+  const fresh = instructions.some((instruction) => instruction.mode === 'fresh')
   if (instructions.length)
     prompt = `[Kōbō auto-loop — integrate user instructions]\nRead list_tasks and relevant workspace history. Integrate the following instructions into the todos and acceptance criteria, preserving the user's constraints. Update existing tasks and create missing ones before ending this turn. Do not implement or finalize work during this intake turn: the next iteration will select the updated highest-priority task. Leave finalization open.\n${instructions.map((m) => `- ${m.content}`).join('\n')}\n${grooming ? prompt : AUTO_LOOP_ITERATION_RULES}`
   try {
@@ -662,9 +663,9 @@ ${prompt}`
       // prior session to resume (e.g. the very first iteration), orchestrator's
       // resolveSessionForResume gracefully falls back to a fresh session — no
       // special-casing needed here.
-      grooming || continuousSession || !!correctionSession,
+      !fresh && (grooming || continuousSession || !!correctionSession),
       agentPermissionMode,
-      correctionSession,
+      fresh ? undefined : correctionSession,
       row.reasoning_effort,
     )
     agentSessionId = agent.agentSessionId
@@ -747,7 +748,8 @@ export function onQuotaBackoffExpired(workspaceId: string, pending?: quotaBackof
   if (row.archived_at !== null) return
   const pendingReview = getReviewReturn(workspaceId)
   if (row.auto_loop !== 1 && !pendingReview) return
-  if (row.status !== 'quota') return
+  // The firing timer already consumed its row. Any pending timer is newer.
+  if (row.status !== 'quota' || quotaBackoffService.getPending(workspaceId)) return
   if (pendingQuotaStops.has(workspaceId) || orchestrator.isShuttingDown() || isWorkspaceLifecycleBusy(workspaceId)) {
     deferQuotaRetry(workspaceId, pending)
     return
@@ -762,9 +764,11 @@ export function onQuotaBackoffExpired(workspaceId: string, pending?: quotaBackof
     // The timer already consumed its row. Persist recovery immediately, after the
     // technical stop's synchronous cancellation, so shutdown/crash during the await loses no intent.
     deferQuotaRetry(workspaceId, pending)
+    const isCurrentRetry = quotaBackoffService.captureTimerGuard(workspaceId)
     void stopped
       .then((outcome) => {
         // Stop, archive, or a manual replacement may have superseded this retry while we awaited the engine.
+        if (!isCurrentRetry()) return
         const current = getRow(workspaceId)
         if (
           !current ||

@@ -1,8 +1,19 @@
 import { nanoid } from 'nanoid'
 import { getDb } from '../db/index.js'
 import { reserveWorkspaceLifecycle, withWorkspaceLifecycleGuard } from '../utils/workspace-lifecycle-guard.js'
+import { getGlobalSettings } from './settings-service.js'
 import { broadcastAll } from './websocket-service.js'
 import { getWorkspace } from './workspace-service.js'
+
+export class SprintsDisabledError extends Error {}
+
+export function sprintsEnabled(): boolean {
+  return getGlobalSettings().sprintsEnabled !== false
+}
+
+export function assertSprintsEnabled(): void {
+  if (!sprintsEnabled()) throw new SprintsDisabledError('Sprints are disabled in Settings')
+}
 
 type SprintRow = { id: string; name: string; sort_order: number; created_at: string; updated_at: string }
 export type Sprint = { id: string; name: string; sortOrder: number; createdAt: string; updatedAt: string }
@@ -21,13 +32,16 @@ function validateName(name: unknown): string {
   return name.trim()
 }
 export function listSprints(): Sprint[] {
+  assertSprintsEnabled()
   return (getDb().prepare('SELECT * FROM sprints ORDER BY sort_order, id').all() as SprintRow[]).map(map)
 }
 export function requireSprint(id: unknown): asserts id is string | null {
+  assertSprintsEnabled()
   validateSprintId(id)
   if (id !== null && !getDb().prepare('SELECT 1 FROM sprints WHERE id = ?').get(id)) throw new Error('Sprint not found')
 }
 export function createSprint(name: unknown): Sprint {
+  assertSprintsEnabled()
   const validName = validateName(name)
   const db = getDb()
   const id = nanoid()

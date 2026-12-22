@@ -190,7 +190,7 @@ export default {
   'groupMessage.state.not_sent': 'Non envoyé',
   'tours.home.groupMessage.title': 'Écrire à plusieurs workspaces',
   'tours.home.groupMessage.description':
-    'L’icône mégaphone près des filtres ouvre le message groupé pour le sprint affiché (ou tous les workspaces dans Tous). Filtrez et vérifiez les destinataires avant l’envoi. Les auto-loops reçoivent la consigne à leur prochaine itération.',
+    'Cliquez sur le mégaphone près des filtres pour écrire à tous les workspaces ou, si les sprints sont activés, à ceux du sprint affiché. Filtrez et vérifiez les destinataires avant l’envoi. Les auto-loops reçoivent la consigne à leur prochaine itération.',
   'autoLoop.finalReview.title': 'Réglages de la review finale',
   'autoLoop.finalReview.description':
     'Après toutes les tâches et les vérifications finales, une session séparée revoit les changements. La dernière session de travail corrige les findings, puis une nouvelle review démarre jusqu’à ce qu’il n’en reste aucun.',
@@ -511,6 +511,7 @@ export default {
   'workspace.deleteConsequences': 'Cela supprime le worktree et tout l’historique.',
   'workspace.deleteFailed': 'Suppression du workspace impossible.',
   'workspace.archiveFailed': 'Archivage du workspace impossible.',
+  'workspace.navigationError': 'Impossible d’ouvrir cet espace de travail.',
   'tasks.updateFailed': 'Mise à jour de la tâche impossible.',
   'dashboard.tooltip': 'Tableau de bord',
   'dashboard.title': 'Tableau de bord',
@@ -698,7 +699,6 @@ export default {
   'workspaceList.title': 'Espaces de travail',
   'workspaceList.a11y.groupToggle': 'Groupe {group}, {count} workspaces',
   'workspaceList.a11y.list': 'Workspaces',
-  'workspaceList.a11y.card': '{name}, {status}',
   'workspaceList.a11y.actions': "Actions de l'espace de travail",
   'workspaceList.needsAttention': 'Attention requise',
   'workspaceList.running': 'En cours',
@@ -890,8 +890,11 @@ export default {
   'chatInput.compactAfterTurn': 'Disponible à la fin du tour Codex.',
   'chatInput.compactEngineBusy':
     'L’exécutable de l’agent est occupé. Patiente quelques secondes, puis sélectionne à nouveau « {action} ».',
+  'chatInput.compactTooShort':
+    'Cette conversation ne contient pas encore assez de nouveaux messages pour être compactée.',
   'chatInput.compactFailed': 'Le compactage du contexte a échoué.',
   'chatInput.contextDetail': '{used} tokens utilisés sur {max} ({percent})',
+  'chatInput.compactionWindow': 'Fenêtre de compactage de {max} tokens ({percent})',
   'chatInput.placeholder': 'Message... (/ pour les skills)',
   'chatInput.fileSearchHint': 'chercher un fichier',
   'chatInput.skills': 'Skills',
@@ -1015,6 +1018,7 @@ export default {
   'createPage.configureAgent': 'Configurer l’agent',
   'createPage.advancedOptions': 'Options avancées',
   'createPage.keyboardHint': 'Appuyez sur Ctrl/Cmd + Entrée pour créer le workspace.',
+  'createPage.created': 'Workspace « {name} » créé',
   'createPage.createWorkspace': 'Créer le workspace',
   'createPage.notionEnabled': 'Notion activé',
   'createPage.importNotion': 'Importer depuis Notion',
@@ -1102,6 +1106,8 @@ export default {
   'settings.flattenWorkspaceList': 'Afficher en liste plate',
   'settings.flattenWorkspaceListHint':
     'Regroupe les espaces par statut et affiche un badge projet sur chaque carte. Si cette option est désactivée, chaque projet a ses propres rubriques de statut.',
+  'settings.sprintsEnabled': 'Activer les sprints',
+  'settings.sprintsEnabledHint': 'La désactivation conserve les sprints et les affectations des workspaces.',
   'workflow.title': 'Fonctionnement Git',
   'workflow.hint':
     'Ces préférences guident les agents ; elles ne remplacent pas les permissions système. Les instructions utilisateur plus restrictives restent prioritaires. Publier ne permet jamais de fusionner. Les nouveaux espaces conservent une copie de ces choix.',
@@ -2711,6 +2717,7 @@ export default {
   'schedule.wakeupDescription': 'Exécuter le prompt une fois après un délai.',
   'schedule.cronDescription': 'Exécuter le prompt régulièrement selon une fréquence fixe.',
   'schedule.promptHint': "Instructions qui seront envoyées à l'agent",
+  'schedule.promptTooLong': 'Le message de réveil est limité à {max} caractères.',
   'schedule.frequencyTitle': 'Fréquence',
   'schedule.advancedDescription': 'Utiliser une expression cron brute',
   'schedule.cronExpressionLabel': 'Expression cron',
@@ -2885,6 +2892,8 @@ export default {
   'staleSessionBanner.message':
     "Vous consultez une ancienne session — l'agent travaille actuellement dans la dernière.",
   'staleSessionBanner.staleTitle': 'Session précédente',
+  'staleSessionBanner.otherRunning':
+    'Une autre session est en cours. Attendez sa fin pour envoyer ce brouillon ou ouvrez la session active.',
   'staleSessionBanner.staleMessage':
     'Vous consultez une ancienne session — les messages envoyés iront dans cette session, pas la dernière.',
   'staleSessionBanner.switchToCurrent': 'Basculer sur la session active',

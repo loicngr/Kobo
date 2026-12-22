@@ -196,7 +196,8 @@ export function initSchema(db: Database.Database): void {
       prompt           TEXT NOT NULL,
       reason           TEXT,
       created_at       TEXT NOT NULL,
-      agent_session_id TEXT
+      agent_session_id TEXT,
+      delivered_at     TEXT
     );
 
     CREATE TABLE IF NOT EXISTS pending_quota_backoffs (

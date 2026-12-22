@@ -24,6 +24,7 @@ const app = new Hono().route('/api/internal-mcp', internalMcp)
 beforeEach(() => {
   closeDb()
   directory = mkdtempSync(join(tmpdir(), 'kobo-managed-security-'))
+  _setSettingsPath(join(directory, 'settings.json'))
   runMigrations(getDb(join(directory, 'test.db')))
   getDb()
     .prepare(
@@ -91,6 +92,16 @@ it.each([true, false])(
       const changed = await client.callTool({ name: 'set_workspace_status', arguments: { status: 'brainstorming' } })
       expect(changed.isError === true).toBe(readOnly)
       if (!readOnly) {
+        const rejected = await client.callTool({
+          name: 'schedule_wakeup',
+          arguments: { delaySeconds: 60, prompt: 'x'.repeat(100_001) },
+        })
+        expect(rejected.isError).toBe(true)
+        expect(JSON.stringify(rejected.content)).toContain('100000')
+        expect(getDb().prepare('SELECT 1 FROM pending_wakeups').get()).toBeUndefined()
+        expect(tools.find((tool) => tool.name === 'schedule_wakeup')?.inputSchema.properties?.prompt).toMatchObject({
+          maxLength: 100_000,
+        })
         expect(getDb().prepare("SELECT status FROM workspaces WHERE id='own'").get()).toEqual({
           status: 'brainstorming',
         })
@@ -144,6 +155,24 @@ it.each([true, false])(
         expect(result.isError === true).toBe(readOnly)
       }
       expect(getDb().prepare('SELECT name FROM sprints ORDER BY sort_order').all()).toEqual([{ name: 'Sprint' }])
+      updateGlobalSettings({ sprintsEnabled: false, agentWorkspaceLifecycleEnabled: true })
+      const disabled = (await client.listTools()).tools
+      expect(disabled.some((tool) => tool.name.includes('sprint'))).toBe(false)
+      for (const name of readOnly ? ['list_workspaces'] : ['list_workspaces', 'create_workspace'])
+        expect(disabled.find((tool) => tool.name === name)?.inputSchema.properties).not.toHaveProperty('sprint_id')
+      for (const [name, args] of [
+        ['list_sprints', {}],
+        ['get_workspace_sprint', {}],
+        ['assign_workspace_sprint', { sprint_id: null }],
+        ['delete_sprint', { sprint_id: sprint.id }],
+        ['list_workspaces', { sprint_id: sprint.id }],
+      ] as const)
+        expect((await client.callTool({ name, arguments: args })).isError).toBe(true)
+      expect((await client.callTool({ name: 'list_workspaces', arguments: {} })).isError).not.toBe(true)
+      updateGlobalSettings({ sprintsEnabled: true, agentWorkspaceLifecycleEnabled: false })
+      expect((await client.listTools()).tools).toEqual(tools)
+      const restored = await client.callTool({ name: 'get_workspace_sprint', arguments: {} })
+      expect(JSON.parse((restored.content as { text: string }[])[0].text)).toMatchObject({ sprintId: sprint.id })
       expect(names.includes('create_task')).toBe(!readOnly)
       expect(names).toContain('list_tasks')
       const created = await client.callTool({
@@ -294,7 +323,6 @@ it('treats search query text as data rather than a request path', async () => {
 })
 
 it('lists workspace lifecycle tools to a writable launch only while the agent switch is on', async () => {
-  _setSettingsPath(join(directory, 'settings.json'))
   const covered = [
     'create_workspace',
     'delete_workspace',
@@ -327,7 +355,6 @@ it('lists workspace lifecycle tools to a writable launch only while the agent sw
 })
 
 it('lets two managed siblings discover each other and reply to their authenticated sender over stdio', async () => {
-  _setSettingsPath(join(directory, 'settings.json'))
   const insert =
     getDb().prepare(`INSERT INTO workspaces(id,name,parent_workspace_id,project_path,source_branch,working_branch,created_at,updated_at)
     VALUES (?,?,?,'/tmp','main','run',datetime('now'),datetime('now'))`)

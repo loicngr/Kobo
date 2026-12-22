@@ -23,7 +23,9 @@ beforeEach(() => {
   store.workspaces = [workspace]
   store.selectedWorkspaceId = 'w'
   store.selectedSessionId = 'main'
-  vi.spyOn(store, 'fetchSessions').mockResolvedValue()
+  vi.spyOn(store, 'fetchSessions').mockImplementation(async (_id, target) => {
+    if (target) store.selectSession(typeof target === 'function' ? target() : target)
+  })
   vi.spyOn(useParallelReviewStore(), 'fetchStatus').mockResolvedValue()
 })
 afterEach(() => {
@@ -45,6 +47,16 @@ function panel() {
     },
   })
 }
+it('allows the live primary to receive a parallel report before its native id arrives', () => {
+  const store = useWorkspaceStore()
+  store.sessions = [
+    { id: 'main', engine: workspace.engine, status: 'running', workspaceId: workspace.id },
+  ] as typeof store.sessions
+  const view = panel()
+  expect(view.findComponent(StartReviewDialog).props('canReturnToSession')).toBe(true)
+  view.unmount()
+})
+
 it('opens a forced parallel review while the primary works and selects the returned session explicitly', async () => {
   vi.stubGlobal(
     'fetch',
@@ -55,12 +67,65 @@ it('opens a forced parallel review while the primary works and selects the retur
   expect(button.attributes('disabled')).toBeUndefined()
   await button.trigger('click')
   const dialog = view.findComponent(StartReviewDialog)
-  expect(dialog.props()).toMatchObject({ modelValue: true, parallel: true })
+  expect(dialog.props()).toMatchObject({ modelValue: true, parallel: true, canReturnToSession: true })
   dialog.vm.$emit('submit', { newSession: true, returnToSession: false })
   await flushPromises()
-  expect(useWorkspaceStore().fetchSessions).toHaveBeenCalledWith('w', 'review')
+  expect(useWorkspaceStore().selectedSessionId).toBe('review')
   view.unmount()
 })
+
+it('returns to a resumed primary running on its captured engine', () => {
+  const store = useWorkspaceStore()
+  store.sessions = [
+    { id: 'main', engine: 'codex', status: 'running', workspaceId: workspace.id },
+  ] as typeof store.sessions
+  useParallelReviewStore().setStatus('w', {
+    reviewSessionId: 'earlier',
+    originalSessionId: 'main',
+    phase: 'completed',
+    returnToSession: true,
+    compacting: false,
+    error: null,
+  })
+  const view = panel()
+  expect(view.findComponent(StartReviewDialog).props('canReturnToSession')).toBe(true)
+  view.unmount()
+})
+
+it.each(['main', 'other'])(
+  'never selects a reviewer that returned during session loading (selection %s)',
+  async (selected) => {
+    const store = useWorkspaceStore()
+    vi.mocked(store.fetchSessions).mockRestore()
+    const selection = vi.spyOn(store, 'selectSession')
+    const pending = Promise.withResolvers<Response>()
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValueOnce(Response.json({ ok: true, parallel: true, sessionId: 'review' }))
+        .mockReturnValueOnce(pending.promise),
+    )
+    const view = panel()
+    view.findComponent(StartReviewDialog).vm.$emit('submit', { newSession: true, returnToSession: true })
+    await flushPromises()
+    expect(store.loadingSessions.w).toBe(true)
+    useParallelReviewStore().setStatus('w', {
+      reviewSessionId: 'review',
+      originalSessionId: 'main',
+      phase: 'completed',
+      returnToSession: true,
+      compacting: false,
+      error: null,
+    })
+    store.selectedSessionId = selected
+    pending.resolve(Response.json([{ id: 'review', role: 'parallel-review' }, { id: 'main' }, { id: 'other' }]))
+    await flushPromises()
+    expect(selection).not.toHaveBeenCalledWith('review')
+    expect(store.selectedSessionId).toBe(selected)
+    view.unmount()
+  },
+)
 it('does not redirect a view changed while the launch response is pending', async () => {
   let resolve!: (response: Response) => void
   vi.stubGlobal(
@@ -94,6 +159,7 @@ it('keeps an already completed return on the source when completion preceded the
     error: null,
   })
   await flushPromises()
-  expect(useWorkspaceStore().fetchSessions).toHaveBeenCalledWith('w', 'main')
+  expect(useWorkspaceStore().fetchSessions).toHaveBeenCalledOnce()
+  expect(useWorkspaceStore().selectedSessionId).toBe('main')
   view.unmount()
 })

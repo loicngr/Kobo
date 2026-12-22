@@ -64,6 +64,19 @@ it('persists and broadcasts only the latest context measurement for its owning s
   expect(latest).toEqual({ revision: 2, usedTokens: 10_000, maxTokens: 200_000, measuredAt: expect.any(String) })
   expect(broadcast).toHaveBeenCalledTimes(2)
   expect(broadcast).toHaveBeenLastCalledWith(workspace.id, 'session:context-usage', latest, session.id)
+  routeEvent(workspace.id, session.id, {
+    kind: 'session:context-usage',
+    usedTokens: 374704,
+    maxTokens: 441840,
+    modelContextWindow: 1000000,
+  })
+  const withWindow = listSessions(workspace.id).find(({ id }) => id === session.id)?.contextUsage
+  expect(withWindow).toMatchObject({ revision: 3, maxTokens: 441840, modelContextWindow: 1000000 })
+  expect(broadcast).toHaveBeenLastCalledWith(workspace.id, 'session:context-usage', withWindow, session.id)
+  report(workspace.id, 100)
+  expect(listSessions(workspace.id).find(({ id }) => id === session.id)?.contextUsage).not.toHaveProperty(
+    'modelContextWindow',
+  )
   expect(listSessions(workspace.id).find(({ id }) => id === sibling.id)?.contextUsage).toBeUndefined()
   expect(getDb().prepare('SELECT count(*) FROM ws_events WHERE session_id=?').pluck().get(session.id)).toBe(0)
 })

@@ -44,7 +44,7 @@ function setup() {
       stubs: {
         StartReviewDialog: {
           name: 'StartReviewDialog',
-          props: ['modelValue', 'workspace', 'loading', 'parallel'],
+          props: ['modelValue', 'workspace', 'loading', 'parallel', 'canReturnToSession'],
           emits: ['submit', 'update:modelValue'],
           template: '<div><slot name="context" /></div>',
         },
@@ -223,6 +223,20 @@ it('launches reviews with the shared configuration on the captured selection and
   expect(wrapper.emitted('completed')).toEqual([[['ws-2']]])
   expect(dialog.props('modelValue')).toBe(false)
 })
+it.each([true, false])(
+  'applies the parallel return choice per workspace in a mixed selection (%s)',
+  async (enabled) => {
+    const { wrapper, store } = setup()
+    store.workspaces[0]!.status = 'executing'
+    await wrapper.find('[data-test="bulk-review"]').trigger('click')
+    const dialog = wrapper.findComponent({ name: 'StartReviewDialog' })
+    expect(dialog.props()).toMatchObject({ parallel: true, canReturnToSession: true })
+    dialog.vm.$emit('submit', { newSession: true, returnToSession: enabled })
+    await flushPromises()
+    const expected = enabled ? { newSession: true } : { newSession: true, returnToSession: false }
+    expect(mocks.request.mock.calls.map(([, options]) => JSON.parse(options.body))).toEqual([expected, expected])
+  },
+)
 it('cancels the review configuration without sending requests', async () => {
   const { wrapper, store } = setup()
   store.workspaces[0]!.status = 'executing'

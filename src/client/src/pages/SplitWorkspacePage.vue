@@ -70,12 +70,13 @@ const options = computed(() =>
 )
 function closeSplit() {
   const id = selected.value[active.value] || undefined
-  const clearMarker = id ? markInternalSprintTarget(id, sprintStore.active) : () => {}
+  const query = sprintStore.query
+  const clearMarker = id ? markInternalSprintTarget(id, query.sprint) : () => {}
   void router
     .push({
       name: 'workspace',
       params: { id },
-      query: { sprint: sprintStore.active },
+      query,
       state: { koboSprintContext: true },
     })
     .finally(clearMarker)

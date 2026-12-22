@@ -16,6 +16,7 @@ import {
   EXTERNAL_TOOL_CATALOGUE,
 } from '../server/services/external-mcp-credentials-service.js'
 import { createInternalMcpCapability } from '../server/services/internal-mcp-capability-service.js'
+import { _setSettingsPath } from '../server/services/settings-service.js'
 
 const mocks = vi.hoisted(() => ({ start: vi.fn(), get: vi.fn() }))
 vi.mock('../server/services/workspace-group-message-service.js', () => ({
@@ -39,6 +40,7 @@ beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), 'kobo-group-mcp-'))
   previousHome = process.env.KOBO_HOME
   process.env.KOBO_HOME = directory
+  _setSettingsPath(join(directory, 'settings.json'))
   externalToken = createExternalMcpCredential({
     name: 'Transport test',
     allWorkspaces: true,

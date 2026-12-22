@@ -255,23 +255,35 @@ export function mapSdkMessage(msg: SDKMessage, state: MapperState): AgentEvent[]
 }
 
 /** The engine's own `Workflow` tool result: the only source of run paths. */
-function workflowLaunch(block: Record<string, unknown>, result: unknown, state: MapperState): AgentEvent | undefined {
-  if (!result || typeof result !== 'object' || typeof block.tool_use_id !== 'string') return undefined
-  // Parallel results share one message-level tool_use_result: only a Workflow call owns it.
-  const call = state.workflowCalls.get(block.tool_use_id)
-  if (!call) return undefined
+function workflowLaunch(
+  content: Record<string, unknown>[],
+  result: unknown,
+  state: MapperState,
+): AgentEvent | undefined {
+  if (!result || typeof result !== 'object') return undefined
   const launch = result as Record<string, unknown>
   if (launch.taskType !== 'local_workflow' || launch.status !== 'async_launched') return undefined
   const text = (value: unknown) => (typeof value === 'string' && value ? value : undefined)
-  const resumeFromRunId = call.resumeFromRunId
   const taskId = text(launch.taskId)
+  // Parallel results share one tool_use_result. Without a known task owner, require a single candidate.
+  const owner = taskId && state.taskToolUseIds.get(taskId)
+  let toolCallId: string | undefined
+  for (const block of content) {
+    const id = text(block.tool_use_id)
+    if (block.type !== 'tool_result' || block.is_error === true || !id || !state.workflowCalls.has(id)) continue
+    if (owner && owner !== id) continue
+    if (toolCallId) return undefined
+    toolCallId = id
+  }
+  if (!toolCallId) return undefined
+  const resumeFromRunId = state.workflowCalls.get(toolCallId)?.resumeFromRunId
   if (taskId) {
-    state.taskToolUseIds.set(taskId, block.tool_use_id)
+    state.taskToolUseIds.set(taskId, toolCallId)
     state.taskTypes.set(taskId, 'local_workflow')
   }
   return {
     kind: 'workflow:update',
-    toolCallId: block.tool_use_id,
+    toolCallId,
     ...(taskId ? { taskId } : {}),
     ...(text(launch.runId) ? { runId: text(launch.runId) } : {}),
     ...(text(launch.workflowName) ? { name: text(launch.workflowName) } : {}),
@@ -564,10 +576,10 @@ function mapSdkMessagePayload(msg: SDKMessage, state: MapperState): AgentEvent[]
           output: block.content ?? null,
           isError: block.is_error === true,
         })
-        const launched = workflowLaunch(block, parsed.tool_use_result, state)
-        if (launched) events.push(launched)
       }
     }
+    const launched = workflowLaunch(content, parsed.tool_use_result, state)
+    if (launched) events.push(launched)
     return events
   }
 

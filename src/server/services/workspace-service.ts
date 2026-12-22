@@ -376,7 +376,7 @@ function mapTask(row: TaskRow): Task {
 /** Insert a new workspace into the database and return it. */
 export function createWorkspace(data: CreateWorkspaceInput): Workspace {
   const db = getDb()
-  if (data.sprintId !== undefined) requireSprint(data.sprintId)
+  if (data.sprintId != null) requireSprint(data.sprintId)
   const now = new Date().toISOString()
   const id = nanoid()
 

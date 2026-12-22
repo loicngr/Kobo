@@ -105,11 +105,15 @@ function loadRow(id: string): Row {
 /** Upsert from one engine message; the snapshot replaces (merges over) the previous one. */
 export function recordWorkflowUpdate(workspaceId: string, sessionId: string, update: WorkflowUpdate): void {
   const db = getDb()
+  let firstRunId: string | undefined
   const run = db.transaction(() => {
     const now = new Date().toISOString()
     const row = db
       .prepare('SELECT * FROM workflow_runs WHERE session_id = ? AND tool_call_id = ?')
       .get(sessionId, update.toolCallId) as Row | undefined
+    // Late progress must not overwrite final totals or agent states.
+    if (row && row.status !== 'running' && update.status === 'running') return
+    if (!row?.run_id) firstRunId = update.runId
     const resumedFrom = (exclude: string | null) =>
       update.resumeFromRunId
         ? ((
@@ -150,9 +154,7 @@ export function recordWorkflowUpdate(workspaceId: string, sessionId: string, upd
       )
       return toStored(loadRow(id))
     }
-    // A terminal run never goes back to running; a later terminal report wins.
-    const status =
-      update.status && !(row.status !== 'running' && update.status === 'running') ? update.status : row.status
+    const status = update.status ?? row.status
     const snapshot = update.snapshot
       ? mergeWorkflowSnapshot(parseSnapshot(row.snapshot), update.snapshot)
       : parseSnapshot(row.snapshot)
@@ -178,14 +180,19 @@ export function recordWorkflowUpdate(workspaceId: string, sessionId: string, upd
     )
     return toStored(loadRow(row.id))
   })()
-  // Once the relaunched run reports its run id, the running row itself blocks a second relaunch.
-  if (run.status === 'running' && run.runId) pendingRelaunches.delete(relaunchKey(sessionId, run.runId))
+  if (!run) return
+  // A launch result can arrive after completion and even after a new reservation.
+  if (firstRunId) {
+    const key = relaunchKey(sessionId, firstRunId)
+    const pending = pendingRelaunches.get(key)
+    if (pending && pending.reservedAt <= Date.parse(run.startedAt)) pendingRelaunches.delete(key)
+  }
   broadcast(run)
 }
 
 // shortcut: in-memory, so a backend restart forgets it; the session restarts anyway.
 const RELAUNCH_RESERVATION_MS = 3 * 60_000
-const pendingRelaunches = new Map<string, { sessionId: string; expiresAt: number }>()
+const pendingRelaunches = new Map<string, { sessionId: string; reservedAt: number }>()
 const relaunchKey = (sessionId: string, runId: string) => `${sessionId}\u0000${runId}`
 
 /**
@@ -203,8 +210,9 @@ export function reserveWorkflowRelaunch(sessionId: string, runId: string): () =>
   if (running) throw conflict()
   const key = relaunchKey(sessionId, runId)
   const pending = pendingRelaunches.get(key)
-  if (pending && pending.expiresAt > Date.now()) throw conflict()
-  const reservation = { sessionId, expiresAt: Date.now() + RELAUNCH_RESERVATION_MS }
+  const reservedAt = Date.now()
+  if (pending && pending.reservedAt + RELAUNCH_RESERVATION_MS > reservedAt) throw conflict()
+  const reservation = { sessionId, reservedAt }
   pendingRelaunches.set(key, reservation)
   return () => {
     if (pendingRelaunches.get(key) === reservation) pendingRelaunches.delete(key)

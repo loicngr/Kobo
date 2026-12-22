@@ -2,19 +2,28 @@ import { flushPromises, shallowMount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createI18n } from 'vue-i18n'
+import WorkspaceContextMenu from '../components/WorkspaceContextMenu.vue'
 import WorkspaceList from '../components/WorkspaceList.vue'
 import en from '../i18n/en'
 import { useSettingsStore } from '../stores/settings'
 import { ALL_SPRINTS, useSprintStore } from '../stores/sprints'
 import { useWorkspaceStore, type Workspace } from '../stores/workspace'
 
-const { handleFamilyAction } = vi.hoisted(() => ({ handleFamilyAction: vi.fn() }))
+const { handleFamilyAction, sprintDialog } = vi.hoisted(() => ({
+  handleFamilyAction: vi.fn(),
+  sprintDialog: { onOk: vi.fn().mockReturnThis(), onDismiss: vi.fn().mockReturnThis(), hide: vi.fn() },
+}))
 vi.mock('../composables/use-workspace-family-actions', () => ({
   useWorkspaceFamilyActions: () => ({ handleFamilyAction }),
 }))
 vi.mock('quasar', async (importOriginal) => ({
   ...(await importOriginal<typeof import('quasar')>()),
-  useQuasar: () => ({ screen: { lt: { sm: false, md: false } }, platform: { has: { touch: false } }, notify: vi.fn() }),
+  useQuasar: () => ({
+    screen: { lt: { sm: false, md: false } },
+    platform: { has: { touch: false } },
+    notify: vi.fn(),
+    dialog: () => sprintDialog,
+  }),
 }))
 const { push, replace, currentRoute } = vi.hoisted(() => ({
   push: vi.fn(),
@@ -90,6 +99,7 @@ beforeEach(() => {
 afterEach(() => {
   wrapper?.unmount()
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
   localStorage.removeItem('kobo:tag-filter')
 })
 
@@ -525,6 +535,113 @@ it('filters the drawer by sprint without changing the global workspace list', as
     'one',
   ])
   expect(store.workspaces.map((workspace) => workspace.id)).toEqual(['one', 'two'])
+})
+
+it('waits for settings, ignores disabled sprint filters and restores the remembered tab on re-enable', async () => {
+  const settings = useSettingsStore()
+  settings.loaded = false
+  const sprints = useSprintStore()
+  sprints.setActive('s1')
+  const store = useWorkspaceStore()
+  store.workspaces = [makeWorkspace({ id: 'one', sprintId: 's1' }), makeWorkspace({ id: 'two', sprintId: 's2' })]
+  currentRoute.value = { name: 'workspace', params: { id: 'one' }, query: { sprint: 's2', session: 'session' } }
+  wrapper = mountList()
+  await flushPromises()
+  expect(sprints.fetchSprints).not.toHaveBeenCalled()
+  settings.global.sprintsEnabled = false
+  settings.loaded = true
+  await flushPromises()
+  expect(wrapper.find('[data-tour="sprint-tabs"]').exists()).toBe(false)
+  expect(sprints.fetchSprints).not.toHaveBeenCalled()
+  expect(sessionStorage.getItem('kobo:active-sprint')).toBe('s1')
+  const cards = () => wrapper!.findAllComponents({ name: 'WorkspaceCard' })
+  expect(cards()).toHaveLength(2)
+  await wrapper.get('[data-tour="group-message"]').trigger('click')
+  const dialog = wrapper.findComponent({ name: 'WorkspaceGroupMessageDialog' })
+  expect(dialog.props('workspaces')).toHaveLength(2)
+  expect(dialog.props('scope')).toBeFalsy()
+  cards()[0]!.vm.$emit('select', 'one')
+  await flushPromises()
+  expect(push).toHaveBeenCalledWith(expect.objectContaining({ params: { id: 'one' }, query: {} }))
+  settings.global.sprintsEnabled = true
+  await flushPromises()
+  expect(sprints.fetchSprints).toHaveBeenCalledOnce()
+  expect(wrapper.find('[data-tour="sprint-tabs"]').exists()).toBe(true)
+  expect(cards().map((card) => card.props('workspace').id)).toEqual(['one'])
+  expect(dialog.props('scope')).toBe(en['sprints.all'])
+})
+
+it('keeps an open sprint megaphone as a visible fixed selection when disabled remotely', async () => {
+  const sprints = useSprintStore()
+  sprints.setActive('s1')
+  sprints.sprints = [{ id: 's1', name: 'Sprint One', sortOrder: 0, createdAt: '', updatedAt: '' }]
+  useWorkspaceStore().workspaces = [
+    makeWorkspace({ id: 'one', sprintId: 's1' }),
+    makeWorkspace({ id: 'two', sprintId: 's2' }),
+  ]
+  const { global } = mountOptions()
+  wrapper = shallowMount(WorkspaceList, {
+    global: { ...global, stubs: { ...global.stubs, WorkspaceGroupMessageDialog: false, QSelect: true } },
+  })
+  await flushPromises()
+  await wrapper.get('[data-tour="group-message"]').trigger('click')
+  const dialog = wrapper.findComponent({ name: 'WorkspaceGroupMessageDialog' })
+  expect(dialog.props('scope')).toBe('Sprint One')
+  const draft = dialog.findComponent({ name: 'QInput' })
+  draft.vm.$emit('update:modelValue', 'Draft')
+  const resetKey = dialog.props('resetKey')
+  useSettingsStore().global.sprintsEnabled = false
+  await flushPromises()
+  expect(dialog.props('modelValue')).toBe(true)
+  expect(dialog.props('scope')).toBe('Selection (1)')
+  expect(dialog.props('resetKey')).toBe(resetKey)
+  expect(draft.attributes('modelvalue')).toBe('Draft')
+  expect(dialog.props('workspaces').map((workspace: Workspace) => workspace.id)).toEqual(['one'])
+  sessionStorage.removeItem('kobo:group-message-draft')
+})
+
+it('keeps sprint IDs in archived deletion snapshots even with sprint filtering disabled', async () => {
+  useSprintStore().setActive('s1')
+  useSettingsStore().global.sprintsEnabled = false
+  const store = useWorkspaceStore()
+  const archived = makeWorkspace({ archivedAt: '2026-09-10', sprintId: 's2' })
+  store.archivedWorkspaces = [archived]
+  store.archivedLoaded = true
+  const remove = vi.spyOn(store, 'deleteArchivedSnapshots').mockResolvedValue({ deleted: 1, warnings: [], ids: [] })
+  wrapper = mountList()
+  await flushPromises()
+  await wrapper.get('[icon="delete_sweep"]').trigger('click')
+  await flushPromises()
+  const input = wrapper.findAllComponents({ name: 'QDialog' })[1]!.findComponent({ name: 'QInput' })
+  input.vm.$emit('update:modelValue', '1')
+  await input.trigger('keyup.enter')
+  await flushPromises()
+  expect(remove).toHaveBeenCalledWith(
+    expect.objectContaining({ snapshots: [{ id: archived.id, archivedAt: archived.archivedAt, sprintId: 's2' }] }),
+  )
+})
+
+it('removes sprint assignment from the context menu on a live setting change', async () => {
+  vi.stubGlobal('fetch', vi.fn())
+  wrapper = shallowMount(WorkspaceContextMenu, { props: { workspace: makeWorkspace() }, ...mountOptions() })
+  await wrapper
+    .findAll('q-item')
+    .find((item) => item.text() === en['sprints.label'])!
+    .trigger('click')
+  useSettingsStore().global.sprintsEnabled = false
+  await wrapper.vm.$nextTick()
+  expect(sprintDialog.hide).toHaveBeenCalledOnce()
+  await sprintDialog.onOk.mock.calls[0]![0]('stale')
+  expect(fetch).not.toHaveBeenCalled()
+  sprintDialog.onDismiss.mock.calls[0]![0]()
+  expect(wrapper.text()).not.toContain(en['sprints.label'])
+  expect(wrapper.text()).toContain(en['tags.manage'])
+  useSettingsStore().global.sprintsEnabled = true
+  await wrapper.vm.$nextTick()
+  expect(wrapper.text()).toContain(en['sprints.label'])
+  useSettingsStore().global.sprintsEnabled = false
+  await wrapper.vm.$nextTick()
+  expect(sprintDialog.hide).toHaveBeenCalledOnce()
 })
 
 describe('drawer-muted workspaces', () => {

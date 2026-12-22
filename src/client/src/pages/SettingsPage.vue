@@ -10,7 +10,8 @@
       <q-space />
       <q-btn dense flat no-caps icon="refresh" :label="$t('common.retry')" @click="reloadSettings" />
     </div>
-    <div class="settings-layout">
+    <div v-else-if="!settingsReady" role="status" class="q-pa-md text-kobo-2">{{ $t('common.loading') }}</div>
+    <div v-else class="settings-layout">
       <!-- Sidebar nav (desktop: fixed aside) -->
       <aside v-if="!isMobile" class="settings-nav">
         <div class="settings-nav__title">{{ $t('settings.title') }}</div>
@@ -108,6 +109,18 @@
                 class="text-kobo-2 text-caption"
               />
               <div class="text-caption text-kobo-3 q-mt-xs">{{ $t('settings.flattenWorkspaceListHint') }}</div>
+              <q-toggle
+                v-model="globalSprintsEnabled"
+                :label="$t('settings.sprintsEnabled')"
+                aria-describedby="settings-sprints-hint"
+                dark
+                dense
+                color="primary"
+                class="text-kobo-2 text-caption q-mt-md"
+              />
+              <div id="settings-sprints-hint" class="text-caption text-kobo-3 q-mt-xs">
+                {{ $t('settings.sprintsEnabledHint') }}
+              </div>
             </div>
 
             <!-- Skill suite -->
@@ -1819,6 +1832,7 @@ where ffmpeg</pre>
                   color="primary"
                   icon="restart_alt"
                   :label="$t('settings.changeSourceBranchScript.resetDefault')"
+                  :disable="!defaultChangeSourceBranchScript"
                   @click="insertDefaultChangeSourceBranchScript('global')"
                 />
               </div>
@@ -2564,6 +2578,7 @@ where ffmpeg</pre>
                           color="primary"
                           icon="restart_alt"
                           :label="$t('settings.changeSourceBranchScript.resetDefault')"
+                          :disable="!defaultChangeSourceBranchScript"
                           @click="insertDefaultChangeSourceBranchScript('project')"
                         />
                       </div>
@@ -3448,6 +3463,7 @@ function moveBranchPrefix(index: number, direction: -1 | 1) {
   ;[list[index], list[target]] = [list[target], list[index]]
 }
 const globalFlattenWorkspaceList = ref(false)
+const globalSprintsEnabled = ref(true)
 const globalSkillSuite = ref<SkillSuite>('standard')
 const skillSuiteHintKey = computed(() => {
   switch (globalSkillSuite.value) {
@@ -3587,7 +3603,7 @@ function recommendedTemperatureForModel(modelName: string | null): number {
   return 0.2
 }
 const worktreesPathRules = [(value: string) => value.trim().length > 0 || t('settings.worktreesPathRequired')]
-const savingGlobal = ref(false)
+const pendingGlobalSave = ref<Record<string, unknown> | null>(null)
 const globalWorkflowPolicy = ref<Partial<WorkflowPolicy>>(resolveWorkflowPolicy())
 
 // Credentials remain only in this page's memory, outside settings and exports.
@@ -4264,6 +4280,7 @@ function readGlobalForm(): Record<string, unknown> {
     worktreesPath: globalWorktreesPath.value,
     worktreesPrefixByProject: globalWorktreesPrefixByProject.value,
     flattenWorkspaceList: globalFlattenWorkspaceList.value,
+    sprintsEnabled: globalSprintsEnabled.value,
     memoryMode: globalMemoryMode.value,
     memoryLimits: { ...globalMemoryLimits.value },
     skillSuite: globalSkillSuite.value,
@@ -4324,7 +4341,7 @@ const savebarLoading = computed(() => {
   // the global save. The savebar button never showed a spinner because of it,
   // which made a double-click on a slow save possible.
   if (isProjectDirty.value && (selectedProject.value !== null || isNewProject.value)) return savingProject.value
-  return savingGlobal.value
+  return pendingGlobalSave.value !== null
 })
 function savebarSave() {
   if (isProjectDirty.value && (selectedProject.value !== null || isNewProject.value)) saveProject()
@@ -4448,6 +4465,7 @@ function syncGlobalForm() {
   globalWorktreesPath.value = store.global.worktreesPath ?? WORKTREES_PATH
   globalWorktreesPrefixByProject.value = store.global.worktreesPrefixByProject ?? false
   globalFlattenWorkspaceList.value = store.global.flattenWorkspaceList ?? false
+  globalSprintsEnabled.value = store.global.sprintsEnabled !== false
   globalMemoryMode.value = store.global.memoryMode ?? 'hybrid'
   globalMemoryLimits.value = { ...DEFAULT_MEMORY_LIMITS, ...store.global.memoryLimits }
   globalSkillSuite.value = store.global.skillSuite ?? 'standard'
@@ -4469,6 +4487,16 @@ function syncGlobalForm() {
   hydratingVoiceForm.value = false
   globalSavedSnapshot.value = captureGlobalSnapshot()
 }
+
+// A change from another browser should leave the rest of the draft untouched.
+watch(
+  () => store.global.sprintsEnabled !== false,
+  (enabled) => {
+    if (!pendingGlobalSave.value || globalSprintsEnabled.value === pendingGlobalSave.value.sprintsEnabled)
+      globalSprintsEnabled.value = enabled
+    globalSavedSnapshot.value.sprintsEnabled = enabled
+  },
+)
 
 watch(
   () => globalVoiceModel.value,
@@ -4736,7 +4764,9 @@ async function saveGlobal() {
   if (worktreesPathValid === false) return
   if (!(await confirmRetentionReduction())) return
 
-  savingGlobal.value = true
+  if (pendingGlobalSave.value) return
+  const submitted = captureGlobalSnapshot()
+  pendingGlobalSave.value = submitted
   try {
     await store.updateGlobal({
       workflowPolicy: resolveWorkflowPolicy(globalWorkflowPolicy.value),
@@ -4823,6 +4853,9 @@ async function saveGlobal() {
       worktreesPath: globalWorktreesPath.value,
       worktreesPrefixByProject: globalWorktreesPrefixByProject.value,
       flattenWorkspaceList: globalFlattenWorkspaceList.value,
+      ...(globalSprintsEnabled.value !== globalSavedSnapshot.value.sprintsEnabled && {
+        sprintsEnabled: globalSprintsEnabled.value,
+      }),
       memoryMode: globalMemoryMode.value,
       memoryLimits: { ...globalMemoryLimits.value },
       skillSuite: globalSkillSuite.value,
@@ -4842,13 +4875,13 @@ async function saveGlobal() {
       voiceTranslateToEnglish: globalVoiceTranslateToEnglish.value,
       voiceSuppressNonSpeechTokens: globalVoiceSuppressNst.value,
     })
-    store.setVerboseSystemMessages(globalShowVerboseSystemMessages.value)
-    globalSavedSnapshot.value = captureGlobalSnapshot()
+    store.setVerboseSystemMessages(submitted.showVerboseSystemMessages === true)
+    globalSavedSnapshot.value = { ...submitted, sprintsEnabled: store.global.sprintsEnabled !== false }
     $q.notify({ type: 'positive', message: t('settings.saved'), position: 'top' })
   } catch {
     $q.notify({ type: 'negative', message: t('settings.saveError'), position: 'top' })
   } finally {
-    savingGlobal.value = false
+    pendingGlobalSave.value = null
   }
 }
 
@@ -5057,25 +5090,24 @@ function filterBranches(val: string, update: (fn: () => void) => void) {
   })
 }
 
+const settingsReady = ref(false)
+let disposed = false
 async function reloadSettings() {
   await store.fetchSettings()
-  if (!store.loadError) syncGlobalForm()
+  if (disposed || store.loadError) return
+  syncGlobalForm()
+  settingsReady.value = true
+  scheduleAutoRun('settings')
 }
 
 // Init
 onMounted(async () => {
-  await Promise.all([store.fetchSettings(), store.fetchActiveMcpServers(), fetchAvailableSkills()])
-  try {
-    const defaults = await store.fetchGlobalDefaults()
-    defaultChangeSourceBranchScript.value = defaults.changeSourceBranchScript ?? ''
-  } catch (err) {
-    console.error('[SettingsPage] fetchGlobalDefaults failed:', err)
-  }
-  await store.fetchVoiceModels()
-  await store.fetchVoiceRuntime()
-  syncGlobalForm()
-  // Armed once the settings are loaded so the `settings-card-*` anchors exist.
-  scheduleAutoRun('settings')
+  void store.fetchActiveMcpServers()
+  void fetchAvailableSkills()
+  await reloadSettings()
+  if (disposed) return
+  void store.fetchVoiceModels()
+  void store.fetchVoiceRuntime()
   void fetchNetwork()
   void workspaceTemplatesStore.fetchTemplates()
   registerUnsavedScope('settings:global', () => isGlobalDirty.value)
@@ -5088,10 +5120,17 @@ onMounted(async () => {
     'settings:project',
     () => isProjectDirty.value && (selectedProject.value !== null || isNewProject.value),
   )
+  try {
+    const defaults = await store.fetchGlobalDefaults()
+    defaultChangeSourceBranchScript.value = defaults.changeSourceBranchScript ?? ''
+  } catch (err) {
+    console.error('[SettingsPage] fetchGlobalDefaults failed:', err)
+  }
 })
 
 // Cleanup debounce timer on unmount
 onUnmounted(() => {
+  disposed = true
   if (pathDebounce) clearTimeout(pathDebounce)
   stopVoiceModelsPolling()
   unregisterUnsavedScope('settings:global')

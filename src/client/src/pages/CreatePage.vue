@@ -105,7 +105,7 @@
           <q-separator dark />
 
           <q-card-section class="column q-gutter-y-md">
-            <q-select data-tour="create-sprint" v-model="sprintId" :options="sprintOptions" :disable="creatingSprint || submitting" :label="$t('sprints.label')" dark dense outlined emit-value map-options>
+            <q-select v-if="showSprints" data-tour="create-sprint" v-model="sprintId" :options="sprintOptions" :disable="creatingSprint || submitting" :label="$t('sprints.label')" dark dense outlined emit-value map-options>
               <template #append>
                 <q-btn flat round dense icon="add" :loading="creatingSprint" :disable="submitting" :aria-label="$t('sprints.create')"
                   @click.stop="createSprint">
@@ -144,8 +144,8 @@
                   :placeholder="useNotion ? $t('createPage.instructions') : $t('createPage.instructionsPlaceholder')"
                   class="create-textarea"
                   @keydown="onDescriptionKeydown"
-                  @keydown.ctrl.enter="handleCreate"
-                  @keydown.meta.enter="handleCreate"
+                  @keydown.ctrl.enter.prevent="handleCreate"
+                  @keydown.meta.enter.prevent="handleCreate"
                 >
                   <template #append>
                     <div class="column items-center self-end q-pb-xs">
@@ -156,6 +156,7 @@
                         round
                         size="sm"
                         :icon="isCreateVoiceTranscribing ? 'hourglass_top' : isCreateVoiceRecording ? 'mic' : 'mic_none'"
+                        :aria-label="isCreateVoiceTranscribing ? t('voice.transcribing') : isCreateVoiceRecording ? t('voice.recording') : t('voice.holdToTalk')"
                         :color="isCreateVoiceRecording ? 'red-5' : isCreateVoiceTranscribing ? 'amber-6' : 'kobo-3'"
                         :disable="!createVoiceEnabled || isCreateVoiceTranscribing"
                         :class="{ 'voice-btn--recording': isCreateVoiceRecording }"
@@ -361,6 +362,7 @@
                           icon="add"
                           color="primary"
                           :disable="!newManualTask.trim()"
+                          :aria-label="$t('tooltip.addTask')"
                           @click="addManualTask"
                         >
                           <q-tooltip>{{ $t('tooltip.addTask') }}</q-tooltip>
@@ -410,6 +412,7 @@
                           icon="add"
                           color="primary"
                           :disable="!newManualCriterion.trim()"
+                          :aria-label="$t('tooltip.addCriterion')"
                           @click="addManualCriterion"
                         >
                           <q-tooltip>{{ $t('tooltip.addCriterion') }}</q-tooltip>
@@ -501,11 +504,11 @@
                   fill-input
                   hide-selected
                   input-debounce="0"
-                  new-value-mode="add"
                   :label="$t('createPage.projectLabel')"
                   :placeholder="$t('createPage.projectPath')"
                   :behavior="settingsStore.projectPaths.length > 0 ? 'menu' : 'dialog'"
-                  :option-label="(opt: string) => (opt ? projectNameForPath(opt) : '')"
+                  :option-label="(path: string) => settingsStore.getProjectByPath(path) ? projectNameForPath(path) : path"
+                  :new-value-mode="settingsStore.getProjectByPath(projectPath) ? undefined : 'add'"
                   :disable="prCheckoutLocked"
                   @filter="filterProjectPaths"
                   @input-value="onProjectPathInput"
@@ -662,6 +665,7 @@
             expand-separator
             icon="tune"
             :label="$t('createPage.configureAgent')"
+            toggle-aria-label=""
             header-class="agent-config-header"
           >
             <template #header>
@@ -926,10 +930,10 @@ import { supportsSkills } from 'src/constants/engineFeatures'
 import { MODEL_OPTION_DEFS, MODEL_OPTION_DEFS_BY_ENGINE } from 'src/constants/models'
 import { PERMISSION_MODES_BY_ENGINE } from 'src/constants/permissionModes'
 import { useSettingsStore } from 'src/stores/settings'
-import { ALL_SPRINTS, NO_SPRINT, useSprintStore } from 'src/stores/sprints'
+import { ALL_SPRINTS, NO_SPRINT, useSprintStore, watchSprintDialog } from 'src/stores/sprints'
 import { useTemplatesStore } from 'src/stores/templates'
 import { useWebSocketStore } from 'src/stores/websocket'
-import { useWorkspaceStore } from 'src/stores/workspace'
+import { useWorkspaceStore, type Workspace } from 'src/stores/workspace'
 import { useWorkspaceTemplatesStore } from 'src/stores/workspace-templates'
 import { ApiError, apiFetchResponse, apiFetchStatus, apiResponseError } from 'src/utils/api'
 import { resolveCreateOverrides } from 'src/utils/create-overrides'
@@ -939,13 +943,14 @@ import { createLatestRequest } from 'src/utils/latest-request'
 import { playNotificationSound } from 'src/utils/notifications'
 import { prefillFromPr } from 'src/utils/pr-prefill'
 import { projectNameForPath } from 'src/utils/project-color'
+import { navigateToWorkspaceTarget } from 'src/utils/sprint-navigation'
 import { registerUnsavedScope, unregisterUnsavedScope } from 'src/utils/unsaved-guard'
 import { applyPreset, capturePreset, type PresetFormState, type WorkspacePreset } from 'src/utils/workspace-preset'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import type { AutoLoopReviewConfiguration } from '../../../shared/auto-loop-review'
-import type { WorkflowPolicy } from '../../../shared/workflow-policy'
+import { WORKFLOW_ACTIONS, type WorkflowPolicy } from '../../../shared/workflow-policy'
 
 /**
  * QSelect `:option-disable` predicate. Kept in the script (not inline in the
@@ -1107,6 +1112,9 @@ const branches = ref<string[]>([])
 const branchFilterOptions = ref<string[]>([])
 const loadingBranches = ref(false)
 const submitting = ref(false)
+let editedWhileSubmitting = false
+let permissionEditedWhileSubmitting = false
+let disposed = false
 const creationId = ref<string | null>(null)
 
 /** Human label for the step the server is currently on. Empty when idle. */
@@ -1573,30 +1581,13 @@ function presetFormState(): PresetFormState {
  * values land — otherwise a watcher would overwrite what the preset just set.
  */
 async function applyPresetToForm(preset: WorkspacePreset): Promise<void> {
+  if (preset.projectPath && preset.projectPath !== projectPath.value) {
+    if (settingsStore.projectPaths.includes(preset.projectPath)) {
+      projectPath.value = preset.projectPath
+      await nextTick() // Apply the target project's defaults before overlaying the preset.
+    } else $q.notify({ type: 'warning', message: t('createPage.presetProjectUnknown'), position: 'top' })
+  }
   const next = applyPreset(presetFormState(), preset)
-  // The project-path watcher defers its work by 500 ms; a pending timer would
-  // fire after this function and erase the branch / model / permission mode
-  // the preset just set. Run that work now, synchronously, and only then write
-  // the preset's own values on top of it.
-  const pathPending = pathDebounce !== null
-  if (pathDebounce) {
-    clearTimeout(pathDebounce)
-    pathDebounce = null
-  }
-  const pathChanged = Boolean(next.projectPath) && next.projectPath !== projectPath.value
-  if (next.projectPath && settingsStore.projectPaths.includes(next.projectPath)) {
-    projectPath.value = next.projectPath
-  } else if (next.projectPath && next.projectPath !== projectPath.value) {
-    $q.notify({ type: 'warning', message: t('createPage.presetProjectUnknown'), position: 'top' })
-  }
-  if (pathChanged || pathPending) {
-    await nextTick() // let the watcher arm its timer so we can cancel it below
-    if (pathDebounce) {
-      clearTimeout(pathDebounce)
-      pathDebounce = null
-    }
-    await commitProjectPath()
-  }
   selectedEngineId.value = next.engine
   await nextTick()
   branch.value = next.sourceBranch || null
@@ -1608,6 +1599,7 @@ async function applyPresetToForm(preset: WorkspacePreset): Promise<void> {
   await nextTick()
   reasoningEffort.value = next.reasoningEffort
   brainstormReasoningEffort.value = next.brainstormReasoningEffort
+  if (submitting.value && preset.agentPermissionMode !== undefined) permissionEditedWhileSubmitting = true
   agentPermissionMode.value = next.agentPermissionMode
   autoLoop.value = next.autoLoop
   autoLoopSessionMode.value = next.autoLoopSessionMode
@@ -1705,24 +1697,28 @@ async function saveAsTemplate(): Promise<void> {
   }
 }
 
-// ── Duplication ───────────────────────────────────────────────────────────────
-/** Name of the workspace this form was prefilled from, for the banner. */
 const sprintStore = useSprintStore()
+const showSprints = computed(() => settingsStore.loaded && sprintStore.enabled)
 const sprintId = ref<string | null>(
-  sprintStore.active === ALL_SPRINTS || sprintStore.active === NO_SPRINT ? null : sprintStore.active,
+  !sprintStore.enabled || sprintStore.active === ALL_SPRINTS || sprintStore.active === NO_SPRINT
+    ? null
+    : sprintStore.active,
 )
 const creatingSprint = ref(false)
 function createSprint() {
-  if (creatingSprint.value || submitting.value) return
-  $q.dialog({
+  if (!showSprints.value || creatingSprint.value || submitting.value) return
+  const dialog = $q.dialog({
     title: t('sprints.create'),
     dark: true,
     prompt: { model: '', type: 'text', isValid: (name: string) => !!name.trim() && name.trim().length <= 100 },
     cancel: true,
-  }).onOk(async (name: string) => {
+  })
+  watchSprintDialog(dialog)
+  dialog.onOk(async (name: string) => {
     creatingSprint.value = true
     try {
       const sprint = await sprintStore.create(name.trim())
+      if (!showSprints.value) return
       if (sprint) sprintId.value = sprint.id
       else $q.notify({ type: 'warning', message: t('sprints.error') })
     } catch (error) {
@@ -1736,8 +1732,21 @@ const sprintOptions = computed(() => [
   { label: t('sprints.none'), value: null },
   ...sprintStore.sprints.map((s) => ({ label: s.name, value: s.id })),
 ])
-void sprintStore.fetchSprints().catch((err) => console.error('[sprints]', err))
+// WorkspaceList loads the shared catalogue, including on reactivation.
+watch(
+  () =>
+    sprintStore.enabled &&
+    (!sprintStore.loaded || sprintOptions.value.some((option) => option.value === sprintId.value)),
+  (valid) => {
+    if (!valid) sprintId.value = null
+  },
+  { immediate: true },
+)
+
+// ── Duplication ───────────────────────────────────────────────────────────────
 const duplicatedFrom = ref<string | null>(null)
+const duplicateRequest = createLatestRequest()
+let appliedDuplicate: AbortSignal | undefined
 
 /** Last `?from=` id applied, so the same query is not replayed twice in a row. */
 const lastDuplicateFrom = ref<string | null>(null)
@@ -1745,26 +1754,38 @@ const lastDuplicateFrom = ref<string | null>(null)
 /** `/create?from=<workspaceId>`: prefill the form from an existing workspace. */
 async function applyDuplicateFromQuery(): Promise<void> {
   const from = route.query.from
-  if (typeof from !== 'string' || !from || from === lastDuplicateFrom.value) return
+  if (typeof from !== 'string' || !from) {
+    duplicateRequest.abort()
+    lastDuplicateFrom.value = null
+    return
+  }
+  if (from === lastDuplicateFrom.value) return
   lastDuplicateFrom.value = from
+  const signal = duplicateRequest.begin()
   if (store.workspaces.length === 0) await store.fetchWorkspaces()
+  if (signal.aborted) return
   if (!store.archivedLoaded && !store.workspaces.some((w) => w.id === from)) await store.fetchArchivedWorkspaces()
-  await loadDuplicateSource(from)
+  if (!signal.aborted) await loadDuplicateSource(from, signal)
 }
 
-async function loadDuplicateSource(workspaceId: string): Promise<void> {
+async function loadDuplicateSource(workspaceId: string, signal: AbortSignal): Promise<void> {
   try {
-    const res = await apiFetchResponse(`/api/workspaces/${encodeURIComponent(workspaceId)}/preset`)
+    const res = await apiFetchResponse(`/api/workspaces/${encodeURIComponent(workspaceId)}/preset`, { signal })
     if (!res.ok) throw await apiResponseError(res)
     const { preset } = (await res.json()) as { preset: WorkspacePreset }
+    if (signal.aborted) return
     await applyPresetToForm(preset)
+    if (signal.aborted) return
+    appliedDuplicate = signal
     const source =
       store.workspaces.find((w) => w.id === workspaceId) ?? store.archived.find((w) => w.id === workspaceId)
-    sprintId.value = source?.sprintId ?? null
+    sprintId.value = showSprints.value ? (source?.sprintId ?? null) : null
     const sourceName = source?.name ?? workspaceId
     duplicatedFrom.value = sourceName
     workspaceName.value = `${sourceName} ${t('createPage.copySuffix')}`.slice(0, 80)
   } catch (err) {
+    if (signal.aborted) return
+    lastDuplicateFrom.value = null
     console.error('[create] duplicate source failed to load:', err)
     $q.notify({ type: 'negative', message: t('createPage.duplicateLoadFailed'), position: 'top' })
   }
@@ -1820,19 +1841,15 @@ const lockedPrNumber = ref<number | null>(null)
 // must read the PR URL from here, not from `selectedPr.value.url`.
 const lockedPrUrl = ref<string | null>(null)
 
-async function checkPrImportCapability(path: string) {
-  if (!path.trim()) {
-    canImportFromPr.value = false
-    return
-  }
+async function checkPrImportCapability(path: string, signal: AbortSignal) {
   try {
-    const res = await apiFetchStatus(`/api/pull-requests?projectPath=${encodeURIComponent(path.trim())}&perPage=1`)
+    const res = await apiFetchStatus(`/api/pull-requests?projectPath=${encodeURIComponent(path)}&perPage=1`, { signal })
     // A 403 means the forge can't list PRs (or none is configured); any other
     // non-ok status or network failure also means "can't" — fail closed
     // rather than showing a button that will error when clicked.
-    canImportFromPr.value = res.ok
+    if (!signal.aborted) canImportFromPr.value = res.ok
   } catch {
-    canImportFromPr.value = false
+    if (!signal.aborted) canImportFromPr.value = false
   }
 }
 
@@ -1927,7 +1944,6 @@ const resolvedOverrides = computed(() =>
 // A slow answer for a project the user already left must not overwrite the
 // current project's list.
 const orphansRequest = createLatestRequest()
-const branchesRequest = createLatestRequest()
 
 async function fetchOrphans() {
   const signal = orphansRequest.begin()
@@ -1970,13 +1986,6 @@ function setWorktreeMode(mode: string | number | null) {
   if (shouldUseExisting !== useExistingWorktree.value) toggleExistingWorktree()
 }
 
-watch(projectPath, () => {
-  selectedWorktreePath.value = null
-  if (useExistingWorktree.value) {
-    void fetchOrphans()
-  }
-})
-
 watch(selectedWorktreePath, (newPath) => {
   if (!newPath) return
   const wt = orphanWorktrees.value.find((w) => w.path === newPath)
@@ -1987,47 +1996,36 @@ watch(selectedWorktreePath, (newPath) => {
 })
 
 // Fetch branches when project path changes
-async function fetchBranches(path: string) {
-  const signal = branchesRequest.begin()
-  if (!path.trim()) {
-    branches.value = []
-    branch.value = null
-    loadingBranches.value = false
-    return
-  }
-  loadingBranches.value = true
+async function fetchBranches(path: string, signal: AbortSignal) {
   try {
-    const res = await apiFetchResponse(`/api/git/branches?path=${encodeURIComponent(path.trim())}`, { signal })
+    const res = await apiFetchResponse(`/api/git/branches?path=${encodeURIComponent(path)}`, { signal })
     if (!res.ok) throw await apiResponseError(res)
     const data = await res.json()
-    if (!branchesRequest.isCurrent(signal)) return
+    if (signal.aborted) return
     branches.value = data.local ?? data.branches ?? []
     if (branches.value.length > 0 && !branch.value) {
       branch.value = branches.value[0] ?? null
     }
   } catch {
-    if (!branchesRequest.isCurrent(signal)) return
+    if (signal.aborted) return
     branches.value = []
     branch.value = null
   } finally {
-    if (branchesRequest.isCurrent(signal)) loadingBranches.value = false
+    if (!signal.aborted) loadingBranches.value = false
   }
 }
 
 // Auto-fill from settings when a known project is selected
 function applyProjectDefaults(path: string) {
   const project = settingsStore.getProjectByPath(path)
+  // Only replace an untouched template, including when leaving a known project.
+  if (!description.value || description.value === injectedProjectPrompt.value) {
+    injectedProjectPrompt.value = project?.taskPromptTemplate ?? ''
+    description.value = injectedProjectPrompt.value
+  }
   if (project) {
     if (project.defaultSourceBranch) {
       branch.value = project.defaultSourceBranch
-    }
-    // Inject the project's custom task prompt into the description textarea —
-    // but only when the user hasn't typed their own content (textarea empty or
-    // still holding the previously-injected prompt verbatim).
-    const taskPrompt = project.taskPromptTemplate ?? ''
-    if (description.value === '' || description.value === injectedProjectPrompt.value) {
-      description.value = taskPrompt
-      injectedProjectPrompt.value = taskPrompt
     }
     // Pick a model that's valid for the currently selected engine. Cascade:
     //   1. Project default (if in the engine's catalogue)
@@ -2051,30 +2049,32 @@ function applyProjectDefaults(path: string) {
     agentPermissionMode.value = deriveDefaultAgentPermissionMode(path, selectedEngineId.value)
 }
 
-// Debounce for project path input
-let pathDebounce: ReturnType<typeof setTimeout> | null = null
-
-/**
- * Everything a project change entails: branch reset, branch list, project
- * defaults and the PR-import capability check. Called on the debounced watcher
- * and, synchronously, by `applyPresetToForm` so a preset's fields can be
- * written after — never before — this pass has rewritten them.
- */
-async function commitProjectPath(): Promise<void> {
-  const val = projectPath.value
+// Only debounce network reads. A quick submit must never use another project's
+// branch, permissions, PR support or worktree.
+watch(projectPath, (value, _, onCleanup) => {
+  const path = value.trim()
   branch.value = null
-  const branchesLoaded = fetchBranches(val)
-  applyProjectDefaults(val)
-  void checkPrImportCapability(val)
-  await branchesLoaded
-}
-
-watch(projectPath, () => {
-  if (pathDebounce) clearTimeout(pathDebounce)
-  pathDebounce = setTimeout(() => {
-    pathDebounce = null
-    void commitProjectPath()
+  branches.value = []
+  branchFilterOptions.value = []
+  canImportFromPr.value = false
+  selectedWorktreePath.value = null
+  orphanWorktrees.value = []
+  loadingBranches.value = !!path
+  loadingOrphanWorktrees.value = false
+  workflowPolicy.value = {}
+  applyProjectDefaults(path)
+  if (!path) return
+  const controller = new AbortController()
+  const timer = setTimeout(() => {
+    void fetchBranches(path, controller.signal)
+    void checkPrImportCapability(path, controller.signal)
+    if (useExistingWorktree.value) void fetchOrphans()
   }, 500)
+  onCleanup(() => {
+    clearTimeout(timer)
+    controller.abort()
+    orphansRequest.abort()
+  })
 })
 
 // Filter project paths for the q-select. The field now displays project names,
@@ -2089,38 +2089,50 @@ function filterProjectPaths(val: string, update: (fn: () => void) => void) {
   })
 }
 
-// The repo q-select shows the project NAME (via :option-label), so `fill-input`
-// writes that name into the field on selection — and Quasar emits it through
-// @input-value. Map a known project name back to its absolute path so the model
-// stays canonical; a real path the user types contains slashes and never equals
-// a name, so it passes through unchanged (custom-path entry still works).
+// Quasar re-emits the selected label on blur. Keep the exact repository for shared names and free paths.
 function onProjectPathInput(val: string) {
-  const known = settingsStore.projectPaths.find((p) => projectNameForPath(p) === val)
+  if (settingsStore.projectPaths.includes(projectPath.value) && projectNameForPath(projectPath.value) === val) return
+  const known = /[/\\]/.test(val) ? undefined : settingsStore.projectPaths.find((p) => projectNameForPath(p) === val)
   projectPath.value = known ?? val
 }
 
 // Setup can be reopened while this page is already mounted: query changes must
 // still select the chosen engine/project through the ordinary defaults watchers.
-watch(
-  () => [route.query.engine, route.query.project, route.query.setupRequest],
-  ([engine, project]) => {
-    if (!settingsStore.loaded) return
-    if (engine === 'claude-code' || engine === 'codex' || engine === 'mistral-vibe') selectedEngineId.value = engine
-    if (typeof project === 'string' && settingsStore.projectPaths.includes(project)) projectPath.value = project
-  },
-)
+watch([() => route.query.engine, () => route.query.project, () => route.query.setupRequest], ([engine, project]) => {
+  if (!settingsStore.loaded) return
+  if (engine === 'claude-code' || engine === 'codex' || engine === 'mistral-vibe') selectedEngineId.value = engine
+  if (typeof project === 'string' && settingsStore.projectPaths.includes(project)) projectPath.value = project
+})
 
 // Fetch settings + available engines on mount. The engine list powers the
 // engine selector and drives the model / effort / permission options.
 onMounted(async () => {
+  // Only a form the user actually filled in is worth defending — a pristine
+  // page must never prompt.
+  registerUnsavedScope(
+    'create:form',
+    () =>
+      (!submitting.value || editedWhileSubmitting) &&
+      (workspaceName.value.trim().length > 0 ||
+        (description.value.trim().length > 0 && description.value !== injectedProjectPrompt.value) ||
+        notionUrl.value.trim().length > 0 ||
+        sentryUrl.value.trim().length > 0 ||
+        creationAttachments.value.length > 0 ||
+        manualTasks.value.length > 0 ||
+        manualCriteria.value.length > 0),
+  )
+
   // Await settings before engines so permission-mode derivation sees the
   // project list. Re-derive after to fix a possible race with applyProjectDefaults.
   await settingsStore.fetchSettings()
+  if (disposed) return
 
   // The setup flow hands off to the ordinary creation form; it never starts an agent itself.
   const setupEngine = route.query.engine
   if (setupEngine === 'claude-code' || setupEngine === 'codex' || setupEngine === 'mistral-vibe')
     selectedEngineId.value = setupEngine
+  // Restore global defaults before the selected project applies its own.
+  normaliseForEngine(true)
 
   // Default the branch-type selector to the first configured prefix when the
   // current value isn't part of the user's list (e.g. legacy 'feature' default
@@ -2164,21 +2176,7 @@ onMounted(async () => {
     // Best-effort: the legacy hardcoded fallback keeps the form usable.
   }
 
-  // Apply the per-engine global default model now that both settings and
-  // engines have loaded. The engine-change watcher only fires on switch, so we
-  // run the same logic once at mount for the initially-selected engine.
-  {
-    const validIds = modelOptions.value.map((m) => m.value)
-    const globalDefault = settingsStore.global.defaultModelByEngine?.[selectedEngineId.value]
-    if (
-      typeof globalDefault === 'string' &&
-      (selectedEngineId.value === 'mistral-vibe' || validIds.includes(globalDefault))
-    ) {
-      model.value = globalDefault
-    } else if (validIds.length > 0 && !validIds.includes(model.value)) {
-      model.value = validIds.includes('auto') ? 'auto' : (validIds[0] ?? 'auto')
-    }
-  }
+  if (disposed) return
   const savedEffort = reasoningEffortByModel.value[model.value]
   if (
     savedEffort &&
@@ -2196,24 +2194,12 @@ onMounted(async () => {
   window.addEventListener('keyup', onCreateWindowKeyUp)
   window.addEventListener('blur', onCreateWindowBlur)
   document.addEventListener('visibilitychange', onCreateVisibilityChange)
-  // Only a form the user actually filled in is worth defending — a pristine
-  // page must never prompt.
-  registerUnsavedScope(
-    'create:form',
-    () =>
-      !submitting.value &&
-      (description.value.trim().length > 0 ||
-        creationAttachments.value.length > 0 ||
-        manualTasks.value.length > 0 ||
-        manualCriteria.value.length > 0),
-  )
-
   void workspaceTemplatesStore.fetchTemplates()
   // Loaded after the prefs so the duplicate source wins over the remembered
   // defaults.
   await applyDuplicateFromQuery()
   // After the awaits: the anchor gates must see the form as it will be shown.
-  scheduleAutoRun('create')
+  if (!disposed) scheduleAutoRun('create')
 })
 
 // The drawer stays visible on /create, so "Duplicate" from a card while already
@@ -2225,9 +2211,9 @@ watch(
   },
 )
 
-// Cleanup debounce timer on unmount
 onUnmounted(() => {
-  if (pathDebounce) clearTimeout(pathDebounce)
+  disposed = true
+  duplicateRequest.abort()
   window.removeEventListener('keydown', onCreateWindowKeyDown)
   window.removeEventListener('keyup', onCreateWindowKeyUp)
   window.removeEventListener('blur', onCreateWindowBlur)
@@ -2253,6 +2239,7 @@ function toKebabCase(str: string): string {
     .replace(/\s+/g, '-')
     .replace(/-+/g, '-')
     .substring(0, 50)
+    .replace(/^-|-$/g, '')
 }
 
 // No client-side name extraction from Notion URL slugs — they lose accents and
@@ -2273,38 +2260,38 @@ function getFinalName(): string {
 // If the slug contains a ticket ID (TK-XXXX), it is placed first so the branch
 // name becomes "TK-1122--rest-of-slug", making it easy to trace in git.
 function branchNameFromNotionUrl(url: string): string {
-  const lastSegment = url.split('/').pop() ?? ''
-  const parts = lastSegment.split('-')
-  // Remove the 32-char hex ID at the end
-  if (parts.length > 1 && /^[0-9a-f]{12,}$/i.test(parts[parts.length - 1])) {
-    parts.pop()
+  let raw: string
+  try {
+    const segment = new URL(url).pathname.split('/').pop() ?? ''
+    raw = decodeURIComponent(segment).replace(/-[0-9a-f]{12,}$/i, '')
+  } catch {
+    return ''
   }
-  const raw = parts.join('-').toLowerCase()
 
   // Extract ticket ID (TK-XXXX) anywhere in the slug
-  const ticketMatch = raw.match(/tk-(\d+)/)
+  const ticketMatch = raw.match(/tk-(\d+)/i)
   if (ticketMatch) {
     const ticketId = `TK-${ticketMatch[1]}`
-    // Remove the ticket ID from the slug and clean up
-    const rest = raw
-      .replace(/tk-\d+/i, '')
-      .replace(/-+/g, '-')
-      .replace(/^-|-$/g, '')
-      .substring(0, 40)
+    const rest = toKebabCase(raw.replace(ticketMatch[0], '')).substring(0, 40)
     return rest ? `${ticketId}--${rest}` : ticketId
   }
 
-  return raw.substring(0, 50) || `task-${Date.now()}`
+  return toKebabCase(raw)
 }
 
-const workingBranchPreview = computed(() => {
-  if (useNotion.value && isValidNotionUrl.value) {
-    return `${branchType.value}/${branchNameFromNotionUrl(getEffectiveNotionUrl())}`
-  }
-  const name = getFinalName()
-  const slug = name === 'workspace' ? t('createPage.branchNamePending') : toKebabCase(name)
-  return `${branchType.value}/${slug}`
+const branchNamePending = computed(() => !(useNotion.value && isValidNotionUrl.value) && getFinalName() === 'workspace')
+const workingBranch = computed(() => {
+  const slug =
+    useNotion.value && isValidNotionUrl.value
+      ? branchNameFromNotionUrl(getEffectiveNotionUrl())
+      : branchNamePending.value
+        ? ''
+        : toKebabCase(getFinalName())
+  return `${branchType.value}/${slug || `task-${Date.now()}`}`
 })
+const workingBranchPreview = computed(() =>
+  branchNamePending.value ? `${branchType.value}/${t('createPage.branchNamePending')}` : workingBranch.value,
+)
 
 // ── Validation par champ ─────────────────────────────────────────────────────
 // La validation ne produisait qu'une notification : sur une page de ~2 000 px
@@ -2414,28 +2401,57 @@ async function handleCreate() {
   const wsStoreForProgress = useWebSocketStore()
 
   const name = getFinalName()
-
-  // Generate branch name.
-  // When a Notion URL is present, always derive the slug from it so the
-  // ticket ID (TK-XXXX) appears in the branch name even if the workspace
-  // name was typed manually. Falls back to the workspace name, then a
-  // timestamp when neither source is available.
-  let branchSlug: string
-  if (useNotion.value && isValidNotionUrl.value) {
-    branchSlug = branchNameFromNotionUrl(getEffectiveNotionUrl())
-  } else if (name !== 'workspace') {
-    branchSlug = toKebabCase(name)
-  } else {
-    branchSlug = `task-${Date.now()}`
+  const submittedDuplicate = appliedDuplicate
+  const submittedPrefs = {
+    projectPath: projectPath.value.trim(),
+    autoLoop: autoLoop.value,
+    autoLoopSessionMode: autoLoopSessionMode.value,
+    autoLoopFinalReview: autoLoopFinalReview.value,
+    ...(autoLoop.value ? { brainstormModel: brainstormModel.value } : {}),
+    reasoningEffortByModel: { ...reasoningEffortByModel.value, [model.value]: reasoningEffort.value },
   }
 
-  let created: { id: string; workingBranch: string } | undefined
+  // Setup scripts can take minutes. Keep anything the user edited in the meantime.
+  editedWhileSubmitting = false
+  permissionEditedWhileSubmitting = false
+  const unchangedActions = new Set(WORKFLOW_ACTIONS)
+  const stopWatchingOverrides = watch(
+    [agentPermissionMode, workflowPolicy],
+    ([mode, policy], [previousMode, previousPolicy]) => {
+      if (mode !== previousMode) permissionEditedWhileSubmitting = true
+      for (const action of unchangedActions) {
+        if (policy[action] !== previousPolicy[action]) unchangedActions.delete(action)
+      }
+    },
+    { flush: 'sync' },
+  )
+  const stopWatching = watch(
+    [
+      workspaceName,
+      description,
+      creationAttachments,
+      manualTasks,
+      manualCriteria,
+      workspaceTags,
+      projectPath,
+      selectedWorktreePath,
+      notionUrl,
+      sentryUrl,
+      useNotion,
+      useSentry,
+    ],
+    () => {
+      editedWhileSubmitting = true
+    },
+    { deep: true, flush: 'sync' },
+  )
+  let created: Workspace | undefined
   try {
     created = await createOneWorkspace(
       {
         engine: selectedEngineId.value,
         name,
-        workingBranch: `${branchType.value}/${branchSlug}`,
+        workingBranch: workingBranch.value,
         model: model.value,
         reasoningEffort: reasoningEffort.value,
         agentPermissionMode: resolvedOverrides.value.agentPermissionMode,
@@ -2459,6 +2475,8 @@ async function handleCreate() {
       actions: [{ label: t('common.close'), color: 'white' }],
     })
   } finally {
+    stopWatching()
+    stopWatchingOverrides()
     submitting.value = false
     creationId.value = null
     store.clearCreationProgress()
@@ -2466,27 +2484,58 @@ async function handleCreate() {
 
   if (!created) return
 
-  // Persist last-used inputs so the next Create-workspace visit pre-fills
-  // them. Reached only after a successful create (see the guard above), so a
-  // failure keeps the previous saved values intact.
-  saveCreatePagePrefs({
-    projectPath: projectPath.value.trim(),
-    autoLoop: autoLoop.value,
-    autoLoopSessionMode: autoLoopSessionMode.value,
-    autoLoopFinalReview: autoLoopFinalReview.value,
-    ...(autoLoop.value ? { brainstormModel: brainstormModel.value } : {}),
-    reasoningEffortByModel: { ...reasoningEffortByModel.value, [model.value]: reasoningEffort.value },
-  })
+  saveCreatePagePrefs(submittedPrefs)
 
-  // The form has nothing left to save: the workspace exists. Drop the scope
-  // BEFORE navigating — the `finally` above resets `submitting` synchronously,
-  // so by the time the router guard runs (a microtask later) the predicate
-  // would be true again and every successful creation would pop the
-  // "unsaved work" dialog, with "Stay" trapping the user on the form of a
-  // workspace that was already created. `onUnmounted` unregisters again; the
-  // registry tolerates that (see unsaved-guard.test.ts).
-  unregisterUnsavedScope('create:form')
-  void router.push({ name: 'workspace', params: { id: created.id } })
+  // Overrides belong to one mission. Keep only the choices edited since the POST.
+  if (!disposed) {
+    if (!permissionEditedWhileSubmitting)
+      agentPermissionMode.value = deriveDefaultAgentPermissionMode(projectPath.value.trim(), selectedEngineId.value)
+    const remaining = { ...workflowPolicy.value }
+    for (const action of unchangedActions) delete remaining[action]
+    workflowPolicy.value = remaining
+  }
+
+  if (!editedWhileSubmitting && !disposed) {
+    workspaceName.value = ''
+    description.value = ''
+    creationAttachments.value = []
+    manualTasks.value = []
+    manualCriteria.value = []
+    workspaceTags.value = []
+    notionUrl.value = ''
+    sentryUrl.value = ''
+    useNotion.value = false
+    useSentry.value = false
+    selectedTemplateId.value = null
+    duplicatedFrom.value = null
+    if (
+      submittedDuplicate &&
+      duplicateRequest.isCurrent(submittedDuplicate) &&
+      route.query.from === lastDuplicateFrom.value
+    ) {
+      void router.replace({ query: { ...route.query, from: undefined } })
+    }
+    if (useExistingWorktree.value) {
+      unlockPrCheckout()
+      branch.value = settingsStore.getProjectByPath(projectPath.value)?.defaultSourceBranch || branches.value[0] || null
+      skipSetupScript.value = false
+    }
+  }
+  const workspaceId = created.id
+  const setupFailed = created.status === 'error'
+  const message = t('createPage.created', { name: created.name || name })
+  $q.notify({
+    type: setupFailed ? 'warning' : 'positive',
+    position: 'top',
+    message: setupFailed ? `${message} · ${t('tools.setupScriptFailed')}` : message,
+    actions: [
+      {
+        label: t('common.open'),
+        color: 'kobo-ink',
+        handler: () => void navigateToWorkspaceTarget(router, { workspaceId }),
+      },
+    ],
+  })
 }
 
 interface EnginePlan {
@@ -2508,7 +2557,7 @@ function randomToken(): string {
 async function createOneWorkspace(
   plan: EnginePlan,
   wsStoreForProgress: ReturnType<typeof useWebSocketStore>,
-): Promise<{ id: string; workingBranch: string }> {
+): Promise<Workspace> {
   // Subscribe BEFORE posting: the first progress beats are emitted while the
   // POST is still in flight, and an unsubscribed channel drops them silently.
   const newCreationId = `create-${randomToken()}`
@@ -2518,7 +2567,7 @@ async function createOneWorkspace(
   try {
     const payload = {
       name: plan.name,
-      sprintId: sprintId.value,
+      ...(showSprints.value ? { sprintId: sprintId.value } : {}),
       projectPath: projectPath.value.trim(),
       sourceBranch: branch.value as string,
       creationId: newCreationId,
@@ -2590,7 +2639,7 @@ async function createOneWorkspace(
 
     // Subscribe to receive WebSocket events for this workspace
     wsStoreForProgress.subscribe(workspace.id)
-    return { id: workspace.id, workingBranch: workspace.workingBranch }
+    return workspace
   } finally {
     wsStoreForProgress.unsubscribe(newCreationId)
   }

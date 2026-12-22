@@ -180,6 +180,12 @@ describe('pinned messages', () => {
     expect(getPinnedMessage(pin.id).events).toHaveLength(2)
   })
 
+  it('keeps identifiers intact while removing Markdown emphasis from pin previews', () => {
+    event('a', { kind: 'message:text', messageId: 'm', text: '_Value_ QA_APRES_ARRET __in__ `__init__` and café_été' })
+    const pin = createPinnedMessage({ workspaceId: 'w1', eventIds: ['a'] })
+    expect(pin.preview).toBe('Value QA_APRES_ARRET in __init__ and café_été')
+  })
+
   it('supports a workspace without sessions and bounds pagination and plain-text preview', () => {
     getDb().exec("DELETE FROM agent_sessions WHERE workspace_id='w1'")
     event(

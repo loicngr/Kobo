@@ -180,6 +180,7 @@ export function makeGlobalSettings(overrides: Partial<GlobalSettings> = {}): Glo
     agentWatchdogEnabled: false,
     forceImmediateMessages: false,
     showProgressBars: true,
+    sprintsEnabled: true,
     agentWorkspaceLifecycleEnabled: false,
     slackEnabled: false,
     slackNotifyCompaction: false,

@@ -52,6 +52,42 @@ it.each(['failed', 'interrupted', 'cancelled'] as const)(
   },
 )
 
+it.each(['completed', 'cancelled'] as const)(
+  'preserves a pending session choice when a transfer is %s',
+  async (state) => {
+    const workspace = useWorkspaceStore()
+    workspace.selectedWorkspaceId = 'ws-1'
+    workspace.selectSession('source')
+    const store = useSessionHandoffStore()
+    store.apply(handoff({ state: 'starting', targetSessionId: 'target' }))
+    const pending = Promise.withResolvers<Response>()
+    const sessions = ['source', 'target', 'chosen'].map((id) => ({ workspaceId: 'ws-1', id }))
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json(sessions)).mockReturnValueOnce(pending.promise))
+    const navigation = workspace.fetchSessions('ws-1', 'chosen', new AbortController())
+    store.apply(handoff({ state, targetSessionId: 'target' }))
+    pending.resolve(Response.json(sessions))
+    await navigation
+    await flushPromises()
+    expect(workspace.selectedSessionId).toBe('chosen')
+    expect(workspace.sessions).toHaveLength(3)
+  },
+)
+
+it('does not clear a selection made while loading a cancelled first transfer', async () => {
+  const workspace = useWorkspaceStore()
+  workspace.selectedWorkspaceId = 'ws-1'
+  workspace.selectSession('target')
+  const pending = Promise.withResolvers<Response>()
+  vi.stubGlobal('fetch', vi.fn().mockReturnValueOnce(pending.promise))
+  const store = useSessionHandoffStore()
+  store.apply(handoff({ state: 'starting', sourceSessionId: null, targetSessionId: 'target' }))
+  store.apply(handoff({ state: 'cancelled', sourceSessionId: null, targetSessionId: 'target' }))
+  workspace.selectSession('chosen')
+  pending.resolve(Response.json([{ id: 'chosen', workspaceId: 'ws-1' }]))
+  await flushPromises()
+  expect(workspace.selectedSessionId).toBe('chosen')
+})
+
 it('restores the source when cancelling an interrupted transfer loaded after reload', async () => {
   const workspace = useWorkspaceStore()
   workspace.selectedWorkspaceId = 'ws-1'

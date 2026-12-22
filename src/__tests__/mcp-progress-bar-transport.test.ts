@@ -22,6 +22,7 @@ import {
   createProgressCapability,
   revokeProgressCapability,
 } from '../server/services/progress-bar-runtime.js'
+import { _setSettingsPath } from '../server/services/settings-service.js'
 
 const app = new Hono()
   .route('/api/mcp', mcp)
@@ -34,6 +35,7 @@ beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), 'kobo-progress-'))
   previousHome = process.env.KOBO_HOME
   process.env.KOBO_HOME = directory
+  _setSettingsPath(join(directory, 'settings.json'))
   externalToken = createExternalMcpCredential({
     name: 'Transport test',
     allWorkspaces: true,

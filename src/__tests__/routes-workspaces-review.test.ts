@@ -1206,6 +1206,64 @@ it('rejects explicit native Plan and removed models before stopping the source',
   expect(workspaceService.updateWorkspaceEngineConfiguration).not.toHaveBeenCalled()
 })
 
+it.each([undefined, false, true])(
+  'returns a parallel review by default and respects returnToSession=%s',
+  async (returnToSession) => {
+    const parallel = await import('../server/services/parallel-review-service.js')
+    const register = vi.spyOn(parallel, 'registerParallelReview')
+    try {
+      vi.mocked(agentManager.getAgentStatus).mockReturnValue('running')
+      const res = await app.request('/api/workspaces/ws-1/start-review', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ returnToSession }),
+      })
+      expect(res.status).toBe(200)
+      expect(register).toHaveBeenCalledWith(
+        'ws-1',
+        expect.objectContaining({
+          originalSessionId: fakeSession.id,
+          returnToSession: returnToSession ?? true,
+        }),
+      )
+      const prompt = vi.mocked(agentManager.startAgent).mock.calls[0]![2]
+      expect(prompt.includes('handed back to the original agent session')).toBe(returnToSession ?? true)
+    } finally {
+      register.mockRestore()
+    }
+  },
+)
+
+it.each([undefined, true])(
+  'keeps the original configuration for another parallel review on a resumed engine (%s)',
+  async (returnToSession) => {
+    const parallel = await import('../server/services/parallel-review-service.js')
+    const original = {
+      engine: 'codex',
+      model: 'gpt-6.1-sol',
+      agentPermissionMode: 'plan' as const,
+      reasoningEffort: 'high',
+    }
+    const source = vi.spyOn(parallel, 'getParallelReviewSourceConfiguration').mockReturnValue(original)
+    const register = vi.spyOn(parallel, 'registerParallelReview')
+    try {
+      vi.mocked(agentManager.getAgentStatus).mockReturnValue('running')
+      vi.mocked(workspaceService.getActiveSession).mockReturnValue({ ...fakeSession, engine: original.engine } as never)
+      const res = await app.request('/api/workspaces/ws-1/start-review', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ returnToSession }),
+      })
+      expect(res.status).toBe(200)
+      expect(source).toHaveBeenCalledWith('ws-1', fakeSession.id, fakeWorkspace.engine)
+      expect(register).toHaveBeenCalledWith('ws-1', expect.objectContaining({ original, returnToSession: true }))
+    } finally {
+      register.mockRestore()
+      source.mockRestore()
+    }
+  },
+)
+
 it.each([false, true])(
   'forces a parallel session without stopping/reconfiguring the primary, newSession=%s',
   async (newSession) => {
@@ -1227,6 +1285,37 @@ it.each([false, true])(
     })
   },
 )
+
+it('rejects a different return recipient after native model discovery', async () => {
+  vi.mocked(agentManager.getAgentStatus).mockReturnValue('running')
+  vi.mocked(preflightMistralConfiguration).mockImplementationOnce(async () => {
+    vi.mocked(workspaceService.getActiveSession).mockReturnValue({ ...fakeSession, id: 'new-primary' } as never)
+  })
+  const res = await app.request('/api/workspaces/ws-1/start-review', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ engine: 'mistral-vibe', model: 'native-alias', agentPermissionMode: 'interactive' }),
+  })
+  expect(res.status).toBe(409)
+  expect(agentManager.startAgent).not.toHaveBeenCalled()
+  expect(workspaceService.createIdleSession).not.toHaveBeenCalled()
+})
+
+it('does not register an implicit return if the primary finishes during Git preparation', async () => {
+  vi.mocked(agentManager.getAgentStatus).mockReturnValue('running')
+  vi.mocked(gitOps.getWorkingTreeDiffStatsAsync).mockImplementationOnce(async () => {
+    vi.mocked(agentManager.getAgentStatus).mockReturnValue(null)
+    return ''
+  })
+  const res = await app.request('/api/workspaces/ws-1/start-review', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ newSession: true, agentPermissionMode: 'plan' }),
+  })
+  expect(res.status).toBe(200)
+  expect(await res.json()).toMatchObject({ parallel: false, newSession: true })
+  expect(reviewReturns.registerReviewReturn).not.toHaveBeenCalled()
+})
 
 it('revalidates parallel admission when a primary starts during Git preparation', async () => {
   vi.mocked(gitOps.getWorkingTreeDiffStatsAsync).mockImplementationOnce(async () => {

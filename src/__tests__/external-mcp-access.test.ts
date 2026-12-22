@@ -13,7 +13,9 @@ import { getGlobalSettings } from '../server/services/settings-service.js'
 import { executeWorkspaceDialogueTool } from '../server/services/workspace-dialogue-service.js'
 
 vi.mock('@hono/node-server/conninfo', () => ({ getConnInfo: vi.fn() }))
-vi.mock('../server/services/settings-service.js', () => ({ getGlobalSettings: vi.fn() }))
+vi.mock('../server/services/settings-service.js', () => ({
+  getGlobalSettings: vi.fn(() => ({ sprintsEnabled: true })),
+}))
 vi.mock('../server/services/workspace-dialogue-service.js', () => ({
   executeWorkspaceDialogueTool: vi.fn(async () => []),
 }))

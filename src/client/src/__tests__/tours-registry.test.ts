@@ -68,6 +68,7 @@ describe('tours registry', () => {
   it('gates the steps whose anchor is rendered conditionally, as DOM gates', () => {
     const gated = [
       'settings-mcp',
+      'create-sprint',
       'create-brainstorm',
       'create-final-review',
       'ws-selectors',
@@ -78,6 +79,7 @@ describe('tours registry', () => {
       'ws-tab-subagents',
       'pr-actions',
       'home-activity',
+      'home-sprints',
       'changelog-update',
     ]
     const byId = new Map(TOURS.flatMap((t) => t.steps.map((s) => [s.id, s] as const)))

@@ -151,6 +151,7 @@
         flat
         dense
         :icon="isTranscribing ? 'hourglass_top' : isRecording ? 'mic' : 'mic_none'"
+        :aria-label="voiceLabel"
         :color="isRecording ? 'red-5' : isTranscribing ? 'amber-6' : 'kobo-3'"
         :disable="!voiceEnabled || isTranscribing"
         :class="{ 'voice-btn--recording': isRecording }"
@@ -160,15 +161,7 @@
         @touchstart.prevent="startVoiceCapture"
         @touchend.prevent="stopVoiceCapture"
       >
-        <q-tooltip>
-          {{
-            isTranscribing
-              ? $t('voice.transcribing')
-              : isRecording
-                ? $t('voice.recording')
-                : $t('voice.holdToTalk')
-          }}
-        </q-tooltip>
+        <q-tooltip>{{ voiceLabel }}</q-tooltip>
       </q-btn>
 
       <q-btn
@@ -176,6 +169,7 @@
         flat
         dense
         icon="send"
+        :aria-label="$t('chatInput.forceQueue')"
         color="primary"
         :loading="forcingQueue"
         :disable="forcingQueue"
@@ -189,6 +183,7 @@
         flat
         dense
         icon="cancel"
+        :aria-label="$t('chatInput.cancelQueue')"
         color="orange"
         @click="cancelQueue"
       >
@@ -200,8 +195,9 @@
         flat
         dense
         icon="send"
+        :aria-label="$t('tooltip.sendMessage')"
         color="primary"
-        :disable="isDisabled || sendingMessage || isCompacting || (!message.trim() && pendingAttachments.length === 0) || attachmentsBlocked"
+        :disable="sendingMessage || sendBlocked"
         @click="sendMessage"
       >
         <q-tooltip>{{ $t('tooltip.sendMessage') }}</q-tooltip>
@@ -210,7 +206,7 @@
     <div class="chat-hint row items-center no-wrap text-caption text-kobo-3">
       <div class="chat-hint__shortcuts row items-center no-wrap">
         <span class="chat-hint__primary"><kbd>Enter</kbd> {{ $t('common.send') }}<template v-if="!isMobile"> <span class="q-mx-xs">&middot;</span> <kbd>Shift+Enter</kbd> {{ $t('common.newLine') }}</template></span>
-        <q-btn v-if="!isMobile" flat dense round size="xs" icon="keyboard" class="q-ml-xs">
+        <q-btn v-if="!isMobile" flat dense round size="xs" icon="keyboard" :aria-label="$t('chatInput.shortcuts')" class="q-ml-xs">
           <q-tooltip>{{ $t('chatInput.shortcuts') }}</q-tooltip>
           <q-menu anchor="top left" self="bottom left">
             <q-list dense class="chat-shortcuts-menu">
@@ -232,7 +228,8 @@
         </div>
         <button
           v-if="contextGauge" type="button" class="chat-context-button q-mr-sm"
-          :aria-label="t('chatInput.context') + ' · ' + contextGauge.detail"
+          :aria-label="`${t('chatInput.context')} ${contextGauge.label} ${contextGauge.used} / ${contextGauge.max}`"
+          :aria-description="contextGauge.compaction || undefined"
           aria-haspopup="menu" :aria-expanded="contextMenuOpen" :aria-busy="compactionRequested" :title="contextGauge.detail"
         >
           <span
@@ -246,6 +243,7 @@
             <span>{{ contextGauge.used }} / {{ contextGauge.max }}</span>
           </span>
           <q-menu v-model="contextMenuOpen" anchor="top right" self="bottom right">
+            <div v-if="contextGauge.compaction" class="q-px-md q-pt-sm text-caption text-kobo-2">{{ contextGauge.compaction }}</div>
             <q-list dense role="menu">
               <q-item clickable role="menuitem" :disable="!canCompactContext" @click="compactContext">
                 <q-item-section>
@@ -330,6 +328,7 @@ const compactionRequests = ref(new Set<string>())
 const currentSession = computed(() => store.sessions.find((s) => s.id === store.selectedSessionId) ?? null)
 const parallelReviews = useParallelReviewStore()
 const reviewer = computed(() => store.isParallelReviewSession(props.workspaceId, store.selectedSessionId))
+const otherPrimaryRunning = computed(() => !reviewer.value && !!store.otherRunningPrimaryId)
 const reviewRunning = computed(() => {
   const review = parallelReviews.statuses[props.workspaceId]
   return review?.reviewSessionId === store.selectedSessionId
@@ -350,12 +349,21 @@ const contextGauge = computed(() => {
   if (!id || store.selectedWorkspaceId !== props.workspaceId) return null
   const reading = store.contextUsageByWorkspace[props.workspaceId]?.[id]
   if (!reading) return null
-  const ratio = Math.min(1, reading.usedTokens / reading.maxTokens)
+  const capacity = reading.modelContextWindow ?? reading.maxTokens
+  const ratio = Math.min(1, reading.usedTokens / capacity)
   const percent = Math.round(ratio * 100)
   const label = ratio.toLocaleString(locale.value, { style: 'percent' })
   const used = reading.usedTokens.toLocaleString(locale.value)
-  const max = reading.maxTokens.toLocaleString(locale.value)
-  return { ratio, percent, label, used, max, detail: t('chatInput.contextDetail', { used, max, percent: label }) }
+  const max = capacity.toLocaleString(locale.value)
+  const usage = t('chatInput.contextDetail', { used, max, percent: label })
+  const compaction =
+    capacity > reading.maxTokens
+      ? t('chatInput.compactionWindow', {
+          max: reading.maxTokens.toLocaleString(locale.value),
+          percent: (reading.usedTokens / reading.maxTokens).toLocaleString(locale.value, { style: 'percent' }),
+        })
+      : ''
+  return { ratio, percent, label, used, max, compaction, detail: compaction ? `${usage} · ${compaction}` : usage }
 })
 
 // The footer discovers optional provider accounts independently of quota snapshots.
@@ -413,6 +421,7 @@ const canForceQueuedMessage = computed(() => {
   return (
     supportsLiveSteering(currentSession.value?.engine ?? workspace?.engine) &&
     isAgentBusy.value &&
+    !otherPrimaryRunning.value &&
     !isCompacting.value &&
     !isHandoffBlocking.value
   )
@@ -557,6 +566,9 @@ const fileInputRef = ref<HTMLInputElement | null>(null)
 const isDragging = ref(false)
 const isRecording = ref(false)
 const isTranscribing = ref(false)
+const voiceLabel = computed(() =>
+  t(isTranscribing.value ? 'voice.transcribing' : isRecording.value ? 'voice.recording' : 'voice.holdToTalk'),
+)
 const mediaRecorderRef = ref<MediaRecorder | null>(null)
 const mediaStreamRef = ref<MediaStream | null>(null)
 const chunksRef = ref<BlobPart[]>([])
@@ -809,6 +821,15 @@ const isDisabled = computed(() => {
   )
 })
 
+const sendBlocked = computed(
+  () =>
+    isDisabled.value ||
+    isCompacting.value ||
+    otherPrimaryRunning.value ||
+    (!message.value.trim() && pendingAttachments.value.length === 0) ||
+    attachmentsBlocked.value,
+)
+
 const contextEngine = computed(() => currentSession.value?.engine ?? 'claude-code')
 const codexTurnRunning = computed(() => contextEngine.value === 'codex' && currentSession.value?.status === 'running')
 const canCompactContext = computed(() => {
@@ -847,6 +868,8 @@ async function compactContext() {
           type: 'warning',
           message: t('chatInput.compactEngineBusy', { action: t('chatInput.compactContext') }),
         })
+      } else if (error instanceof ApiError && error.code === 'context-too-short') {
+        $q.notify({ type: 'warning', message: t('chatInput.compactTooShort') })
       } else {
         $q.notify({ type: 'negative', message: error instanceof Error ? error.message : t('chatInput.compactFailed') })
       }
@@ -939,13 +962,7 @@ async function sendMessageNow() {
   const workspaceId = props.workspaceId
   let targetSessionId = store.selectedSessionId
   const text = message.value.trim()
-  if (
-    (!text && pendingAttachments.value.length === 0) ||
-    isDisabled.value ||
-    isCompacting.value ||
-    attachmentsBlocked.value
-  )
-    return
+  if (sendBlocked.value) return
 
   const immediate = reviewer.value || settingsStore.global.forceImmediateMessages === true
   let session = currentSession.value

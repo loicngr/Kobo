@@ -7,6 +7,7 @@ import { preflightMistralConfiguration } from './mistral-options-service.js'
 import { rollbackCreatedPrCheckout } from './pr-checkout-rollback-service.js'
 import type { PrCheckoutDecisions, PrCheckoutReport, ResolvePrCheckoutResult } from './pr-checkout-service.js'
 import { getGlobalSettings } from './settings-service.js'
+import { assertSprintsEnabled, SprintsDisabledError } from './sprint-service.js'
 import { beginWorkspaceCreation } from './update-maintenance-service.js'
 
 type Dispatch = (path: string, init: RequestInit) => Promise<Response>
@@ -126,7 +127,9 @@ async function executeCreation(name: string, raw: unknown, dispatch: Dispatch): 
   let input: Record<string, unknown>
   try {
     input = validateWorkspaceCreationArguments(name, raw)
+    if (input.sprint_id != null) assertSprintsEnabled()
   } catch (error) {
+    if (error instanceof SprintsDisabledError) throw new WorkspaceCreationMcpError(error.message, 403, 'validate')
     throw new WorkspaceCreationMcpError(error instanceof Error ? error.message : 'Invalid arguments', 400, 'validate')
   }
   const body = mapInput(input)

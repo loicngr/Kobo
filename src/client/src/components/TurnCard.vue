@@ -85,6 +85,7 @@
         dense
         size="xs"
         icon="arrow_upward"
+        :aria-label="t('chat.scrollToTurnTop')"
         color="kobo-3"
         class="turn-scroll-top-btn"
         @click="scrollToTop"
@@ -350,7 +351,7 @@ const actionCount = computed(() => props.turn.items.filter((i) => i.type === 'to
   color: var(--kobo-turn-user);
 }
 .turn-badge-agent {
-  background: rgba(121, 134, 203, 0.15);
+  background: var(--kobo-bg-deep);
   color: var(--kobo-turn-agent);
 }
 .turn-badge-system {
@@ -367,7 +368,7 @@ const actionCount = computed(() => props.turn.items.filter((i) => i.type === 'to
   color: var(--kobo-success);
 }
 .turn-time {
-  color: var(--kobo-text-disabled);
+  color: var(--kobo-text-3);
   font-family: var(--kobo-font-mono);
   font-size: 11px;
 }

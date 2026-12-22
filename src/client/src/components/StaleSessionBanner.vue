@@ -1,13 +1,13 @@
 <template>
-  <q-banner v-if="visible" class="bg-kobo-surface text-white q-ma-sm" rounded>
+  <q-banner v-if="banner" class="bg-kobo-surface text-white q-ma-sm" rounded>
     <template #avatar>
-      <q-icon :name="mode === 'autoloop' ? 'loop' : 'history'" />
+      <q-icon :name="banner.icon" />
     </template>
     <div class="text-subtitle2">
-      {{ mode === 'autoloop' ? $t('staleSessionBanner.title') : $t('staleSessionBanner.staleTitle') }}
+      {{ $t(banner.title) }}
     </div>
     <div class="text-caption">
-      {{ mode === 'autoloop' ? $t('staleSessionBanner.message') : $t('staleSessionBanner.staleMessage') }}
+      {{ $t(banner.message) }}
     </div>
     <template #action>
       <q-btn flat dense no-caps :label="$t('staleSessionBanner.switchToCurrent')" @click="jumpToLatest" />
@@ -24,27 +24,33 @@ import { computed } from 'vue'
 const props = defineProps<{ workspaceId: string }>()
 const store = useWorkspaceStore()
 
-const currentSession = computed(() =>
-  getCurrentSession(store.sessions.filter((session) => session.workspaceId === props.workspaceId)),
-)
-
-// A temporary review may return to an older conversation. Compare with the
-// last used session rather than the last created one, including after reload.
-const visible = computed<boolean>(() => {
-  if (store.isParallelReviewSession(props.workspaceId, store.selectedSessionId)) return false
-  if (!store.selectedSessionId || store.sessions.length < 2) return false
-  return !!currentSession.value && currentSession.value.id !== store.selectedSessionId
-})
-
-// Auto-loop has its own framing (the agent is actively working in the latest
-// session); the manual case is a plain "you're not on the latest" caution.
-const mode = computed<'autoloop' | 'stale'>(() => {
-  const ws = store.workspaces.find((w) => w.id === props.workspaceId)
-  const autoLoopBusy = !!ws && isBusyStatus(ws.status) && store.autoLoopStates[props.workspaceId]?.auto_loop === true
-  return autoLoopBusy ? 'autoloop' : 'stale'
+const banner = computed(() => {
+  const { workspaceId } = props
+  const selected = store.selectedSessionId
+  if (!selected || workspaceId !== store.selectedWorkspaceId || store.isParallelReviewSession(workspaceId, selected))
+    return
+  const running = store.otherRunningPrimaryId
+  const sessions = store.sessions.filter((session) => session.workspaceId === workspaceId)
+  // An empty session is a valid new conversation unless another primary is still working.
+  if (!running && sessions.some((session) => session.id === selected && session.status === 'idle')) return
+  const id = running ?? getCurrentSession(sessions)?.id
+  if (!id || id === selected) return
+  const autoLoop = isBusyStatus(store.selectedWorkspace?.status) && store.autoLoopStates[workspaceId]?.auto_loop
+  if (autoLoop)
+    return {
+      id,
+      icon: 'loop',
+      title: 'staleSessionBanner.title',
+      message: running ? 'staleSessionBanner.otherRunning' : 'staleSessionBanner.message',
+    }
+  if (running) return { id, icon: 'history', title: 'agentBusy.banner', message: 'staleSessionBanner.otherRunning' }
+  return { id, icon: 'history', title: 'staleSessionBanner.staleTitle', message: 'staleSessionBanner.staleMessage' }
 })
 
 function jumpToLatest(): void {
-  if (currentSession.value) store.selectSession(currentSession.value.id)
+  const id = banner.value?.id
+  if (!id) return
+  if (store.sessions.some((session) => session.id === id)) store.selectSession(id)
+  else void store.fetchSessions(props.workspaceId, id)
 }
 </script>

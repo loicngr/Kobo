@@ -53,14 +53,17 @@
 
 <script setup lang="ts">
 import { copyToClipboard, useQuasar } from 'quasar'
+import { useSprintStore } from 'src/stores/sprints'
 import { apiFetch } from 'src/utils/api'
 import { formatMcpConfig, getMcpEndpoints, type McpConnectionInfo } from 'src/utils/mcp-connection-config'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { isSprintTool } from '../../../shared/sprint-tools'
 
 const props = defineProps<{ token?: string; networkEnabled: boolean; behindProxy: boolean }>()
 const { t } = useI18n()
 const $q = useQuasar()
+const sprints = useSprintStore()
 const info = ref<McpConnectionInfo | null>(null)
 const loadFailed = ref(false)
 const clientName = ref('')
@@ -94,8 +97,23 @@ const keyName = ref('')
 const allWorkspaces = ref(false)
 const workspaceIds = ref<string[]>([])
 const workspaceOptions = ref<Array<{ label: string; value: string }>>([])
-const toolOptions = ref<Array<{ label: string; value: string }>>([])
+interface GrantableTool {
+  name: string
+  readOnly: boolean
+}
+const catalogue = ref<GrantableTool[] | null>(null)
+const toolOptions = computed(() =>
+  (catalogue.value ?? [])
+    .filter((tool) => sprints.enabled || !isSprintTool(tool.name))
+    .map((tool) => ({
+      label: `${tool.name} — ${t(tool.readOnly ? 'settings.mcp.readOnly' : 'settings.mcp.write')}`,
+      value: tool.name,
+    })),
+)
 const grantedTools = ref<string[]>([])
+watch(toolOptions, (options) => {
+  grantedTools.value = grantedTools.value.filter((name) => options.some((option) => option.value === name))
+})
 const expiryDays = ref<number | null>(30)
 const createdToken = ref('')
 const saving = ref(false)
@@ -104,18 +122,13 @@ const expiryOptions = computed(() => [
   { label: t('settings.mcp.noExpiry'), value: null },
 ])
 async function loadKeys(signal?: AbortSignal) {
-  const result = await apiFetch<{ credentials: Credential[]; tools: Array<{ name: string; readOnly: boolean }> }>(
-    '/api/mcp-credentials',
-    { signal },
-  )
+  const result = await apiFetch<{ credentials: Credential[]; tools: GrantableTool[] }>('/api/mcp-credentials', {
+    signal,
+  })
   if (signal?.aborted) return
   credentials.value = result.credentials
-  toolOptions.value = result.tools.map((tool) => ({
-    label: `${tool.name} — ${t(tool.readOnly ? 'settings.mcp.readOnly' : 'settings.mcp.write')}`,
-    value: tool.name,
-  }))
-  if (!grantedTools.value.length)
-    grantedTools.value = result.tools.filter((tool) => tool.readOnly).map((tool) => tool.name)
+  if (!catalogue.value) grantedTools.value = result.tools.filter((tool) => tool.readOnly).map((tool) => tool.name)
+  catalogue.value = result.tools
 }
 async function createKey() {
   saving.value = true
@@ -153,7 +166,7 @@ async function revokeKey(id: string) {
 }
 
 watch(
-  () => [props.networkEnabled, props.behindProxy],
+  () => [props.networkEnabled, props.behindProxy, sprints.enabled],
   async (_value, _previous, onCleanup) => {
     const controller = new AbortController()
     onCleanup(() => controller.abort())

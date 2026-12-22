@@ -267,6 +267,7 @@ app.get('/report', async (c) => {
       SELECT p.workspace_id AS workspaceId, w.name AS name, p.target_at AS targetAt, p.reason AS reason
       FROM pending_wakeups p
       JOIN workspaces w ON w.id = p.workspace_id
+      WHERE p.delivered_at IS NULL
       ORDER BY p.target_at ASC
     `)
     .all() as PendingWakeupRow[]

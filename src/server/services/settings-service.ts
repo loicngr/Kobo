@@ -339,6 +339,7 @@ export interface GlobalSettings {
   /** Prefills "Additional instructions" each time the manual review dialog opens. */
   reviewDefaultInstructions?: string
   showProgressBars: boolean
+  sprintsEnabled: boolean
   stopDevServersOnShutdown: boolean
   /** Keep a purged workspace's untracked `.ai` folder in `.kobo-kept` instead of deleting it. */
   keepAiFolderOnPurge: boolean
@@ -1476,6 +1477,13 @@ const settingsMigrations: SettingsMigration[] = [
       global.slackCardBotIds = []
     },
   },
+  {
+    version: 80,
+    name: 'sprints-enabled',
+    migrate: ({ global }) => {
+      if (typeof global.sprintsEnabled !== 'boolean') global.sprintsEnabled = true
+    },
+  },
 ]
 
 const SLACK_MEMBER_ID = /^[UW][A-Z0-9]{2,}$/
@@ -1608,6 +1616,7 @@ function defaultSettings(): Settings {
       slackCardBotIds: [],
       reviewDefaultInstructions: '',
       showProgressBars: true,
+      sprintsEnabled: true,
       stopDevServersOnShutdown: true,
       keepAiFolderOnPurge: true,
       serializeDevServerStarts: true,
@@ -1779,6 +1788,7 @@ export function runSettingsMigrations(raw: Record<string, unknown>): Settings {
   current.global.memoryLimits = resolveMemoryLimits(current.global.memoryLimits)
   if (typeof current.global.forceImmediateMessages !== 'boolean') current.global.forceImmediateMessages = false
   if (typeof current.global.showProgressBars !== 'boolean') current.global.showProgressBars = true
+  if (typeof current.global.sprintsEnabled !== 'boolean') current.global.sprintsEnabled = true
   if (typeof current.global.stopDevServersOnShutdown !== 'boolean') current.global.stopDevServersOnShutdown = true
   if (typeof current.global.cascadeOnPrMerged !== 'boolean') current.global.cascadeOnPrMerged = true
   if (typeof current.global.keepAiFolderOnPurge !== 'boolean') current.global.keepAiFolderOnPurge = true
@@ -2043,6 +2053,9 @@ export function importConfigBundle(bundle: ConfigBundle): void {
   if ('cascadeOnPrMerged' in incomingGlobal && typeof incomingGlobal.cascadeOnPrMerged !== 'boolean') {
     throw new Error('Invalid bundle: settings.global.cascadeOnPrMerged must be a boolean')
   }
+  if ('sprintsEnabled' in incomingGlobal && typeof incomingGlobal.sprintsEnabled !== 'boolean') {
+    throw new Error('Invalid bundle: settings.global.sprintsEnabled must be a boolean')
+  }
   if (incomingGlobal.memoryMode !== undefined && !isMemoryMode(incomingGlobal.memoryMode)) {
     throw new Error('Invalid bundle: settings.global.memoryMode must be manual, automatic, or hybrid')
   }
@@ -2243,6 +2256,7 @@ export function updateGlobalSettings(input: Partial<GlobalSettings>): GlobalSett
   if ('showProgressBars' in data && typeof data.showProgressBars !== 'boolean') {
     delete (data as Record<string, unknown>).showProgressBars
   }
+  if ('sprintsEnabled' in data && typeof data.sprintsEnabled !== 'boolean') delete data.sprintsEnabled
   if ('agentWatchdogEnabled' in data && typeof data.agentWatchdogEnabled !== 'boolean') {
     delete (data as Record<string, unknown>).agentWatchdogEnabled
   }
@@ -2322,6 +2336,7 @@ export function updateGlobalSettings(input: Partial<GlobalSettings>): GlobalSett
     'slackCardBotIds',
     'reviewDefaultInstructions',
     'showProgressBars',
+    'sprintsEnabled',
     'stopDevServersOnShutdown',
     'keepAiFolderOnPurge',
     'serializeDevServerStarts',

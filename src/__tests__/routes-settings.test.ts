@@ -37,6 +37,7 @@ vi.mock('../server/services/agent/orchestrator.js', () => ({
 
 vi.mock('../server/services/slack/slack-service.js', () => ({ restartSlack: vi.fn(async () => undefined) }))
 vi.mock('../server/services/dev-server-service.js', () => ({ resumeQueuedDevServers: vi.fn() }))
+vi.mock('../server/services/websocket-service.js', () => ({ broadcastAll: vi.fn() }))
 
 vi.mock('../server/db/index.js', () => ({
   getDb: vi.fn(() => ({
@@ -56,6 +57,7 @@ import { notifyCapacityAvailable } from '../server/services/agent/orchestrator.j
 import { resumeQueuedDevServers } from '../server/services/dev-server-service.js'
 import * as settingsService from '../server/services/settings-service.js'
 import { restartSlack } from '../server/services/slack/slack-service.js'
+import { broadcastAll } from '../server/services/websocket-service.js'
 import { previewWsEventsRetention } from '../server/services/ws-events-retention-worker-service.js'
 import { MASKED_SECRET } from '../shared/consts.js'
 import { makeGlobalSettings, makeProjectSettings } from './helpers/fixtures.js'
@@ -674,13 +676,36 @@ it('rejects inconsistent memory limits before persisting global settings', async
   expect(settingsService.updateGlobalSettings).not.toHaveBeenCalled()
 })
 
-describe('Slack settings', () => {
+describe('Sprint and Slack settings', () => {
   const putGlobal = (body: unknown) =>
     app.request('/api/settings/global', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     })
+
+  it('rejects invalid sprint settings without writing or broadcasting', async () => {
+    vi.mocked(settingsService.getGlobalSettings).mockReturnValue(makeGlobalSettings())
+    vi.mocked(settingsService.updateGlobalSettings).mockReturnValue(makeGlobalSettings())
+    expect((await putGlobal({ sprintsEnabled: 'false' })).status).toBe(400)
+    expect(settingsService.updateGlobalSettings).not.toHaveBeenCalled()
+    expect(broadcastAll).not.toHaveBeenCalled()
+  })
+
+  it('broadcasts only a successfully saved sprint change', async () => {
+    const disabled = makeGlobalSettings({ sprintsEnabled: false })
+    vi.mocked(settingsService.getGlobalSettings).mockReturnValue(makeGlobalSettings({ sprintsEnabled: true }))
+    vi.mocked(settingsService.updateGlobalSettings).mockReturnValue(disabled)
+    expect((await putGlobal({ sprintsEnabled: false })).status).toBe(200)
+    expect(broadcastAll).toHaveBeenCalledWith('settings:sprints', { enabled: false })
+    vi.mocked(settingsService.getGlobalSettings).mockReturnValue(disabled)
+    expect((await putGlobal({ sprintsEnabled: false })).status).toBe(200)
+    vi.mocked(settingsService.updateGlobalSettings).mockImplementationOnce(() => {
+      throw new Error('Write failed')
+    })
+    expect((await putGlobal({ sprintsEnabled: true })).status).toBe(500)
+    expect(broadcastAll).toHaveBeenCalledOnce()
+  })
 
   it('restarts Slack once when slackEnabled flips', async () => {
     vi.mocked(settingsService.getGlobalSettings).mockReturnValue(makeGlobalSettings({ slackEnabled: false }))
@@ -724,6 +749,15 @@ describe('Slack settings', () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ settings: {} }),
       })
+
+    it('broadcasts a sprint change after import', async () => {
+      vi.mocked(settingsService.getGlobalSettings)
+        .mockReturnValueOnce(makeGlobalSettings({ sprintsEnabled: false }))
+        .mockReturnValueOnce(makeGlobalSettings({ sprintsEnabled: true }))
+      expect((await post()).status).toBe(200)
+      expect(broadcastAll).toHaveBeenCalledWith('settings:sprints', { enabled: true })
+      expect(restartSlack).not.toHaveBeenCalled()
+    })
 
     it('restarts Slack when the import flips slackEnabled', async () => {
       vi.mocked(settingsService.getGlobalSettings)

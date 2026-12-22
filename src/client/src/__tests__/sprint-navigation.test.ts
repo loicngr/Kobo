@@ -1,5 +1,6 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { Notify } from 'quasar'
+import { useSettingsStore } from 'src/stores/settings'
 import { ALL_SPRINTS, NO_SPRINT, useSprintStore } from 'src/stores/sprints'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Router } from 'vue-router'
@@ -19,6 +20,25 @@ describe('navigation vers un workspace', () => {
     vi.mocked(Notify.create).mockClear()
   })
   afterEach(() => vi.unstubAllGlobals())
+
+  it('omits a caller-provided sprint when the setting changes during target validation', async () => {
+    useSprintStore().setActive('remembered')
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) =>
+        Response.json(url.endsWith('/sessions') ? [{ id: 's1', workspaceId: 'w1' }] : { sprintId: 'actual' }),
+      ),
+    )
+    const push = vi.fn().mockResolvedValue(undefined)
+    const pending = navigateToWorkspaceTarget(
+      { push } as unknown as Router,
+      { workspaceId: 'w1', sessionId: 's1' },
+      { sprint: 'stale', eventId: 'e1' },
+    )
+    useSettingsStore().global.sprintsEnabled = false
+    expect(await pending).toBe(true)
+    expect(push.mock.calls[0]?.[0].query).toEqual({ session: 's1', eventId: 'e1' })
+  })
 
   it("conserve l'onglet actif et la session demandée, même si le workspace est dans un autre sprint", async () => {
     useSprintStore().setActive('sprint-a')

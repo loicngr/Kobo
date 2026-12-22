@@ -58,8 +58,8 @@ describe('runMigrations(db)', () => {
     db.close()
   })
 
-  it('exporte SCHEMA_VERSION = 71', () => {
-    expect(SCHEMA_VERSION).toBe(71)
+  it('exporte SCHEMA_VERSION = 72', () => {
+    expect(SCHEMA_VERSION).toBe(72)
   })
 
   it('migration v33 records and backfills the engine on agent sessions', () => {
@@ -1132,7 +1132,16 @@ describe('migration v11: add-pending-wakeups-table', () => {
       pk: number
     }>
     expect(cols.map((c) => c.name).sort()).toEqual(
-      ['agent_session_id', 'created_at', 'prompt', 'reason', 'retry_at', 'target_at', 'workspace_id'].sort(),
+      [
+        'agent_session_id',
+        'created_at',
+        'delivered_at',
+        'prompt',
+        'reason',
+        'retry_at',
+        'target_at',
+        'workspace_id',
+      ].sort(),
     )
     const pk = cols.find((c) => c.pk === 1)
     expect(pk?.name).toBe('workspace_id')
@@ -2522,6 +2531,7 @@ describe('wakeup retry migration v49', () => {
       agent_session_id: 'session',
       retry_at: null,
     })
+    migrations.find((entry) => entry.version === 72)!.migrate(old)
     const fresh = new Database(':memory:')
     initSchema(fresh)
     const columns = (db: Database.Database) =>
@@ -2635,7 +2645,7 @@ describe('persistent memory schema migration v51', () => {
     expect(beforeUpgrade.objects).toEqual([])
     expect(getMigrationHistory(old).at(-1)?.version).toBe(50)
     expect(getPendingMigrations(old)).toEqual([
-      51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71,
+      51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72,
     ])
 
     runMigrations(old)
@@ -2777,7 +2787,7 @@ describe('durable final reviews v52', () => {
     for (const migration of migrations.filter((m) => m.version <= 51))
       old.prepare('INSERT INTO schema_migrations VALUES(?,?,?)').run(migration.version, migration.name, 'v51')
     expect(getPendingMigrations(old)).toEqual([
-      52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71,
+      52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72,
     ])
     runMigrations(old)
     migrations.find((m) => m.version === 52)!.migrate(old)
@@ -2932,7 +2942,7 @@ describe('Mistral memory engine migration v55', () => {
       const column = table === 'memory_contexts' || table === 'memory_budget_contexts' ? 'engine' : 'source_engine'
       expect(() => db.exec(`UPDATE ${table} SET ${column} = 'mistral-vibe'`)).toThrow(/CHECK/)
     }
-    expect(getPendingMigrations(db)).toEqual([55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71])
+    expect(getPendingMigrations(db)).toEqual([55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72])
     runMigrations(db)
     expect({ ...rows(db), schema_migrations: before.schema_migrations }).toEqual({
       ...before,
@@ -2965,7 +2975,7 @@ describe('Mistral memory engine migration v55', () => {
     ).toEqual(indexes)
     expect(getMigrationHistory(db).at(-1)).toMatchObject({
       version: SCHEMA_VERSION,
-      name: 'claude-workflow-runs',
+      name: 'wakeup-delivery-receipt',
     })
     const fresh = new Database(':memory:')
     initSchema(fresh)
@@ -3007,7 +3017,7 @@ describe('Mistral memory engine migration v55', () => {
     spy.mockRestore()
     expect(rows(db)).toEqual(before)
     expect(db.prepare('SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY name').all()).toEqual(schema)
-    expect(getPendingMigrations(db)).toEqual([55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71])
+    expect(getPendingMigrations(db)).toEqual([55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72])
     expect(db.pragma('foreign_key_check')).toEqual([])
     runMigrations(db)
     expect(getPendingMigrations(db)).toEqual([])
@@ -3522,6 +3532,29 @@ it('upgrades v70 with an empty workflow run history that cascades with its sessi
       VALUES ('r','w','s','toolu_1','running','now','now');
       DELETE FROM agent_sessions WHERE id='s'`)
     expect(db.prepare('SELECT count(*) AS n FROM workflow_runs').get()).toEqual({ n: 0 })
+  } finally {
+    db.close()
+  }
+})
+
+it('upgrades v71 preserving pending wakeups and their original and deferred deadlines', () => {
+  const db = new Database(':memory:')
+  try {
+    runMigrations(db)
+    const fresh = db.pragma('table_info(pending_wakeups)')
+    db.exec(`ALTER TABLE pending_wakeups DROP COLUMN delivered_at;
+      DELETE FROM schema_migrations WHERE version=72;
+      INSERT INTO workspaces(id,name,project_path,source_branch,working_branch,created_at,updated_at)
+      VALUES ('w','Existing','/repo','main','work','now','now');
+      INSERT INTO pending_wakeups(workspace_id,target_at,retry_at,prompt,reason,created_at,agent_session_id)
+      VALUES ('w','2026-01-02','2026-01-03','Keep me','CI','2026-01-01','session')`)
+    const previous = db.prepare('SELECT * FROM pending_wakeups').get() as object
+    expect(getPendingMigrations(db)).toEqual([72])
+    runMigrations(db)
+    expect(getMigrationHistory(db).at(-1)?.version).toBe(SCHEMA_VERSION)
+    migrations.find((migration) => migration.version === 72)!.migrate(db)
+    expect(db.pragma('table_info(pending_wakeups)')).toEqual(fresh)
+    expect(db.prepare('SELECT * FROM pending_wakeups').get()).toEqual({ ...previous, delivered_at: null })
   } finally {
     db.close()
   }

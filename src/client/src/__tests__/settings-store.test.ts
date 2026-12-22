@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useSettingsStore } from '../stores/settings'
@@ -27,6 +28,26 @@ describe('settings store', () => {
       expect(localStorage.getItem('kobo:showVerboseSystemMessages')).toBe('false')
     })
   })
+
+  it.each(['/repo/été', '/repo/工房 🧪'])(
+    'uses the server’s UTF-8 project key for saving and deleting %s',
+    async (path) => {
+      const fetch = vi
+        .fn()
+        .mockResolvedValueOnce(Response.json({ path }))
+        .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      vi.stubGlobal('fetch', fetch)
+      const store = useSettingsStore()
+      store.loaded = true
+      await store.upsertProject(path, {})
+      await store.deleteProject(path)
+
+      const url = `/api/settings/projects/${Buffer.from(path).toString('base64url')}`
+      expect(fetch).toHaveBeenNthCalledWith(1, url, expect.objectContaining({ method: 'PUT' }))
+      expect(fetch).toHaveBeenNthCalledWith(2, url, expect.objectContaining({ method: 'DELETE' }))
+      expect(store.projectPaths).toEqual([])
+    },
+  )
 
   describe('getters', () => {
     it('getProjectByPath returns matching project', () => {
@@ -136,6 +157,39 @@ describe('settings store', () => {
     expect(useSettingsStore().global.memoryMode).toBe('hybrid')
   })
 
+  it.each(['load', 'save'])('keeps a newer sprint event when a settings %s completes', async (action) => {
+    const store = useSettingsStore()
+    store.loaded = true
+    const global = { ...store.global, sprintsEnabled: true, editorCommand: 'vim' }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(Response.json(action === 'load' ? { global, projects: [] } : global)),
+    )
+    const pending = action === 'load' ? store.fetchSettings() : store.updateGlobal({ editorCommand: 'vim' })
+    store.setSprintsEnabled(false)
+    await pending
+    expect(store.global).toMatchObject({ sprintsEnabled: false, editorCommand: 'vim' })
+  })
+
+  it('keeps a saved sprint change when an earlier settings load finishes late', async () => {
+    const store = useSettingsStore()
+    store.loaded = true
+    const stale = Response.json({ global: store.global, projects: [] })
+    const pending = Promise.withResolvers<Response>()
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockReturnValueOnce(pending.promise)
+        .mockResolvedValueOnce(Response.json({ ...store.global, sprintsEnabled: false })),
+    )
+    const load = store.fetchSettings()
+    await store.updateGlobal({ sprintsEnabled: false })
+    pending.resolve(stale)
+    await load
+    expect(store.global.sprintsEnabled).toBe(false)
+  })
+
   it('keeps the .ai folder on purge by default, and keeps a loaded false', () => {
     const store = useSettingsStore()
     expect(store.global.keepAiFolderOnPurge).toBe(true)
@@ -236,6 +290,7 @@ describe('settings store', () => {
       expect(store.loadError).toBeNull()
       expect(store.loaded).toBe(true)
       expect(store.global.editorCommand).toBe('vim')
+      expect(store.global.sprintsEnabled).toBe(true)
     })
 
     it('surfaces the server message when saving fails', async () => {

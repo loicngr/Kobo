@@ -10,7 +10,12 @@ import * as agentManager from './agent/orchestrator.js'
 import { bindReviewSession, getFinalReviewSourceSession } from './auto-loop-final-review-service.js'
 import { canStartAutomatically } from './auto-loop-service.js'
 import { preflightMistralConfiguration } from './mistral-options-service.js'
-import { getParallelReview, registerParallelReview, setParallelReviewPhase } from './parallel-review-service.js'
+import {
+  getParallelReview,
+  getParallelReviewSourceConfiguration,
+  registerParallelReview,
+  setParallelReviewPhase,
+} from './parallel-review-service.js'
 import { beginReviewLaunch, finishReviewLaunch } from './review-launch-runtime.js'
 import { getReviewReturn, registerReviewReturn, restoreReviewConfiguration } from './review-return-service.js'
 import { getActiveReviewTemplate, renderReviewTemplate } from './review-template-service.js'
@@ -125,6 +130,12 @@ export async function startWorkspaceReview(
     const configuration = resolveConfiguration(workspace, body, internal?.autoLoopFinalReview)
     const nativeReview = configuration.engine === 'mistral-vibe'
     if (nativeReview && internal?.autoLoopFinalReview) configuration.agentPermissionMode = 'interactive'
+    // Native model discovery can outlive the session that requested the review.
+    const sourceSessionId = internal?.autoLoopFinalReview ? getFinalReviewSourceSession(id) : null
+    let originalSession = internal?.autoLoopFinalReview
+      ? workspaceService.listSessions(id).find((session) => session.id === sourceSessionId)
+      : workspaceService.getActiveSession(id)
+    const initialSessionId = originalSession?.id
     try {
       await preflightMistralConfiguration(configuration.engine, { workspaceId: id }, configuration)
     } catch (error) {
@@ -135,10 +146,6 @@ export async function startWorkspaceReview(
       throw new ReviewRequestError('Restore the workspace before starting a review', 409)
     if (getReviewReturn(id))
       throw new ReviewRequestError('A review with an automatic return is already in progress', 409)
-    const sourceSessionId = internal?.autoLoopFinalReview ? getFinalReviewSourceSession(id) : null
-    let originalSession = internal?.autoLoopFinalReview
-      ? workspaceService.listSessions(id).find((session) => session.id === sourceSessionId)
-      : workspaceService.getActiveSession(id)
     const changed = reviewConfigurationChanged(workspace, configuration)
     const differsFromSession =
       !!originalSession &&
@@ -153,9 +160,7 @@ export async function startWorkspaceReview(
       body.returnToSession === true
     if (
       body.returnToSession &&
-      (!originalSession ||
-        (!originalSession.engineSessionId && !agentManager.getAgentStatus(id)) ||
-        (originalSession.engine && originalSession.engine !== workspace.engine))
+      (!originalSession || (!originalSession.engineSessionId && !agentManager.getAgentStatus(id)))
     )
       throw new ReviewRequestError(
         'The current session cannot be resumed; start it before requesting an automatic return',
@@ -197,16 +202,6 @@ export async function startWorkspaceReview(
       baseCommit,
       additionalInstructions: (body.additionalInstructions ?? '').trim(),
     })
-    // The return fires only when the review session ends by itself: a reviewer
-    // that starts fixing, or waits on a question, never hands back.
-    if (nativeReview)
-      rendered +=
-        '\n\nThis is a report-only review under native Vibe permissions, without guaranteed filesystem read-only enforcement. These rules override any template or skill suggesting fixes: do not modify, create or delete files, commit, push, or mutate tasks, workspace state or memory. Report findings and recommended fixes only. Respect native approval requests; never bypass or auto-approve them. If approval is required, wait for the user. Finish with a standalone report including severity, file/line references and remaining uncertainty.'
-    else if (body.returnToSession)
-      rendered +=
-        '\n\nThis is a read-only review session; these rules override any template instruction or skill that suggests fixing issues. Do not modify, create or delete files, and do not commit or push: the original agent session applies the fixes. Running read-only checks such as tests or linters is fine. Do not ask the user questions or wait for input: note any decision that needs the user in your summary instead.' +
-        '\n\nFinish with a standalone summary of your review findings, including severity, file/line references, recommended fixes and any remaining uncertainty. This final message will be handed back to the original agent session. Do not rely on earlier messages to explain your findings.'
-
     assertWorkspaceLifecycleAvailable(id)
     if (launch.cancelled) throw new ReviewRequestError('Review launch was cancelled', 409)
     const current = workspaceService.getWorkspace(id)
@@ -214,28 +209,48 @@ export async function startWorkspaceReview(
       throw new ReviewRequestError('The workspace is no longer available for a review', 409)
     if (reviewConfigurationChanged(current, workspace))
       throw new ReviewRequestError('The workspace configuration changed; reopen the review dialog', 409)
-    if (
-      body.returnToSession &&
-      (internal?.autoLoopFinalReview ? getFinalReviewSourceSession(id) : workspaceService.getActiveSession(id)?.id) !==
-        originalSession?.id
-    )
-      throw new ReviewRequestError('The current session changed; reopen the review dialog', 409)
-    if (internal?.autoLoopFinalReview && (!current.autoLoop || internal.shouldLaunch?.() === false))
-      throw new ReviewRequestError('Final review was cancelled before launch', 409)
     const primaryStatus = agentManager.getAgentStatus(id)
     if (primaryStatus === 'stopping') throw new ReviewRequestError('The primary agent is still stopping', 409)
     const parallel = !internal?.autoLoopFinalReview && primaryStatus === 'running'
+    if (!internal?.autoLoopFinalReview && (parallel || body.returnToSession))
+      originalSession = workspaceService.getActiveSession(id)
+    if (
+      (body.returnToSession ?? parallel) &&
+      (internal?.autoLoopFinalReview ? getFinalReviewSourceSession(id) : originalSession?.id) !== initialSessionId
+    )
+      throw new ReviewRequestError('The current session changed; reopen the review dialog', 409)
+    // A resumed primary can still be using the original engine of an earlier parallel review.
+    const differentEngine = !!originalSession?.engine && originalSession.engine !== workspace.engine
+    const capturedSource =
+      parallel && differentEngine
+        ? getParallelReviewSourceConfiguration(id, originalSession?.id, workspace.engine)
+        : null
+    const compatible = !differentEngine || capturedSource?.engine === originalSession?.engine
+    if (body.returnToSession && !compatible)
+      throw new ReviewRequestError('The current session cannot be resumed with the workspace engine', 400)
+    const returnToSession = body.returnToSession ?? (parallel && compatible)
+    if (internal?.autoLoopFinalReview && (!current.autoLoop || internal.shouldLaunch?.() === false))
+      throw new ReviewRequestError('Final review was cancelled before launch', 409)
     if (!parallel && current.status === 'compacting') throw new ReviewRequestError('The workspace is compacting', 409)
     const pendingParallel = getParallelReview(id)
     if (pendingParallel && !['completed', 'interrupted'].includes(pendingParallel.phase)) {
       if (internal?.autoLoopFinalReview) throw new ReviewAdmissionDeferred()
       throw new ReviewRequestError('A parallel review or its return is already in progress', 409)
     }
+    // The return fires only when the review session ends by itself: a reviewer
+    // that starts fixing, or waits on a question, never hands back.
+    if (nativeReview)
+      rendered +=
+        '\n\nThis is a report-only review under native Vibe permissions, without guaranteed filesystem read-only enforcement. These rules override any template or skill suggesting fixes: do not modify, create or delete files, commit, push, or mutate tasks, workspace state or memory. Report findings and recommended fixes only. Respect native approval requests; never bypass or auto-approve them. If approval is required, wait for the user. Finish with a standalone report including severity, file/line references and remaining uncertainty.'
+    else if (returnToSession)
+      rendered +=
+        '\n\nThis is a read-only review session; these rules override any template instruction or skill that suggests fixing issues. Do not modify, create or delete files, and do not commit or push: the original agent session applies the fixes. Running read-only checks such as tests or linters is fine. Do not ask the user questions or wait for input: note any decision that needs the user in your summary instead.' +
+        '\n\nFinish with a standalone summary of your review findings, including severity, file/line references, recommended fixes and any remaining uncertainty. This final message will be handed back to the original agent session. Do not rely on earlier messages to explain your findings.'
+
     let emitSessionId: string
     if (parallel) {
       if (!nativeReview) configuration.agentPermissionMode = 'plan'
       newSession = true
-      originalSession = workspaceService.getActiveSession(id)
       if (!originalSession) throw new ReviewRequestError('The primary session is unavailable', 409)
       rendered +=
         '\n\nThis report-only review reads the live worktree concurrently with the primary agent. Files may change while you review them; explicitly mention this uncertainty in your final report. Do not modify, create or delete files, commit, push, or mutate tasks, workspace state or memory. Finish with a standalone findings report.'
@@ -243,16 +258,19 @@ export async function startWorkspaceReview(
       registerParallelReview(id, {
         reviewSessionId: reviewer.id,
         originalSessionId: originalSession.id,
-        returnToSession: body.returnToSession === true,
-        original: {
-          engine: originalSession.engine ?? workspace.engine,
-          model:
-            workspace.engine === 'mistral-vibe' && workspace.model === 'auto'
-              ? 'auto'
-              : (originalSession.model ?? workspace.model),
-          reasoningEffort: workspace.reasoningEffort,
-          agentPermissionMode: workspace.agentPermissionMode,
-        },
+        returnToSession,
+        original:
+          compatible && capturedSource
+            ? capturedSource
+            : {
+                engine: originalSession.engine ?? workspace.engine,
+                model:
+                  workspace.engine === 'mistral-vibe' && workspace.model === 'auto'
+                    ? 'auto'
+                    : (originalSession.model ?? workspace.model),
+                reasoningEffort: workspace.reasoningEffort,
+                agentPermissionMode: workspace.agentPermissionMode,
+              },
       })
       try {
         emitSessionId = agentManager.startAgent(
@@ -286,7 +304,7 @@ export async function startWorkspaceReview(
       let pendingSessionId: string | undefined
       let reviewLaunch: { mcpEnv: Record<string, string>; promptSuffix: string } | null = null
       try {
-        if (body.returnToSession && originalSession) {
+        if (returnToSession && originalSession) {
           pendingSessionId = workspaceService.createIdleSession(id).id
           registerReviewReturn({
             workspaceId: id,

@@ -2,6 +2,7 @@ import { execFile as execFileCb, execFileSync, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
 import { nanoid } from 'nanoid'
 import type { AutoLoopReviewConfiguration } from '../../shared/auto-loop-review.js'
+import { assertWakeupPrompt, WakeupPromptError } from '../../shared/auto-loop-types.js'
 import { codexEffortAllowed } from '../../shared/codex-models.js'
 import { isMergeMethod } from '../../shared/forge-merge.js'
 import { FRESH_MODEL_BY_ENGINE } from '../../shared/models.js'
@@ -58,6 +59,7 @@ import { getDb } from '../db/index.js'
 import { migrationGuard } from '../middleware/migration-guard.js'
 import { workspaceCreationMaintenance } from '../middleware/workspace-creation-maintenance.js'
 import { assertEngineConfigurationSupported } from '../services/agent/engines/configuration.js'
+import { NOT_ENOUGH_MESSAGES_TO_COMPACT } from '../services/agent/engines/context-usage.js'
 import { listEngines } from '../services/agent/engines/registry.js'
 import * as agentManager from '../services/agent/orchestrator.js'
 import * as archiveScriptService from '../services/archive-script-service.js'
@@ -563,6 +565,7 @@ app.patch('/:id/sprint', migrationGuard, async (c) => {
     return c.json({ workspace: await sprintService.assignSprint(c.req.param('id'), body.sprintId) })
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Invalid request'
+    if (err instanceof sprintService.SprintsDisabledError) return c.json({ error: message }, 403)
     return c.json(
       { error: message },
       err instanceof WorkspaceLifecycleBusyError ? 409 : message.endsWith('not found') ? 404 : 400,
@@ -721,10 +724,11 @@ app.post('/', workspaceCreationMaintenance, migrationGuard, creationBodyLimit, a
   let setupScriptConfigured = false
   try {
     const { body, attachments } = await readWorkspaceCreationRequest<CreateWorkspaceBody>(c.req.raw)
-    if (body.sprintId !== undefined) {
+    if (body.sprintId != null) {
       try {
         sprintService.requireSprint(body.sprintId)
       } catch (err) {
+        if (err instanceof sprintService.SprintsDisabledError) return c.json({ error: err.message }, 403)
         return c.json({ error: err instanceof Error ? err.message : 'Invalid sprint' }, 400)
       }
     }
@@ -1953,6 +1957,7 @@ Once the brainstorming + planning steps above are complete and you have a saved 
       return c.json({ error: failure, step: currentStep, rollback: { done: true, warnings: rollbackWarnings } }, 500)
     }
     emitCreateFailed(creationId, currentStep, message)
+    if (err instanceof sprintService.SprintsDisabledError) return c.json({ error: message, step: currentStep }, 403)
     return c.json({ error: message, step: currentStep }, err instanceof AttachmentRequestError ? 400 : 500)
   } finally {
     creationReservation?.release()
@@ -2384,7 +2389,7 @@ app.delete('/:id/quota-backoff', (c) => {
     const id = c.req.param('id')
     const ws = workspaceService.getWorkspace(id)
     if (!ws) return c.json({ error: `Workspace '${id}' not found` }, 404)
-    quotaBackoffService.cancel(id, 'user')
+    quotaBackoffService.cancel(id, 'user', ws.status === 'quota' && ws.autoLoop)
     return new Response(null, { status: 204 })
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
@@ -2406,9 +2411,7 @@ app.post('/:id/pending-wakeup', async (c) => {
     if (typeof delaySeconds !== 'number' || !Number.isFinite(delaySeconds) || delaySeconds <= 0) {
       return c.json({ error: 'delaySeconds must be a positive number' }, 400)
     }
-    if (typeof prompt !== 'string' || prompt.trim().length === 0) {
-      return c.json({ error: 'prompt is required' }, 400)
-    }
+    assertWakeupPrompt(prompt)
     if (reason !== undefined && typeof reason !== 'string') {
       return c.json({ error: 'reason must be a string when provided' }, 400)
     }
@@ -2430,7 +2433,7 @@ app.post('/:id/pending-wakeup', async (c) => {
     return c.json({ ok: true, pending })
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
-    return c.json({ error: message }, workspaceErrorStatus(err))
+    return c.json({ error: message }, err instanceof WakeupPromptError ? 400 : workspaceErrorStatus(err))
   }
 })
 
@@ -2472,6 +2475,7 @@ app.post('/:id/sessions/:sessionId/compact', migrationGuard, async (c) => {
     const message = err instanceof Error ? err.message : String(err)
     if (err instanceof agentManager.SessionCompactionError)
       return c.json({ error: message, ...(err.code && { code: err.code }) }, err.status)
+    if (message === NOT_ENOUGH_MESSAGES_TO_COMPACT) return c.json({ error: message, code: 'context-too-short' }, 409)
     return c.json({ error: message }, workspaceErrorStatus(err))
   }
 })

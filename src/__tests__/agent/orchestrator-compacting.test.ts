@@ -145,6 +145,24 @@ describe('workspace compaction lifecycle', () => {
     expect(f.orch.agentCountForUpdate()).toBe(0)
   })
 
+  it('reports an insufficient Claude history as a recoverable conflict after release', async () => {
+    const f = await fixture()
+    const sessionId = f.orch.getActiveSessionId(f.ws.id)!
+    f.emit({ kind: 'session:started', engineSessionId: 'original-native-id' })
+    f.emit({ kind: 'session:ended', reason: 'completed', exitCode: 0 })
+    await vi.waitFor(() => expect(f.orch.hasController(f.ws.id)).toBe(false))
+    const { default: routes } = await import('../../server/routes/workspaces.js')
+    const request = routes.request(`/${f.ws.id}/sessions/${sessionId}/compact`, { method: 'POST' })
+    await vi.waitFor(() => expect(f.starts.at(-1)?.compactOnly).toBe(true))
+    f.emit({ kind: 'error', category: 'other', message: 'Not enough messages to compact.' })
+    f.emit({ kind: 'session:ended', reason: 'completed', exitCode: 0 })
+    const response = await request
+    expect(response.status).toBe(409)
+    expect(await response.json()).toMatchObject({ code: 'context-too-short' })
+    expect(f.status()).toBe('completed')
+    expect(f.orch.agentCountForUpdate()).toBe(0)
+  })
+
   it('refuses to report success without a native compaction boundary and releases the worktree on closure', async () => {
     const f = await fixture()
     const sessionId = f.orch.getActiveSessionId(f.ws.id)!

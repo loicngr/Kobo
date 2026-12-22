@@ -154,6 +154,30 @@ describe('orchestrator — ScheduleWakeup detection in handleEvent', () => {
     },
   )
 
+  it('reports a rejected native wakeup without interrupting event routing or claiming success', async () => {
+    const wakeup = await import('../server/services/wakeup-service.js')
+    const orch = await import('../server/services/agent/orchestrator.js')
+    const { routeEvent } = await import('../server/services/agent/event-router.js')
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      orch.__test__.handleEvent(wsId, 'session-1', {
+        kind: 'tool:call',
+        messageId: 'm1',
+        toolCallId: 'c1',
+        name: 'ScheduleWakeup',
+        input: { delaySeconds: 60, prompt: 'x'.repeat(100_001) },
+      })
+      expect(routeEvent).toHaveBeenCalledOnce()
+      expect(error).toHaveBeenCalledWith(expect.stringContaining('ScheduleWakeup'), expect.any(Error))
+      expect(warn).not.toHaveBeenCalled()
+      expect(wakeup.getPending(wsId)).toBeNull()
+    } finally {
+      warn.mockRestore()
+      error.mockRestore()
+    }
+  })
+
   it('invokes wakeupService.schedule on tool:call ScheduleWakeup with valid input', async () => {
     const wakeup = await import('../server/services/wakeup-service.js')
     const scheduleSpy = vi.spyOn(wakeup, 'schedule').mockReturnValue({ targetAt: '2026-10-01T12:00:00.000Z' })

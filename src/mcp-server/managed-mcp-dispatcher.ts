@@ -1,6 +1,8 @@
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 import type Database from 'better-sqlite3'
-import { executeSprintTool } from '../server/services/sprint-mcp-service.js'
+import { executeSprintTool, filterSprintTools } from '../server/services/sprint-mcp-service.js'
+import { assertSprintsEnabled } from '../server/services/sprint-service.js'
+import { assertWakeupPrompt, MAX_AUTO_LOOP_MESSAGE_LENGTH } from '../shared/auto-loop-types.js'
 import { INTERNAL_START_CODE_REVIEW_TOOL, START_CODE_REVIEW_TOOL } from '../shared/code-review-tools.js'
 import { EXTERNAL_MEMORY_TOOL_DEFINITIONS, isMemoryToolName, MEMORY_TOOL_DEFINITIONS } from '../shared/memory-tools.js'
 import { INTERNAL_PROGRESS_BAR_TOOLS, isProgressBarTool, PROGRESS_BAR_TOOLS } from '../shared/progress-bar-tools.js'
@@ -595,6 +597,7 @@ export function createManagedMcpDispatcher(context: ManagedMcpContext) {
           },
           prompt: {
             type: 'string',
+            maxLength: MAX_AUTO_LOOP_MESSAGE_LENGTH,
             description: 'Prompt sent to the agent when the wakeup fires.',
           },
           reason: {
@@ -708,7 +711,7 @@ export function createManagedMcpDispatcher(context: ManagedMcpContext) {
           ),
         ]
       : GLOBAL_TOOLS
-    return tools.filter((tool) =>
+    return filterSprintTools(tools).filter((tool) =>
       handoffId && handoffToken
         ? tool.name === 'submit_session_handoff' ||
           tool.annotations?.readOnlyHint === true ||
@@ -1111,9 +1114,7 @@ export function createManagedMcpDispatcher(context: ManagedMcpContext) {
         if (typeof delaySeconds !== 'number' || !Number.isFinite(delaySeconds) || delaySeconds <= 0) {
           return fail('delaySeconds must be a positive number')
         }
-        if (typeof prompt !== 'string' || prompt.trim().length === 0) {
-          return fail('prompt is required')
-        }
+        assertWakeupPrompt(prompt)
         const reason = a.reason
         if (reason !== undefined && typeof reason !== 'string') {
           return fail('reason must be a string when provided')
@@ -1151,6 +1152,7 @@ export function createManagedMcpDispatcher(context: ManagedMcpContext) {
       }
 
       if (name === 'list_workspaces') {
+        if (a.sprint_id !== undefined) assertSprintsEnabled()
         const parentWorkspaceId = a.parent_workspace_id
         if (
           parentWorkspaceId !== undefined &&

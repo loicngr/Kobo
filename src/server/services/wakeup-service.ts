@@ -1,3 +1,4 @@
+import { assertWakeupPrompt } from '../../shared/auto-loop-types.js'
 import { getDb } from '../db/index.js'
 import { slugifyProjectName } from '../utils/project-slug.js'
 import { isWorkspaceLifecycleBusy } from '../utils/workspace-lifecycle-guard.js'
@@ -21,6 +22,7 @@ interface PendingWakeupRow {
   reason: string | null
   created_at: string
   agent_session_id: string | null
+  delivered_at: string | null
 }
 
 const MIN_DELAY_SECONDS = 60
@@ -60,33 +62,92 @@ function clamp(n: number, lo: number, hi: number): number {
 }
 
 function rowToPending(row: PendingWakeupRow | undefined): PendingWakeup | null {
-  if (!row) return null
+  if (!row || row.delivered_at !== null) return null
   return { targetAt: row.target_at, reason: row.reason ?? undefined }
 }
 
 /**
- * How many times a wakeup may be re-armed after `startAgent` failed before we
- * conclude the failure is permanent. `startAgent` throws for good on an
- * archived or purged workspace, and on a session id that no longer resolves;
- * without a bound that is a 15 s loop writing to SQLite forever. Deferring
+ * Bound retries when starting an agent or queueing an instruction throws.
+ * The failure may be permanent, e.g. a session id no longer resolves. Deferring
  * because a session is *running* is a different case and stays unbounded — the
  * wakeup is meant to land once that session ends, however long it takes.
  */
 const MAX_FAILED_RETRIES = 5
 
-/** Consecutive `startAgent` failures per workspace. In memory on purpose: a
+/** Consecutive delivery failures per workspace. In memory on purpose: a
  *  restart is a legitimate fresh attempt. */
 const failedRetries = new Map<string, number>()
 
 /** Keep a claimed wakeup durable while the session is still unavailable. */
 function defer(workspaceId: string, row: PendingWakeupRow): void {
   const targetAt = new Date(Date.now() + ACTIVE_SESSION_RETRY_MS).toISOString()
-  getDb().prepare('UPDATE pending_wakeups SET retry_at = ? WHERE workspace_id = ?').run(targetAt, workspaceId)
+  try {
+    getDb().prepare('UPDATE pending_wakeups SET retry_at = ? WHERE workspace_id = ?').run(targetAt, workspaceId)
+  } catch (err) {
+    console.error(`[wakeup-service] persisting retry for '${workspaceId}' failed:`, err)
+  }
 
   const timeout = setTimeout(() => fire(workspaceId), ACTIVE_SESSION_RETRY_MS)
   timeout.unref?.()
   timers.set(workspaceId, timeout)
   emitEphemeral(workspaceId, 'wakeup:scheduled', { targetAt: row.target_at, reason: row.reason ?? undefined })
+}
+
+function retryFailedDelivery(db: ReturnType<typeof getDb>, row: PendingWakeupRow, err: unknown): void {
+  const workspaceId = row.workspace_id
+  if (suspended || timers.has(workspaceId)) return
+  const message = err instanceof Error ? err.message : String(err)
+  console.error(`[wakeup-service] delivery failed for '${workspaceId}':`, message)
+  const attempts = (failedRetries.get(workspaceId) ?? 0) + 1
+  if (attempts > MAX_FAILED_RETRIES) {
+    failedRetries.delete(workspaceId)
+    db.prepare('DELETE FROM pending_wakeups WHERE workspace_id = ? AND created_at = ?').run(workspaceId, row.created_at)
+    console.error(`[wakeup-service] giving up on the wakeup for '${workspaceId}' after ${attempts} failed attempts`)
+    emitEphemeral(workspaceId, 'wakeup:skipped', { reason: message })
+    return
+  }
+  failedRetries.set(workspaceId, attempts)
+  defer(workspaceId, row)
+}
+
+/** Commit acceptance separately so a failed DELETE cannot replay it on restart. */
+function finishDelivery(db: ReturnType<typeof getDb>, row: PendingWakeupRow): void {
+  const { workspace_id: workspaceId, created_at: createdAt } = row
+  if (!db.open || timers.has(workspaceId)) return
+  const firstDelivery = row.delivered_at === null
+  if (firstDelivery) {
+    const deliveredAt = new Date().toISOString()
+    try {
+      const result = db
+        .prepare('UPDATE pending_wakeups SET delivered_at = ? WHERE workspace_id = ? AND created_at = ?')
+        .run(deliveredAt, workspaceId, createdAt)
+      if (!result.changes) return
+      row.delivered_at = deliveredAt
+    } catch (err) {
+      // Deleting this exact wakeup can still succeed even if its receipt was rejected.
+      console.error(`[wakeup-service] recording delivery for '${workspaceId}' failed:`, err)
+    }
+  }
+  try {
+    const result = db
+      .prepare('DELETE FROM pending_wakeups WHERE workspace_id = ? AND created_at = ?')
+      .run(workspaceId, createdAt)
+    if (!result.changes) return
+  } catch (err) {
+    console.error(`[wakeup-service] cleanup for '${workspaceId}' failed:`, err)
+    if (suspended) return
+    const timeout = setTimeout(() => {
+      timers.delete(workspaceId)
+      finishDelivery(db, row)
+    }, ACTIVE_SESSION_RETRY_MS)
+    timeout.unref?.()
+    timers.set(workspaceId, timeout)
+    if (row.delivered_at === null) return
+  }
+  if (firstDelivery) {
+    failedRetries.delete(workspaceId)
+    emitEphemeral(workspaceId, 'wakeup:fired', {})
+  }
 }
 
 /** Schedule a wakeup for the given workspace. Replaces any existing pending wakeup. */
@@ -97,6 +158,7 @@ export function schedule(
   reason: string | undefined,
   agentSessionId?: string,
 ): PendingWakeup {
+  assertWakeupPrompt(prompt)
   const clampedSeconds = clamp(Math.floor(delaySeconds), MIN_DELAY_SECONDS, MAX_DELAY_SECONDS)
   const effectivePrompt = prompt === AUTONOMOUS_LOOP_SENTINEL ? AUTONOMOUS_LOOP_FALLBACK_PROMPT : prompt
   const targetAtIso = new Date(Date.now() + clampedSeconds * 1000).toISOString()
@@ -151,23 +213,19 @@ export function cancel(
   workspaceId: string,
   reason: 'user-message' | 'stopped' | 'archived' | 'deleted' | 'manual',
 ): void {
+  let cancelled = false
   try {
-    const existing = timers.get(workspaceId)
-    if (existing) {
-      clearTimeout(existing)
-      timers.delete(workspaceId)
-    }
-    failedRetries.delete(workspaceId)
-
-    const db = getDb()
-    const result = db.prepare('DELETE FROM pending_wakeups WHERE workspace_id = ?').run(workspaceId)
-
-    if (result.changes > 0) {
-      emitEphemeral(workspaceId, 'wakeup:cancelled', { reason })
-    }
+    cancelled = getDb().prepare('DELETE FROM pending_wakeups WHERE workspace_id = ?').run(workspaceId).changes > 0
   } catch (err) {
+    // A manual cancellation needs a durable receipt. Lifecycle stops still clear the live timer.
+    if (reason === 'manual') throw err
     console.error('[wakeup-service] cancel failed:', err)
   }
+  const existing = timers.get(workspaceId)
+  if (existing) clearTimeout(existing)
+  timers.delete(workspaceId)
+  failedRetries.delete(workspaceId)
+  if (cancelled) emitEphemeral(workspaceId, 'wakeup:cancelled', { reason })
 }
 
 /** Return the current pending wakeup for a workspace, or null if none. */
@@ -205,6 +263,10 @@ export function rehydrate(): void {
 
     for (const row of rows) {
       try {
+        if (row.delivered_at !== null) {
+          finishDelivery(db, row)
+          continue
+        }
         const target = new Date(row.retry_at ?? row.target_at).getTime()
         const delay = target - now
 
@@ -253,13 +315,18 @@ function fire(workspaceId: string): void {
     timers.delete(workspaceId)
 
     if (!row) return
+    if (row.delivered_at !== null) {
+      finishDelivery(db, row)
+      return
+    }
 
     if (isWorkspaceLifecycleBusy(workspaceId)) {
       defer(workspaceId, row)
       return
     }
 
-    if (orchestrator.hasController(workspaceId)) {
+    const active = orchestrator.hasController(workspaceId)
+    if (active && row.agent_session_id !== null) {
       // Claude can keep the stream open after a result while a background
       // task runs. Waiting for that controller to disappear deadlocks a
       // scheduled check on the very work it is meant to inspect.
@@ -273,19 +340,14 @@ function fire(workspaceId: string): void {
           .prepare('SELECT 1 FROM pending_wakeups WHERE workspace_id = ? AND created_at = ?')
           .get(workspaceId, row.created_at)
       orchestrator
-        .deliverWakeupToActiveSession(workspaceId, row.prompt, row.agent_session_id ?? undefined)
+        .deliverWakeupToActiveSession(workspaceId, row.prompt, row.agent_session_id)
         .catch((err) => {
           console.error(`[wakeup-service] delivery to active session failed for '${workspaceId}':`, err)
           return false
         })
         .then((delivered) => {
-          if (!stillThisWakeup()) return
-          if (!delivered) return defer(workspaceId, row)
-          failedRetries.delete(workspaceId)
-          getDb()
-            .prepare('DELETE FROM pending_wakeups WHERE workspace_id = ? AND created_at = ?')
-            .run(workspaceId, row.created_at)
-          emitEphemeral(workspaceId, 'wakeup:fired', {})
+          if (delivered) return finishDelivery(db, row)
+          if (stillThisWakeup()) defer(workspaceId, row)
         })
         .catch((err) => console.error('[wakeup-service] fire failed:', err))
       return
@@ -313,18 +375,26 @@ function fire(workspaceId: string): void {
       return
     }
 
-    if (wsRow.auto_loop !== 1 && !autoLoopService.canStartAutomatically(workspaceId)) {
+    // A continuous loop can always have a controller. Queue fresh wakeups for its next iteration.
+    if (wsRow.auto_loop !== 1 && (active || !autoLoopService.canStartAutomatically(workspaceId))) {
       defer(workspaceId, row)
       return
     }
     if (wsRow.auto_loop === 1) {
-      if (!autoLoopService.queueInstruction(workspaceId, row.prompt, `wakeup:${row.created_at}`)) {
-        defer(workspaceId, row)
+      let queued: boolean
+      try {
+        queued = autoLoopService.queueInstruction(
+          workspaceId,
+          row.prompt,
+          `wakeup:${row.created_at}`,
+          row.agent_session_id === null ? { kind: 'wakeup', mode: 'fresh' } : undefined,
+        )
+      } catch (err) {
+        retryFailedDelivery(db, row, err)
         return
       }
-      failedRetries.delete(workspaceId)
-      db.prepare('DELETE FROM pending_wakeups WHERE workspace_id = ?').run(workspaceId)
-      emitEphemeral(workspaceId, 'wakeup:fired', {})
+      if (queued) finishDelivery(db, row)
+      else defer(workspaceId, row)
       return
     }
 
@@ -347,30 +417,16 @@ function fire(workspaceId: string): void {
         worktreePath,
         row.prompt,
         wsRow.model,
-        true,
+        row.agent_session_id !== null,
         agentPermissionMode,
         row.agent_session_id ?? undefined,
         wsRow.reasoning_effort,
       )
-      failedRetries.delete(workspaceId)
-      db.prepare('DELETE FROM pending_wakeups WHERE workspace_id = ?').run(workspaceId)
-      emitEphemeral(workspaceId, 'wakeup:fired', {})
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err)
-      console.error(`[wakeup-service] startAgent at fire time failed for '${workspaceId}':`, message)
-      const attempts = (failedRetries.get(workspaceId) ?? 0) + 1
-      if (attempts > MAX_FAILED_RETRIES) {
-        failedRetries.delete(workspaceId)
-        db.prepare('DELETE FROM pending_wakeups WHERE workspace_id = ?').run(workspaceId)
-        console.error(
-          `[wakeup-service] giving up on the wakeup for '${workspaceId}' after ${MAX_FAILED_RETRIES} failed attempts`,
-        )
-        emitEphemeral(workspaceId, 'wakeup:skipped', { reason: message })
-        return
-      }
-      failedRetries.set(workspaceId, attempts)
-      defer(workspaceId, row)
+      retryFailedDelivery(db, row, err)
+      return
     }
+    finishDelivery(db, row)
   } catch (err) {
     console.error('[wakeup-service] fire failed:', err)
     timers.delete(workspaceId)

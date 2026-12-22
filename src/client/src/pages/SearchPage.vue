@@ -65,25 +65,26 @@
     </div>
 
     <div v-else-if="store.results.length > 0" class="search-results">
-      <div
+      <button
         v-for="(r, idx) in store.results"
         :key="`${r.workspaceId}-${r.timestamp}-${idx}`"
-        class="search-result q-pa-sm q-mb-sm cursor-pointer"
+        type="button"
+        class="search-result full-width text-left q-pa-sm q-mb-sm cursor-pointer"
         @click="openResult(r)"
       >
-        <div class="row items-center q-mb-xs text-caption">
+        <span class="row items-center q-mb-xs text-caption">
           <span class="text-kobo-2 text-weight-medium">{{ r.workspaceName }}</span>
-          <q-badge v-if="r.archived" color="kobo-3" class="q-ml-xs" :label="$t('common.archive')" />
+          <q-badge v-if="r.archived" color="kobo-3" text-color="kobo-ink" class="q-ml-xs" :label="$t('common.archive')" />
           <q-space />
           <q-badge
-            :color="r.type === 'user:message' ? 'blue-grey-7' : 'primary'"
+            :color="r.type === 'user:message' ? 'blue-grey-7' : 'kobo-accent-hover'"
             class="q-mr-sm"
             :label="typeLabel(r.type)"
           />
           <span class="text-kobo-3">{{ timeAgo(r.timestamp) }}</span>
-        </div>
-        <div class="search-snippet text-body2 text-kobo-2">{{ r.snippet }}</div>
-      </div>
+        </span>
+        <span class="search-snippet text-body2 text-kobo-2">{{ r.snippet }}</span>
+      </button>
     </div>
   </q-page>
 </template>
@@ -161,7 +162,7 @@ function typeLabel(type: string): string {
   border-radius: 6px;
   transition: border-color 120ms;
 
-  &:hover {
+  &:hover, &:focus-visible {
     border-color: var(--kobo-accent);
   }
 }

@@ -19,6 +19,7 @@ import {
   createInternalMcpCapability,
   revokeInternalMcpCapability,
 } from '../server/services/internal-mcp-capability-service.js'
+import { _setSettingsPath } from '../server/services/settings-service.js'
 import * as websocket from '../server/services/websocket-service.js'
 import { getWorkspace, setWorkspaceTags } from '../server/services/workspace-service.js'
 
@@ -32,6 +33,7 @@ beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), 'kobo-mcp-tags-'))
   previousHome = process.env.KOBO_HOME
   process.env.KOBO_HOME = directory
+  _setSettingsPath(join(directory, 'settings.json'))
   runMigrations(getDb(join(directory, 'test.db')))
   getDb()
     .prepare(

@@ -105,6 +105,19 @@ describe('GET /api/health/report — active state', () => {
     expect(body.active.devServersRunning).toEqual([])
   })
 
+  it('omits delivered wakeups awaiting cleanup from the active report', async () => {
+    const { createWorkspace } = await import('../server/services/workspace-service.js')
+    const { getDb } = await import('../server/db/index.js')
+    const { id } = createWorkspace({ name: 'A', projectPath: '/tmp/p', sourceBranch: 'main', workingBranch: 'a' })
+    const db = getDb()
+    db.prepare(`INSERT INTO pending_wakeups (workspace_id, target_at, prompt, created_at)
+      VALUES (?, CURRENT_TIMESTAMP, 'check', CURRENT_TIMESTAMP)`).run(id)
+    const active = async () => (await (await app.request('/api/health/report')).json()).active.pendingWakeups
+    expect(await active()).toMatchObject([{ workspaceId: id }])
+    db.prepare('UPDATE pending_wakeups SET delivered_at = CURRENT_TIMESTAMP WHERE workspace_id = ?').run(id)
+    expect(await active()).toEqual([])
+  })
+
   it('lists pending quota backoffs joined with workspace name, ordered by target_at', async () => {
     const { createWorkspace } = await import('../server/services/workspace-service.js')
     const w1 = createWorkspace({

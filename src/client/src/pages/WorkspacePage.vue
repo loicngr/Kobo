@@ -9,6 +9,8 @@
         round
         size="sm"
         :icon="layout.leftDrawerOpen ? 'menu_open' : 'menu'"
+        :aria-label="$t('layout.toggleWorkspaces')"
+        :aria-expanded="layout.leftDrawerOpen"
         class="q-mr-sm"
         @click="layout.toggleLeft()"
       >
@@ -32,10 +34,11 @@
           </q-list></q-menu>
         </q-btn>
         <q-badge :label="workspaceStatusLabel(selectedWs.id, selectedWs.status)"
-          :color="workspaceStatusColor(selectedWs.id, selectedWs.status)"
+          :color="statusColor"
+          :text-color="statusColor === 'kobo-3' || statusColor === 'amber-9' ? 'kobo-ink' : 'white'"
           data-tour="ws-status" class="wp-status q-ml-sm" />
         <q-badge v-if="toolbarActiveSessionModelLabel !== null && !isMobile"
-          color="primary" text-color="white" class="wp-active-model q-ml-sm">
+          color="kobo-accent-hover" text-color="white" class="wp-active-model q-ml-sm">
           <span class="ellipsis">{{ $t('workspacePage.activeSessionModel', { model: toolbarActiveSessionModelLabel }) }}</span>
           <q-tooltip>{{ $t('workspacePage.activeSessionModelTooltip') }}</q-tooltip>
         </q-badge>
@@ -242,7 +245,8 @@
 
     <!-- Activity Feed with Suspense -->
     <Suspense v-if="selectedId">
-      <ActivityFeed class="col" style="min-height: 0;" :workspace-id="selectedId" />
+      <ActivityFeed class="col" style="min-height: 0;" :workspace-id="selectedId"
+        :focus-event-id="focusEventId" @focus-consumed="clearHistoryFocus" />
       <template #fallback>
         <div class="col column items-center justify-center">
           <q-spinner-dots size="40px" color="primary" />
@@ -351,13 +355,14 @@ import { PERMISSION_MODES_BY_ENGINE } from 'src/constants/permissionModes'
 import { useDevServerStore } from 'src/stores/dev-server'
 import { useLayoutStore } from 'src/stores/layout'
 import { useParallelReviewStore } from 'src/stores/parallel-review'
+import { useSprintStore } from 'src/stores/sprints'
 import type { AgentSession } from 'src/stores/workspace'
 import { useWorkspaceStore, WorkspaceActionError } from 'src/stores/workspace'
 import { copyToClipboard } from 'src/utils/clipboard'
 import { isTypingTarget, type PaletteEntry, rankCommands } from 'src/utils/command-palette'
 import { useTimeAgo } from 'src/utils/formatters'
 import { isWorkspacePane } from 'src/utils/split-workspace'
-import { markInternalSprintTarget } from 'src/utils/sprint-navigation'
+import { markInternalSprintTarget, workspaceNavigationPending } from 'src/utils/sprint-navigation'
 import { getWhipRunningSessionId } from 'src/utils/whip-session'
 import { workspacePageStyle } from 'src/utils/workspace-page-layout'
 import { isBusyStatus, workspaceStatusKey } from 'src/utils/workspace-status'
@@ -395,6 +400,7 @@ import WorktreeKeptAiNotice from 'src/components/WorktreeKeptAiNotice.vue'
 const $q = useQuasar()
 const { isMobile } = useIsMobile()
 const store = useWorkspaceStore()
+const sprints = useSprintStore()
 useSessionHandoff(computed(() => store.selectedWorkspaceId))
 const { restoreWorktree } = useWorktreeRestore()
 const layout = useLayoutStore()
@@ -432,12 +438,15 @@ function workspaceStatusLabel(workspaceId: string, status: string): string {
   return statusLabel(status)
 }
 
-function workspaceStatusColor(workspaceId: string, status: string): string {
-  if (status === 'quota' && store.pendingQuotaBackoffs[workspaceId]?.reason === 'transient') return 'amber-9'
+const statusColor = computed(() => {
+  const ws = store.selectedWorkspace
+  if (!ws) return 'kobo-3'
+  const { id, status } = ws
+  if (status === 'quota' && store.pendingQuotaBackoffs[id]?.reason === 'transient') return 'amber-9'
   if (['error', 'quota'].includes(status)) return 'red-9'
   if (status === 'awaiting-user') return 'amber-9'
   return isBusyStatus(status) ? 'green-9' : 'kobo-3'
-}
+})
 
 const starting = ref(false)
 const stopping = ref(false)
@@ -852,6 +861,27 @@ const toolbarActiveSessionModelLabel = computed(() =>
     ? activeSessionModelLabel.value
     : null,
 )
+const focusEventId = computed(() => {
+  // Consuming a history target replaces the URL, which would cancel a pending shortcut.
+  if (workspaceNavigationPending.value) return
+  const { eventId, session } = route.query
+  const id = selectedId.value
+  if (!id || id !== route.params.id || typeof eventId !== 'string' || store.loadingSessions[id]) return
+  if (!session || session === store.selectedSessionId) return eventId
+})
+
+function replaceSessionQuery(session = route.query.session) {
+  const query = { ...route.query, session, eventId: undefined, sprint: sprints.query.sprint }
+  const clearMarker = store.selectedWorkspaceId
+    ? markInternalSprintTarget(store.selectedWorkspaceId, query.sprint)
+    : () => {}
+  void router.replace({ query, hash: route.hash, state: { koboSprintContext: true } }).finally(clearMarker)
+}
+
+function clearHistoryFocus(eventId: string) {
+  if (route.query.eventId === eventId) replaceSessionQuery()
+}
+
 const selectedSessionId = computed({
   get: () => store.selectedSessionId,
   set: (val: string | null) => {
@@ -860,13 +890,7 @@ const selectedSessionId = computed({
       return
     }
     if (!val) return
-    const query = { ...route.query }
-    query.session = val
-    const clearMarker =
-      store.selectedWorkspaceId && typeof query.sprint === 'string'
-        ? markInternalSprintTarget(store.selectedWorkspaceId, query.sprint)
-        : () => {}
-    void router.replace({ query, state: { koboSprintContext: true } }).finally(clearMarker)
+    replaceSessionQuery(val)
   },
 })
 
@@ -971,14 +995,20 @@ onMounted(() => {
   window.addEventListener('keydown', onWorkspaceShortcut)
 })
 
+let unmounted = false
 onUnmounted(() => {
+  unmounted = true
   store.cancelSessionReads()
   window.removeEventListener('keydown', onWorkspaceShortcut)
 })
 
 watch(
-  () => [route.params.id, route.query.session],
-  async ([id, session]) => {
+  [() => route.params.id, () => route.query.session],
+  async ([id, session], [, previousSession], onCleanup) => {
+    // Cancel only this navigation's read, even when returning to the displayed session.
+    const read = new AbortController()
+    onCleanup(() => read.abort())
+    const target = typeof session === 'string' ? session : undefined
     if (typeof id !== 'string') {
       store.cancelSessionReads()
       store.selectedWorkspaceId = null
@@ -986,16 +1016,18 @@ watch(
       store.sessions = []
       store.tasks = []
     } else if (id !== store.selectedWorkspaceId) {
-      const details = await store.selectWorkspace(id, typeof session === 'string' ? session : undefined)
-      if (details === false && route.params.id === id && store.selectedWorkspaceId === id) {
+      const details = await store.selectWorkspace(id, target, read)
+      // Changing only the session does not invalidate the workspace's existence check.
+      if (details === false && !unmounted && route.params.id === id && store.selectedWorkspaceId === id) {
         $q.notify({ type: 'warning', message: t('sprints.workspaceMissing') })
-        await router.replace({ name: 'workspace', query: { sprint: route.query.sprint } })
+        await router.replace({ name: 'workspace', query: sprints.query })
         return
       }
-      if (route.params.id === id) void store.fetchPendingWakeup(id)
-    } else if (typeof session === 'string') {
-      await store.fetchSessions(id, session)
+    } else if (target ? target !== store.selectedSessionId : previousSession && !store.selectedSessionId) {
+      // A drawer click can clear the target before the first list populated the workspace.
+      await store.fetchSessions(id, target, read)
     }
+    if (read.signal.aborted) return
     if (
       typeof id === 'string' &&
       typeof session === 'string' &&
@@ -1009,6 +1041,15 @@ watch(
   },
   { immediate: true },
 )
+
+// Defer automatic URL updates while an explicit navigation can still win or fail.
+const settledSelection = computed<string | null | undefined>((previous) =>
+  workspaceNavigationPending.value ? previous : store.selectedSessionId,
+)
+watch(settledSelection, (id, previous) => {
+  if (id && previous && route.query.session === previous && route.params.id === store.selectedWorkspaceId)
+    selectedSessionId.value = id
+})
 
 // Redirect to the home (workspace list) when the workspace we're viewing
 // disappears — happens on archive (manual click, PR-merge auto-archive,

@@ -20,6 +20,7 @@ import { useParallelReviewStore } from '../stores/parallel-review'
 import { usePinnedMessagesStore } from '../stores/pinned-messages'
 import { useProgressBarsStore } from '../stores/progress-bars'
 import { useSessionHandoffStore } from '../stores/session-handoff'
+import { useSettingsStore } from '../stores/settings'
 import { useSprintStore } from '../stores/sprints'
 import { useUpdateStore } from '../stores/update'
 import { useWebSocketStore } from '../stores/websocket'
@@ -61,6 +62,7 @@ describe('websocket sync request loading', () => {
     setActivePinia(pinia)
     useWebSocketStore().$reset()
     useWorkspaceStore().$reset()
+    useSettingsStore().$reset()
     FakeWebSocket.instances = []
     vi.stubGlobal('WebSocket', FakeWebSocket)
     vi.spyOn(useUpdateStore(), 'refreshSnapshot').mockResolvedValue()
@@ -73,6 +75,7 @@ describe('websocket sync request loading', () => {
     vi.spyOn(useAutoLoopReviewStore(), 'refreshKnown').mockResolvedValue()
     vi.spyOn(useParallelReviewStore(), 'refreshKnown').mockResolvedValue()
     vi.spyOn(useWorkspaceStore(), 'fetchWorkspacesInfo').mockResolvedValue()
+    vi.spyOn(useWorkspaceStore(), 'fetchSessions').mockResolvedValue()
     vi.spyOn(useWorkspaceStore(), 'fetchAutoLoopStates').mockResolvedValue()
     vi.spyOn(useWorkspaceStore(), 'fetchAutoLoopMessages').mockResolvedValue()
     vi.spyOn(useDevServerStore(), 'fetchStatus').mockResolvedValue()
@@ -204,6 +207,66 @@ describe('websocket sync request loading', () => {
     expect(useUpdateStore().refreshSnapshot).toHaveBeenCalledTimes(2)
   })
 
+  it('checks sprint availability before refreshing the catalogue on reconnect', async () => {
+    const settings = useSettingsStore()
+    settings.loaded = true
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValueOnce(Response.json({ sprintsEnabled: false }))
+        .mockResolvedValueOnce(Response.json({ sprintsEnabled: true }))
+        .mockResolvedValueOnce(Response.json({})),
+    )
+    const { store } = await connect()
+    await vi.waitFor(() => expect(settings.global.sprintsEnabled).toBe(false))
+    expect(fetch).toHaveBeenCalledWith('/api/settings/global', expect.anything())
+    store._routeMessage({ type: 'sprint:changed', payload: {} })
+    expect(useSprintStore().fetchSprints).not.toHaveBeenCalled()
+    store.disconnect()
+    await connect()
+    await vi.waitFor(() => expect(settings.global.sprintsEnabled).toBe(true))
+    store.disconnect()
+    await connect()
+    await vi.waitFor(() => expect(useSprintStore().fetchSprints).toHaveBeenCalledOnce())
+  })
+
+  it('reconciles an older settings snapshot already in flight at socket open', async () => {
+    const settings = useSettingsStore()
+    const read = Promise.withResolvers<Response>()
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockReturnValueOnce(read.promise)
+        .mockResolvedValueOnce(Response.json({ sprintsEnabled: false })),
+    )
+    const pending = settings.fetchSettings()
+    await connect()
+    await vi.waitFor(() => expect(settings.global.sprintsEnabled).toBe(false))
+    read.resolve(Response.json({ global: { sprintsEnabled: true }, projects: [] }))
+    await pending
+    expect(settings.global.sprintsEnabled).toBe(false)
+    expect(useSprintStore().fetchSprints).not.toHaveBeenCalled()
+  })
+
+  it('keeps the most recent sprint toggle when reconnect settings arrive late', async () => {
+    const settings = useSettingsStore()
+    settings.loaded = true
+    const read = Promise.withResolvers<Response>()
+    vi.stubGlobal('fetch', vi.fn().mockReturnValueOnce(read.promise))
+    const { store } = await connect()
+    store._routeMessage({ type: 'settings:sprints', payload: { enabled: false } })
+    store._routeMessage({ type: 'settings:sprints', payload: { enabled: 'true' } })
+    expect(settings.global.sprintsEnabled).toBe(false)
+    read.resolve(Response.json({ sprintsEnabled: true }))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(settings.global.sprintsEnabled).toBe(false)
+    expect(useSprintStore().fetchSprints).not.toHaveBeenCalled()
+    store._routeMessage({ type: 'settings:sprints', payload: { enabled: true } })
+    expect(settings.global.sprintsEnabled).toBe(true)
+  })
+
   it('tracks an actual subscribe sync reactively until even an empty response arrives', async () => {
     const { store, socket } = await connect()
     const pending = computed(() => store.isSyncPending('w1'))
@@ -269,6 +332,16 @@ describe('websocket sync request loading', () => {
     store.subscribe('w2')
     socket.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ type, payload: {} }) }))
     expect(store.pendingSyncRequests).toEqual([['w2']])
+  })
+
+  it.each(['sync:empty', 'sync:error'])('refreshes live state after a terminal %s on reconnect', async (type) => {
+    useWebSocketStore().lastEventId = 'before'
+    const { store, socket } = await connect()
+    store.subscribe('w1')
+    socket.respond()
+    expect(useWorkspaceStore().fetchWorkspacesInfo).not.toHaveBeenCalled()
+    socket.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ type, payload: {} }) }))
+    expect(useWorkspaceStore().fetchWorkspacesInfo).toHaveBeenCalledOnce()
   })
 
   it.each(['disconnect', 'close', 'offline'])('releases all pending requests on %s', async (action) => {
@@ -349,6 +422,99 @@ describe('websocket sync request loading', () => {
     await Promise.resolve()
     expect(workspace.fetchWorkspacesInfo).toHaveBeenCalledTimes(1)
     expect(useDevServerStore().fetchStatus).toHaveBeenCalledWith('w1')
+  })
+
+  it('keeps a confirmed idle session writable after replaying an orphaned start', async () => {
+    const workspace = useWorkspaceStore()
+    workspace.workspaces = [{ id: 'w1', status: 'idle' }] as Workspace[]
+    workspace.selectedWorkspaceId = 'w1'
+    workspace.selectedSessionId = 'draft'
+    const { socket } = await connect()
+    workspace.applyAgentLiveness('w1', null)
+    socket.respond({
+      events: [
+        {
+          id: 'old-start',
+          workspaceId: 'w1',
+          type: 'agent:event',
+          sessionId: 'old',
+          payload: { kind: 'session:started', engineSessionId: 'native' },
+        },
+      ],
+    })
+    expect(workspace.activeAgentSessionIds.w1).toBe('old')
+    expect(workspace.otherRunningPrimaryId).toBeUndefined()
+    expect(workspace.selectedWorkspace?.status).toBe('idle')
+  })
+
+  it('updates sessions changed while offline without switching away from the displayed chat', async () => {
+    const workspace = useWorkspaceStore()
+    vi.mocked(workspace.fetchSessions).mockRestore()
+    workspace.workspaces = [{ id: 'w1' }] as Workspace[]
+    workspace.selectedWorkspaceId = 'w1'
+    workspace.selectedSessionId = 'old'
+    const contextUsage = { revision: 1, usedTokens: 10, maxTokens: 100, measuredAt: '2026-12-03T10:00:00Z' }
+    const sessions = [
+      { id: 'new', status: 'running', contextUsage },
+      { id: 'old', status: 'completed', contextUsage },
+    ]
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(sessions)))
+    useWebSocketStore().lastEventId = 'before'
+    const { socket } = await connect()
+    workspace.applySessionContextUsage('w1', 'old', { ...contextUsage, revision: 2 })
+    socket.respond({ events: [], mode: 'delta' })
+
+    await vi.waitFor(() => expect(workspace.sessions).toEqual(sessions))
+    expect(workspace.selectedSessionId).toBe('old')
+    expect(workspace.contextUsageByWorkspace.w1?.new).toEqual(contextUsage)
+    expect(workspace.contextUsageByWorkspace.w1?.old?.revision).toBe(2)
+  })
+
+  it('does not cancel navigation to a historical session during reconnect', async () => {
+    const workspace = useWorkspaceStore()
+    vi.mocked(workspace.fetchSessions).mockRestore()
+    workspace.selectedWorkspaceId = 'w1'
+    workspace.selectedSessionId = 'current'
+    const read = Promise.withResolvers<Response>()
+    const fetch = vi
+      .fn()
+      .mockReturnValueOnce(read.promise)
+      .mockResolvedValueOnce(Response.json([{ id: 'current', status: 'completed' }, { id: 'historical' }]))
+    vi.stubGlobal('fetch', fetch)
+    const navigation = workspace.fetchSessions('w1', 'historical')
+    const ws = useWebSocketStore()
+    ws.connected = true
+    await ws.refreshLiveState()
+    expect(fetch).toHaveBeenCalledOnce()
+    read.resolve(Response.json([{ id: 'current', status: 'running' }, { id: 'historical' }]))
+    await navigation
+    expect(workspace.selectedSessionId).toBe('historical')
+    expect(workspace.sessions[0]?.status).toBe('completed')
+    localStorage.removeItem('kobo:session:w1')
+  })
+
+  it.each([200, 503])('refreshes sessions after an end overtakes the initial HTTP %i response', async (status) => {
+    const workspace = useWorkspaceStore()
+    vi.spyOn(workspace, 'fetchWorkspaceDetails').mockResolvedValue(undefined)
+    vi.mocked(workspace.fetchSessions).mockRestore()
+    workspace.selectedWorkspaceId = 'w1'
+    workspace.selectedSessionId = 'old'
+    const read = Promise.withResolvers<Response>()
+    const ended = [
+      { id: 'new', status: 'error' },
+      { id: 'old', status: 'completed' },
+    ]
+    vi.stubGlobal('fetch', vi.fn().mockReturnValueOnce(read.promise).mockResolvedValueOnce(Response.json(ended)))
+    const ws = useWebSocketStore()
+    const envelope = { type: 'agent:event', workspaceId: 'w1', sessionId: 'new' }
+    ws._routeMessage({ ...envelope, payload: { kind: 'session:started', engineSessionId: 'engine' } })
+    expect(workspace.loadingSessions.w1).toBe(true)
+    ws._routeMessage({ ...envelope, payload: { kind: 'session:ended', reason: 'error', exitCode: 1 } })
+    read.resolve(Response.json([{ id: 'new', status: 'running' }, ended[1]], { status }))
+    await vi.waitFor(() => expect(workspace.loadingSessions.w1).toBeUndefined())
+    expect(workspace.sessions).toEqual(ended)
+    expect(workspace.selectedSessionId).toBe('new')
+    localStorage.removeItem('kobo:session:w1')
   })
 
   it('refreshes auto-loop instructions after reconnect even when no new message event is replayed', async () => {

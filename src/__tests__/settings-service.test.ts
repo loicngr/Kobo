@@ -248,6 +248,38 @@ describe('progress visibility setting', () => {
   })
 })
 
+describe('sprint settings', () => {
+  it('enables sprints by default and preserves explicit choices during upgrades', () => {
+    expect(getGlobalSettings().sprintsEnabled).toBe(true)
+    for (const value of [undefined, 'false', false, true]) {
+      const upgraded = runSettingsMigrations({
+        schemaVersion: 79,
+        global: { sprintsEnabled: value, showProgressBars: false },
+        projects: [],
+      })
+      expect(upgraded.schemaVersion).toBe(SETTINGS_SCHEMA_VERSION)
+      expect(upgraded.global).toMatchObject({ sprintsEnabled: value !== false, showProgressBars: false })
+    }
+  })
+
+  it('keeps sprints disabled across unrelated saves, invalid updates, reload and export/import', () => {
+    updateGlobalSettings({ sprintsEnabled: false })
+    updateGlobalSettings({ showProgressBars: false })
+    updateGlobalSettings({ sprintsEnabled: 'true' } as unknown as Partial<GlobalSettings>)
+    _setSettingsPath(settingsPath)
+    expect(getGlobalSettings()).toMatchObject({ sprintsEnabled: false, showProgressBars: false })
+    const bundle = exportConfigBundle([])
+    expect(updateGlobalSettings({ sprintsEnabled: true }).sprintsEnabled).toBe(true)
+    importConfigBundle(bundle)
+    expect(getGlobalSettings().sprintsEnabled).toBe(false)
+    const malformed = { ...bundle.settings.global, sprintsEnabled: 'true' } as unknown as GlobalSettings
+    expect(() => importConfigBundle({ ...bundle, settings: { ...bundle.settings, global: malformed } })).toThrow(
+      'sprintsEnabled',
+    )
+    expect(getGlobalSettings().sprintsEnabled).toBe(false)
+  })
+})
+
 describe('shutdown dev server setting', () => {
   it('defaults new installations to stopping services', () => {
     expect(getGlobalSettings().stopDevServersOnShutdown).toBe(true)

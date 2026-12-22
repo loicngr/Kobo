@@ -187,7 +187,7 @@ export default {
   'groupMessage.state.not_sent': 'Not sent',
   'tours.home.groupMessage.title': 'Message several workspaces',
   'tours.home.groupMessage.description':
-    'The megaphone beside the filters opens a group message for the displayed sprint (or all workspaces in All). Filter and check recipients before sending. Auto-loops receive the instruction on their next iteration.',
+    'Use the megaphone beside the filters to message all workspaces or, when sprints are enabled, those in the displayed sprint. Filter and check recipients before sending. Auto-loops receive the instruction on their next iteration.',
   'autoLoop.finalReview.title': 'Final review settings',
   'autoLoop.finalReview.description':
     'After all tasks and final checks, a separate reviewer checks the changes. The final working session fixes the findings, then a fresh review runs until no findings remain.',
@@ -504,6 +504,7 @@ export default {
   'workspace.deleteConsequences': 'This removes the worktree and the whole conversation.',
   'workspace.deleteFailed': 'Could not delete the workspace.',
   'workspace.archiveFailed': 'Could not archive the workspace.',
+  'workspace.navigationError': 'Could not open this workspace.',
   'tasks.updateFailed': 'Could not update the task.',
   'dashboard.tooltip': 'Dashboard',
   'dashboard.title': 'Dashboard',
@@ -687,7 +688,6 @@ export default {
   'workspaceList.title': 'Workspaces',
   'workspaceList.a11y.groupToggle': '{group} group, {count} workspaces',
   'workspaceList.a11y.list': 'Workspaces',
-  'workspaceList.a11y.card': '{name}, {status}',
   'workspaceList.a11y.actions': 'Workspace actions',
   'workspaceList.needsAttention': 'Needs Attention',
   'workspaceList.running': 'Running',
@@ -875,8 +875,10 @@ export default {
   'chatInput.compactContext': 'Compact context',
   'chatInput.compactAfterTurn': 'Available when the Codex turn finishes.',
   'chatInput.compactEngineBusy': 'The agent executable is busy. Wait a few seconds, then choose “{action}” again.',
+  'chatInput.compactTooShort': 'There are too few new messages to compact this conversation.',
   'chatInput.compactFailed': 'Context compaction failed.',
   'chatInput.contextDetail': '{used} of {max} tokens used ({percent})',
+  'chatInput.compactionWindow': 'Compaction window of {max} tokens ({percent})',
   'chatInput.placeholder': 'Message... (/ for skills)',
   'chatInput.fileSearchHint': 'search a file',
   'chatInput.skills': 'Skills',
@@ -999,6 +1001,7 @@ export default {
   'createPage.configureAgent': 'Configure the agent',
   'createPage.advancedOptions': 'Advanced options',
   'createPage.keyboardHint': 'Press Ctrl/Cmd + Enter to create the workspace.',
+  'createPage.created': 'Workspace “{name}” created',
   'createPage.createWorkspace': 'Create workspace',
   'createPage.notionEnabled': 'Notion enabled',
   'createPage.importNotion': 'Import from Notion',
@@ -1086,6 +1089,8 @@ export default {
   'settings.flattenWorkspaceList': 'Flatten workspace list',
   'settings.flattenWorkspaceListHint':
     'Group workspaces by status and show a project badge on every card. When disabled, each project has its own status sections.',
+  'settings.sprintsEnabled': 'Enable sprints',
+  'settings.sprintsEnabledHint': 'Turning this off keeps all sprints and workspace assignments.',
   'workflow.title': 'Git workflow',
   'workflow.hint':
     'These preferences guide agents; they do not replace sandbox permissions. More restrictive user instructions take priority. Publication never authorizes merging. New workspaces keep a snapshot of these choices.',
@@ -2660,6 +2665,7 @@ export default {
   'schedule.wakeupDescription': 'Run the prompt once after a delay.',
   'schedule.cronDescription': 'Run the prompt repeatedly on a fixed schedule.',
   'schedule.promptHint': 'Instructions that will be sent to the agent',
+  'schedule.promptTooLong': 'Use at most {max} characters for a wakeup.',
   'schedule.frequencyTitle': 'Frequency',
   'schedule.advancedDescription': 'Use a raw cron expression',
   'schedule.cronExpressionLabel': 'Cron expression',
@@ -2828,6 +2834,8 @@ export default {
   'staleSessionBanner.title': 'Auto-loop running',
   'staleSessionBanner.message': "You're viewing an older session — the agent is currently working in the latest one.",
   'staleSessionBanner.staleTitle': 'Older session',
+  'staleSessionBanner.otherRunning':
+    'Another session is running. Wait for it to finish before sending this draft, or open the active session.',
   'staleSessionBanner.staleMessage':
     "You're viewing an older session — messages you send go to this session, not the latest one.",
   'staleSessionBanner.switchToCurrent': 'Switch to current',

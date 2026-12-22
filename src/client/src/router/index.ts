@@ -16,12 +16,20 @@ import {
   consumeNotificationNavigation,
   invalidatePendingTargetNavigation,
   markInternalSprintTarget,
+  navigatingRoute,
   resolveWorkspaceRoute,
   saveWorkspaceTargetForAuthentication,
   WorkspaceTargetAuthenticationError,
 } from 'src/utils/sprint-navigation'
 import { hasUnsavedWork, listDirtyScopes } from 'src/utils/unsaved-guard'
-import { createRouter, createWebHashHistory } from 'vue-router'
+import { watch } from 'vue'
+import {
+  createRouter,
+  createWebHashHistory,
+  isNavigationFailure,
+  NavigationFailureType,
+  type RouteLocationNormalized,
+} from 'vue-router'
 import { defineRouter } from '#q-app'
 import routes from './routes'
 
@@ -32,11 +40,26 @@ export default defineRouter(() => {
     history: createWebHashHistory(),
   })
 
+  const sprints = useSprintStore()
+  const withCurrentSprint = ({ path, query, hash }: RouteLocationNormalized) => ({
+    path,
+    query: { ...query, sprint: sprints.query.sprint },
+    hash,
+  })
+  function removeDisabledSprint() {
+    // Replacing an old URL during a navigation would cancel its target validation.
+    const current = Router.currentRoute.value
+    if (!navigatingRoute.value && !sprints.enabled && current.query.sprint !== undefined)
+      void Router.replace(withCurrentSprint(current))
+  }
+  watch(() => sprints.enabled, removeDisabledSprint, { flush: 'sync' })
+
   let navigationVersion = 0
   let pendingWarning: { path: string; message: string; version: number } | null = null
   let acceptedRedirect: string | null = null
   let historyTarget: { path: string; internal: boolean } | null = null
   let internalForNavigation = false
+  let removingSprint = false
   let notificationForNavigation: (() => void) | undefined
   let redirectedNotification: { path: string; version: number; callback: () => void } | null = null
   window.addEventListener('popstate', () => {
@@ -44,6 +67,13 @@ export default defineRouter(() => {
   })
 
   Router.beforeEach((to, from) => {
+    navigatingRoute.value = to
+    // Removing only the disabled filter keeps the current editor, draft and pending notification.
+    removingSprint =
+      from.query.sprint !== undefined &&
+      !sprints.enabled &&
+      Router.resolve(withCurrentSprint(from)).fullPath === to.fullPath
+    if (removingSprint) return true
     invalidatePendingTargetNavigation()
     navigationVersion++
     const id = typeof to.params.id === 'string' ? to.params.id : ''
@@ -84,18 +114,48 @@ export default defineRouter(() => {
   Router.beforeEach(async (to, from) => {
     const version = navigationVersion
     const notifyAuthentication = notificationForNavigation
-    if (!isWorkspacePane && to.name === 'workspace' && !to.params.id && typeof to.query.sprint !== 'string') {
-      const next = { name: 'workspace', query: { ...to.query, sprint: useSprintStore().active }, replace: true }
+    if (removingSprint) return true
+    const restoreTab =
+      sprints.enabled &&
+      internalForNavigation &&
+      !isWorkspacePane &&
+      to.name === 'workspace' &&
+      !!to.params.id &&
+      to.query.sprint === undefined
+    if (restoreTab || (!sprints.enabled && to.query.sprint !== undefined)) {
+      const next = withCurrentSprint(to)
+      if (internalForNavigation && typeof to.params.id === 'string')
+        markInternalSprintTarget(to.params.id, next.query.sprint)
+      acceptedRedirect = Router.resolve(next).fullPath
+      if (notifyAuthentication)
+        redirectedNotification = { path: acceptedRedirect, version, callback: notifyAuthentication }
+      return next
+    }
+    if (isWorkspacePane || to.name !== 'workspace') return true
+    if (!to.params.id) {
+      if (!sprints.enabled || typeof to.query.sprint === 'string') return true
+      const next = { name: 'workspace', query: { ...to.query, ...sprints.query }, replace: true }
       acceptedRedirect = Router.resolve(next).fullPath
       return next
     }
-    if (isWorkspacePane || to.name !== 'workspace' || typeof to.params.id !== 'string') return true
-    const internal = internalForNavigation && typeof to.query.sprint === 'string'
+    if (typeof to.params.id !== 'string') return true
+    const internal = internalForNavigation && (!sprints.enabled || typeof to.query.sprint === 'string')
     const sessionId = typeof to.query.session === 'string' ? to.query.session : undefined
-    // Sidebar targets are already loaded; details can refresh after the route opens.
-    if (internal && !sessionId) {
+    if (internal) {
       const store = useWorkspaceStore()
-      if ([...store.workspaces, ...store.archivedWorkspaces].some((workspace) => workspace.id === to.params.id))
+      // Syncing an already selected session must not race a later review return over the network.
+      if (
+        sessionId &&
+        from.params.id === to.params.id &&
+        store.selectedWorkspaceId === to.params.id &&
+        store.selectedSessionId === sessionId &&
+        store.sessions.some((s) => s.id === sessionId && s.workspaceId === to.params.id)
+      )
+        return true
+      if (
+        !sessionId &&
+        [...store.workspaces, ...store.archivedWorkspaces].some((workspace) => workspace.id === to.params.id)
+      )
         return true
     }
     try {
@@ -106,7 +166,7 @@ export default defineRouter(() => {
       )
       if (version !== navigationVersion) return false
       if (decision.missing) {
-        const next = { name: 'workspace', query: { sprint: useSprintStore().active }, replace: true }
+        const next = { name: 'workspace', query: sprints.query, replace: true }
         acceptedRedirect = Router.resolve(next).fullPath
         const message = i18n.global.t('sprints.workspaceMissing')
         if (acceptedRedirect === from.fullPath) {
@@ -123,6 +183,7 @@ export default defineRouter(() => {
         state: { koboSprintContext: true },
         params: to.params,
         query: decision.query,
+        hash: to.hash,
         replace: true,
       }
       acceptedRedirect = Router.resolve(next).fullPath
@@ -147,12 +208,20 @@ export default defineRouter(() => {
         return false
       }
       if (version === navigationVersion)
-        Notify.create({ type: 'negative', message: i18n.global.t('sprints.error'), position: 'top' })
+        Notify.create({ type: 'negative', message: i18n.global.t('workspace.navigationError'), position: 'top' })
       return false
     }
   })
 
+  Router.onError((_error, to) => {
+    if (navigatingRoute.value === to) navigatingRoute.value = undefined
+  })
+
   Router.afterEach((to, _from, failure) => {
+    if (navigatingRoute.value === to) {
+      navigatingRoute.value = undefined
+      if (!failure || isNavigationFailure(failure, NavigationFailureType.aborted)) removeDisabledSprint()
+    }
     if (!failure && pendingWarning?.path === to.fullPath && pendingWarning.version === navigationVersion) {
       Notify.create({ type: 'warning', message: pendingWarning.message, position: 'top' })
       pendingWarning = null

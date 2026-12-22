@@ -1,7 +1,9 @@
-import type { QueuedAutoLoopMessage } from '../../shared/auto-loop-types.js'
+import { MAX_AUTO_LOOP_MESSAGE_LENGTH, type QueuedAutoLoopMessage } from '../../shared/auto-loop-types.js'
 import type { MessageSource } from '../../shared/workspace-message-types.js'
 import { getDb } from '../db/index.js'
 import { emitEphemeral } from './websocket-service.js'
+
+export type LoopMessageSource = MessageSource | { kind: 'wakeup' | 'cron'; mode: 'fresh' }
 
 export function listLoopMessages(workspaceId: string): QueuedAutoLoopMessage[] {
   return getDb()
@@ -20,10 +22,11 @@ export function enqueueLoopMessage(
   workspaceId: string,
   content: string,
   clientMessageId: string,
-  source?: MessageSource,
+  source?: LoopMessageSource,
 ): void {
   if (!content.trim() || !clientMessageId.trim()) throw new Error('Message content and clientMessageId are required')
-  if (content.length > 100_000 || clientMessageId.length > 200) throw new Error('Message is too large')
+  if (content.length > MAX_AUTO_LOOP_MESSAGE_LENGTH || clientMessageId.length > 200)
+    throw new Error('Message is too large')
   const db = getDb()
   db.transaction(() => {
     const existing = db
@@ -47,9 +50,12 @@ export function enqueueLoopMessage(
 }
 
 /** Claim before dispatch; an interrupted claim must never be replayed blindly. */
-export function claimLoopMessages(workspaceId: string): QueuedAutoLoopMessage[] {
+export function claimLoopMessages(workspaceId: string) {
   return getDb().transaction(() => {
-    const messages = listLoopMessages(workspaceId).filter((m) => m.state === 'pending')
+    const messages = getDb()
+      .prepare(`SELECT content, CASE WHEN json_valid(source) THEN json_extract(source, '$.mode') END AS mode
+        FROM auto_loop_messages WHERE workspace_id=? AND state='pending' ORDER BY id`)
+      .all(workspaceId) as { content: string; mode: string | null }[]
     getDb()
       .prepare("UPDATE auto_loop_messages SET state='dispatching' WHERE workspace_id=? AND state='pending'")
       .run(workspaceId)

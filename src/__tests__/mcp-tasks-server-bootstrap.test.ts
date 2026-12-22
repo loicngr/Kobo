@@ -6,9 +6,11 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import Database from 'better-sqlite3'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { createManagedMcpDispatcher } from '../mcp-server/managed-mcp-dispatcher.js'
 import { EXTERNAL_MEMORY_TOOL_DEFINITIONS, isMemoryToolName, MEMORY_TOOL_DEFINITIONS } from '../shared/memory-tools.js'
+
+vi.mock('../server/services/settings-service.js', () => ({ getGlobalSettings: () => ({}) }))
 
 describe('mcp tasks server bootstrap', () => {
   const source = readFileSync(join(process.cwd(), 'src/mcp-server/kobo-tasks-server.ts'), 'utf-8')

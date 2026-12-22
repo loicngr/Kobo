@@ -6,6 +6,8 @@
     round
     size="sm"
     :icon="layout.leftDrawerOpen ? 'menu_open' : 'menu'"
+    :aria-label="$t('layout.toggleWorkspaces')"
+    :aria-expanded="layout.leftDrawerOpen"
     @click="layout.toggleLeft()"
   >
     <q-tooltip>{{ $t('layout.toggleWorkspaces') }}</q-tooltip>

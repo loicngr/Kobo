@@ -26,6 +26,7 @@ vi.mock('../server/services/usage/poller.js', () => ({
 
 vi.mock('../server/services/quota-backoff-service.js', () => ({
   arm: vi.fn(),
+  captureTimerGuard: () => () => true,
   cancel: vi.fn(),
   restoreOnBoot: vi.fn(),
   getPending: vi.fn(() => ({ retryCount: 1 })),

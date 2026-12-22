@@ -81,7 +81,13 @@ describe('workflow run storage', () => {
     })
     vi.setSystemTime(new Date('2026-12-11T10:01:00Z'))
     recordWorkflowUpdate('w1', 's1', { toolCallId: 't1', status: 'completed', durationMs: 900 })
-    recordWorkflowUpdate('w1', 's1', { toolCallId: 't1', status: 'running' })
+    recordWorkflowUpdate('w1', 's1', {
+      toolCallId: 't1',
+      status: 'running',
+      snapshot: { phases: [], agents: [agent(1, { state: 'start' })] },
+      totalTokens: 0,
+      durationMs: 100,
+    })
     const [run] = listWorkflowRuns('w1')
     expect(run).toMatchObject({
       runId: 'wf_1',
@@ -101,6 +107,33 @@ describe('workflow run storage', () => {
     const resumed = listWorkflowRuns('w1').find((run) => run.toolCallId === 't2')
     const original = listWorkflowRuns('w1').find((run) => run.toolCallId === 't1')
     expect(resumed?.resumedFromId).toBe(original?.id)
+  })
+
+  it('releases a relaunch when the task ends before its launch result arrives', () => {
+    const runId = 'wf_fast'
+    recordWorkflowUpdate('w1', 's1', { toolCallId: 't1', runId, status: 'stopped' })
+    reserveWorkflowRelaunch('s1', runId)
+    recordWorkflowUpdate('w1', 's1', { toolCallId: 't2', resumeFromRunId: runId, status: 'running' })
+    recordWorkflowUpdate('w1', 's1', { toolCallId: 't2', status: 'failed' })
+    recordWorkflowUpdate('w1', 's1', { toolCallId: 't2', runId, scriptPath: '/c/s.js' })
+    expect(listWorkflowRuns('w1')[0]).toMatchObject({ runId, status: 'failed', hasScript: true })
+    const release = reserveWorkflowRelaunch('s1', runId)
+    // Replayed events from this attempt must not unlock the next one.
+    recordWorkflowUpdate('w1', 's1', { toolCallId: 't2', runId })
+    expect(() => reserveWorkflowRelaunch('s1', runId)).toThrow(expect.objectContaining({ code: 'run_already_active' }))
+    release()
+  })
+
+  it('keeps a newer reservation when an expired relaunch first reports its run id', () => {
+    const runId = 'wf_late'
+    reserveWorkflowRelaunch('s1', runId)
+    recordWorkflowUpdate('w1', 's1', { toolCallId: 't1', resumeFromRunId: runId, status: 'failed' })
+    vi.advanceTimersByTime(181_000)
+    const release = reserveWorkflowRelaunch('s1', runId)
+    recordWorkflowUpdate('w1', 's1', { toolCallId: 't1', runId })
+    expect(listWorkflowRuns('w1')[0]).toMatchObject({ runId, status: 'failed' })
+    expect(() => reserveWorkflowRelaunch('s1', runId)).toThrow(expect.objectContaining({ code: 'run_already_active' }))
+    release()
   })
 
   it('interrupts only the running runs of a closed session, and every running run at startup', () => {

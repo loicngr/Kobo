@@ -8,6 +8,8 @@ import { closeDb, getDb } from '../server/db/index.js'
 import { runMigrations } from '../server/db/migrations.js'
 import router from '../server/routes/workspaces.js'
 import { startAgent } from '../server/services/agent/orchestrator.js'
+import * as settings from '../server/services/settings-service.js'
+import { createSprint } from '../server/services/sprint-service.js'
 import { acquireUpdateMaintenance, releaseUpdateMaintenance } from '../server/services/update-maintenance-service.js'
 import { listWorkspaces } from '../server/services/workspace-service.js'
 import * as worktreeService from '../server/services/worktree-service.js'
@@ -127,6 +129,21 @@ function create(overrides: Record<string, unknown> = {}) {
     }),
   })
 }
+
+it('rechecks sprint availability after Git preflight without blocking unassigned workspaces', async () => {
+  const sprint = createSprint('Initial')
+  const disabled = { ...settings.getGlobalSettings(), sprintsEnabled: false }
+  vi.mocked(fetchSourceBranchOrThrowAsync).mockImplementationOnce(async () => {
+    vi.spyOn(settings, 'getGlobalSettings').mockReturnValue(disabled)
+  })
+  const response = await create({ sprintId: sprint.id })
+  expect(response.status).toBe(403)
+  expect(await response.json()).toMatchObject({ step: 'create-record' })
+  expect(listWorkspaces()).toHaveLength(0)
+  expect(startAgent).not.toHaveBeenCalled()
+  expect((await create({ sprintId: null })).status).toBe(201)
+  expect((await create()).status).toBe(201)
+})
 
 it('creates distinct surviving worktrees for concurrent requests for the same branch', async () => {
   const responses = await Promise.all([create(), create()])

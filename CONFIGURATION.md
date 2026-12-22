@@ -598,6 +598,8 @@ Known limit: if you change the same workspace's settings from two tabs at the sa
 
 ## Sprints
 
+Sprints are enabled by default. Turn off **Settings → General → Workspace list → Enable sprints** to hide sprint tabs and controls for all clients. The workspace list then includes all sprints. Kōbō keeps the catalogue and existing assignments, disables sprint operations over HTTP and MCP, and creates new workspaces without a sprint. Turn the setting back on to use the saved assignments again.
+
 Browser notifications remain independent of the selected sprint. Clicking a notification opens its workspace and, when known, the exact session. Existing application windows use the normal navigation confirmation for unsaved edits; cancelling stays in place. On supported PWA installations notifications use the service worker. They still require an open Kōbō application to receive events; this does not enable Web Push delivery while the application is closed.
 
 A workspace belongs to at most one sprint, or to no sprint. Sprint assignment survives archive and worktree purge. Deleting a sprint clears its assignments without deleting workspaces. Sprint names and ordering are shared across clients; changes are broadcast live and reloaded on reconnect.
@@ -750,10 +752,16 @@ live worktree: files can change during the review, so its report describes that
 uncertainty. The session picker distinguishes the reviewer from the main agent;
 its chat, questions, permissions and subagents stay in that conversation.
 
-The return toggle is available in parallel mode too. With it enabled, the final
-report goes to the exact main session captured when review started; the receiving
-agent summarizes and waits for instructions before fixes. With it disabled, the
-report stays in the review conversation and the main session remains unchanged.
+Parallel reviews return the final report to the exact main session by default.
+The receiving agent summarizes it and waits for instructions before applying fixes.
+To keep the report in the review conversation, turn off **Return to the current
+session after the review** or pass `return_to_session: false` to MCP. In a group
+review, the default applies separately to each workspace with a running agent.
+Kōbō checks whether the main agent is running when the review launches. If it
+finishes during preparation, the review runs sequentially and only an explicit
+request returns the report. If another session replaces the recipient, reopen
+the review dialog to confirm the new destination.
+
 The report is saved before native shutdown. During `closing`, targeted **Stop**
 remains available, chat is disabled and no return is dispatched. Once the native
 reviewer closes, the report becomes ready for delivery (or completed without return).
@@ -814,6 +822,14 @@ return. A manual review outside auto-loop still summarizes and waits for your
 instructions before applying fixes.
 
 ## Workspace templates and duplication
+
+After creating a workspace, you stay on the creation form. Use **Open** in the
+confirmation or select the workspace in the drawer to switch to it. Kōbō clears
+the submitted mission details unless you edited the form while creation was in progress.
+The next mission uses the project's permission and Git workflow defaults. Choices
+you make while creation is in progress stay with the next mission. When entering
+an unlisted repository, the field keeps the full path even if a saved project
+has the same folder name.
 
 A template is a named preset of the create-workspace form: project (optional),
 source branch, branch type, engine, model, reasoning effort, permission mode,
@@ -2043,7 +2059,11 @@ its separately opt-in scenario has not been run. Commands and exact limits are i
 
 ### View and compact a session’s context
 
-The **Context** meter to the left of the quota bars shows the last measured token usage and window size for the selected session. Claude uses the SDK’s context summary, including after compaction. Codex uses the main thread’s latest token usage and reported model window. Switching sessions displays that session’s own reading. Older sessions without a measurement have no meter.
+The **Context** meter to the left of the quota bars shows the last measured token usage and window size for the selected session. Codex uses the main thread’s latest token usage and reported model window. Switching sessions displays that session’s own reading. Older sessions without a measurement have no meter.
+
+Claude Code may compact a conversation before the model’s full context window is used. When the SDK reports both sizes for the active model, the meter uses the model capacity. Click **Context** to see the smaller compaction window and its own usage percentage. Until the SDK reports the model capacity, Kōbō uses the window from the context summary. This display does not change Claude Code’s compaction policy.
+
+When resuming the same Claude conversation with the same model, Kōbō keeps the last confirmed capacity until the SDK updates it. For example, 374,704 tokens use 37% of a 1,000,000-token window and 85% of a 441,840-token compaction window.
 
 Click **Context** and choose **Compact context** to ask the engine to summarize that conversation. Your chat draft stays in place. A finished primary session can be compacted once the workspace’s agents have stopped, provided its native conversation can still be resumed. For Codex, wait for the current turn to finish.
 
@@ -3175,6 +3195,10 @@ After three iterations without a new task milestone, Kōbō runs one diagnostic 
 
 Quota waits survive restarts and respect known reset dates, even several days away. Unknown resets use the fallback schedule, capped at five hours between attempts. `autoLoopMaxRetries` limits temporary engine/transport failures, not genuine quota waits. Outside auto-loop, an explicitly scheduled wakeup or cron can resume after the quota wait expires; expiry alone never launches a manual workspace. No automatic start may overlap an engine whose shutdown remains unconfirmed.
 
+After cancelling a quota retry, wait for the previous agent to stop before resuming auto-loop. An early attempt returns an error so you can retry after shutdown.
+
+One-time wakeups accept up to 100,000 UTF-16 code units. A wakeup requesting a fresh session during auto-loop joins the next iteration's queue, even in continuous mode. After Kōbō records delivery, it retries only the cleanup if the database cannot remove the wakeup. A sudden shutdown between engine acceptance and the first successful database write can still cause a duplicate delivery.
+
 Messages sent while auto-loop is enabled are stored for the next iteration, including during grooming. That iteration integrates the instructions into the task list before implementation continues. The panel lists pending messages and lets you cancel them before dispatch. If a crash or interrupted session makes delivery uncertain, the mission pauses: inspect its history, then explicitly acknowledge the instruction as handled or request a retry. A retry can repeat work; it never happens automatically for an uncertain delivery.
 
 HTTP clients can use `POST /api/workspaces/:id/auto-loop/messages` with `{content, clientMessageId}`, `GET` on the same path to inspect the queue, and `PATCH .../messages/:messageId` with `{action: "cancel" | "acknowledge" | "retry"}`. Keep the same `clientMessageId` when retrying an uncertain HTTP request. Existing immediate message delivery retains its explicit manual semantics.
@@ -3290,5 +3314,7 @@ the provider is selected per project. These moves do not change stored settings
 or inheritance. The main save action and unsaved-edit protection still apply.
 
 ### Sprints de workspaces
+
+Les sprints sont activés par défaut. Décochez **Paramètres → Général → Liste des workspaces → Activer les sprints** pour masquer les onglets et les commandes de sprint sur tous les clients. Les nouveaux workspaces sont alors créés sans sprint. Kōbō conserve le catalogue et les affectations existantes, qui redeviennent disponibles à la réactivation.
 
 Le tiroir permet de regrouper les workspaces par sprint, ou d’afficher tous les workspaces et ceux sans sprint. Le choix d’onglet est propre à l’onglet du navigateur. Un changement d’onglet revient à l’accueil ; les brouillons de chat sont conservés. Les sprints se créent, se renomment, se réordonnent et se suppriment depuis leur menu. Supprimer un sprint désaffecte ses workspaces sans les supprimer. L’affectation est disponible à la création et dans le menu contextuel d’un workspace. Les messages groupés et suppressions d’archives utilisent le périmètre affiché et présentent leur sélection avant confirmation.

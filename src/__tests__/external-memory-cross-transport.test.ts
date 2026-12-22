@@ -27,12 +27,12 @@ beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), 'kobo-memory-transport-share-'))
   previousHome = process.env.KOBO_HOME
   process.env.KOBO_HOME = directory
+  _setSettingsPath(join(directory, 'settings.json'))
   externalToken = createExternalMcpCredential({
     name: 'Transport test',
     allWorkspaces: true,
     tools: EXTERNAL_TOOL_CATALOGUE.map((tool) => tool.name),
   }).token
-  _setSettingsPath(join(directory, 'settings.json'))
   runMigrations(getDb(join(directory, 'test.db')))
 })
 

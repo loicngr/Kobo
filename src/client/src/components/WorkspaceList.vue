@@ -158,15 +158,15 @@
     <!-- Scrollable groups -->
     <div
       class="col overflow-auto"
-      role="listbox"
-      aria-multiselectable="true"
+      :role="projectGroups.length ? 'listbox' : 'region'"
+      :aria-multiselectable="projectGroups.length ? 'true' : undefined"
       :aria-label="$t('workspaceList.a11y.list')"
       @keydown.down.prevent="moveFocus($event, 1)"
       @keydown.up.prevent="moveFocus($event, -1)"
     >
       <div v-for="group in projectGroups" :key="group.path" :class="{ 'wl-project-group': !flatten }"
         :role="flatten ? undefined : 'group'" :aria-label="flatten ? undefined : group.name">
-        <h3 v-if="!flatten" class="wl-project-label" :title="group.path">
+        <h3 v-if="!flatten" class="wl-project-label" :title="group.path" aria-hidden="true">
           <q-icon name="folder" size="16px" :color="group.color ?? 'kobo-3'" aria-hidden="true" />
           <span class="ellipsis">{{ group.name }}</span>
         </h3>
@@ -188,6 +188,7 @@
             </span>
             <q-badge
               :id="`${drawerId}-count-${section.key}`"
+              aria-hidden="true"
               :label="section.count"
               :color="section.badgeColor"
               :text-color="section.badgeText"
@@ -276,7 +277,7 @@
 
     <ActivityDigest v-if="!isWorkspacePane" />
 
-    <div class="wl-sprint-bar row items-center no-wrap" data-tour="sprint-tabs">
+    <div v-if="showSprints" class="wl-sprint-bar row items-center no-wrap" data-tour="sprint-tabs">
       <q-btn flat dense round icon="settings" class="q-mx-xs" color="kobo-3" :aria-label="$t('sprints.manage')">
         <q-tooltip>{{ $t('sprints.manage') }}</q-tooltip>
         <q-menu dark anchor="top left" self="bottom left" :offset="[0, 8]" class="wl-sprint-menu">
@@ -469,7 +470,9 @@
     </q-card>
   </q-dialog>
 
-  <WorkspaceGroupMessageDialog v-model="groupMessageOpen" :workspaces="groupMessageTargets" :scope="groupMessageScope" :reset-key="groupMessageResetKey" :from-selection="groupMessageFromSelection" />
+  <WorkspaceGroupMessageDialog v-model="groupMessageOpen" :workspaces="groupMessageTargets"
+    :scope="groupMessageScope"
+    :reset-key="groupMessageResetKey" :from-selection="groupMessageFromSelection" />
 
   <ManageTagsDialog
     v-if="tagsDialogWorkspace"
@@ -498,7 +501,7 @@ import { useWorktreeRestore } from 'src/composables/use-worktree-restore'
 import { useDevServerStore } from 'src/stores/dev-server'
 import { useLayoutStore } from 'src/stores/layout'
 import { useSettingsStore } from 'src/stores/settings'
-import { ALL_SPRINTS, NO_SPRINT, useSprintStore } from 'src/stores/sprints'
+import { ALL_SPRINTS, NO_SPRINT, useSprintStore, watchSprintDialog } from 'src/stores/sprints'
 import { useWebSocketStore } from 'src/stores/websocket'
 import type { Workspace } from 'src/stores/workspace'
 import { useWorkspaceStore } from 'src/stores/workspace'
@@ -535,42 +538,51 @@ const settingsStore = useSettingsStore()
 const router = useRouter()
 const layout = useLayoutStore()
 const { isDrawerCollapsed } = useIsMobile()
+const showSprints = computed(() => settingsStore.loaded && sprints.enabled)
+const activeSprint = computed(() => (showSprints.value ? sprints.active : ALL_SPRINTS))
 
 async function selectSprint(id: string) {
+  if (!showSprints.value) return
   const failure = await router.push({ name: 'workspace', query: { sprint: id } })
   if (!failure) sprints.setActive(id)
 }
 
 function manageSprints() {
-  $q.dialog({
+  const dialog = $q.dialog({
     title: t('sprints.create'),
     dark: true,
     prompt: { model: '', type: 'text', isValid: (v: string) => !!v.trim() && v.trim().length <= 100 },
     cancel: true,
-  }).onOk((name: string) => {
+  })
+  watchSprintDialog(dialog)
+  dialog.onOk((name: string) => {
     void sprints.mutate('', 'POST', { name: name.trim() }).catch((err) => notifyActionError(err, 'sprints.error'))
   })
 }
 
 function renameSprint(id: string, name: string) {
-  $q.dialog({
+  const dialog = $q.dialog({
     title: t('sprints.rename'),
     dark: true,
     prompt: { model: name, type: 'text', isValid: (v: string) => !!v.trim() && v.trim().length <= 100 },
     cancel: true,
-  }).onOk((value: string) => {
+  })
+  watchSprintDialog(dialog)
+  dialog.onOk((value: string) => {
     void sprints
       .mutate(`/${encodeURIComponent(id)}`, 'PATCH', { name: value.trim() })
       .catch((err) => notifyActionError(err, 'sprints.error'))
   })
 }
 function deleteSprint(id: string, name: string) {
-  $q.dialog({
+  const dialog = $q.dialog({
     title: t('sprints.delete'),
     message: t('sprints.deleteConfirm', { name }),
     dark: true,
     cancel: true,
-  }).onOk(() => {
+  })
+  watchSprintDialog(dialog)
+  dialog.onOk(() => {
     void sprints.mutate(`/${encodeURIComponent(id)}`, 'DELETE').catch((err) => notifyActionError(err, 'sprints.error'))
   })
 }
@@ -582,9 +594,16 @@ function moveSprint(index: number, delta: number) {
 }
 
 watch(
-  () => router.currentRoute?.value.query.sprint,
-  (id) => {
-    if (typeof id === 'string') sprints.setActive(id)
+  [() => settingsStore.loaded, () => router.currentRoute?.value.query.sprint],
+  ([loaded, id]) => {
+    if (loaded && typeof id === 'string') sprints.setActive(id)
+  },
+  { immediate: true },
+)
+watch(
+  showSprints,
+  (show) => {
+    if (show) void sprints.fetchSprints().catch((err) => console.error('[sprints]', err))
   },
   { immediate: true },
 )
@@ -598,8 +617,8 @@ watch(
       current === undefined ||
       previous === undefined ||
       current === previous ||
-      sprints.active === ALL_SPRINTS ||
-      (previous ?? NO_SPRINT) !== sprints.active ||
+      activeSprint.value === ALL_SPRINTS ||
+      (previous ?? NO_SPRINT) !== activeSprint.value ||
       router.currentRoute?.value.name !== 'workspace' ||
       router.currentRoute.value.params.id !== id
     )
@@ -617,12 +636,12 @@ watch(
 )
 const checkingMissingSprints = new Set<string>()
 watch(
-  () => [sprints.loaded, sprints.sprints.map((s) => s.id).join(','), sprints.active] as const,
+  () => [sprints.loaded, sprints.sprints.map((s) => s.id).join(','), activeSprint.value] as const,
   ([loaded]) => {
     if (
       loaded &&
       !checkingMissingSprints.has(sprints.active) &&
-      sprints.active !== ALL_SPRINTS &&
+      activeSprint.value !== ALL_SPRINTS &&
       sprints.active !== NO_SPRINT &&
       !sprints.sprints.some((s) => s.id === sprints.active)
     ) {
@@ -642,7 +661,6 @@ watch(
     }
   },
 )
-void sprints.fetchSprints().catch((err) => console.error('[sprints]', err))
 
 function tabLabel(id: string, name: string) {
   const count = store.workspaces.filter(
@@ -731,7 +749,8 @@ watch(
   },
   { immediate: true },
 )
-const inSprint = (w: Workspace) => sprints.active === ALL_SPRINTS || (w.sprintId ?? NO_SPRINT) === sprints.active
+const inSprint = (w: Workspace) =>
+  activeSprint.value === ALL_SPRINTS || (w.sprintId ?? NO_SPRINT) === activeSprint.value
 const passesFilters = (w: Workspace) =>
   inSprint(w) &&
   (w.id === store.selectedWorkspaceId ||
@@ -746,19 +765,24 @@ watch(searchArchived, (v) => localStorage.setItem('kobo:search-archived', v ? '1
 
 const groupMessageOpen = ref(false)
 const groupMessageTargets = ref<Workspace[]>([])
-const groupMessageScope = ref('')
+const groupMessageSprintName = ref('')
 const groupMessageResetKey = ref(0)
 const groupMessageFromSelection = ref(false)
+const groupMessageScope = computed(() => {
+  if (groupMessageFromSelection.value || (!showSprints.value && groupMessageSprintName.value))
+    return t('bulk.groupMessageScope', { count: groupMessageTargets.value.filter(canReceiveGroupMessage).length })
+  return showSprints.value ? groupMessageSprintName.value || t('sprints.all') : ''
+})
 function openGroupMessage() {
   // Leaving a selection-based list resets the dialog; consecutive megaphone openings keep its state.
   if (groupMessageFromSelection.value) groupMessageResetKey.value++
   groupMessageFromSelection.value = false
-  groupMessageScope.value =
-    sprints.active === ALL_SPRINTS
-      ? t('sprints.all')
-      : sprints.active === NO_SPRINT
+  groupMessageSprintName.value =
+    activeSprint.value === ALL_SPRINTS
+      ? ''
+      : activeSprint.value === NO_SPRINT
         ? t('sprints.none')
-        : (sprints.sprints.find((s) => s.id === sprints.active)?.name ?? t('sprints.none'))
+        : (sprints.sprints.find((s) => s.id === activeSprint.value)?.name ?? t('sprints.none'))
   groupMessageTargets.value = store.workspaces.filter(inSprint).map((workspace) => ({ ...workspace }))
   groupMessageOpen.value = true
 }
@@ -770,7 +794,6 @@ function openGroupMessageFromSelection(ids: string[]) {
   if (!targets.length) return
   groupMessageFromSelection.value = true
   groupMessageResetKey.value++
-  groupMessageScope.value = t('bulk.groupMessageScope', { count: targets.length })
   groupMessageTargets.value = targets.map((workspace) => ({ ...workspace }))
   groupMessageOpen.value = true
 }
@@ -1191,7 +1214,7 @@ const bulkSelection = computed(() =>
   }),
 )
 watch(
-  [() => sprints.active, searchQuery, favoritesOnly, tagFilter, searchArchived],
+  [activeSprint, searchQuery, favoritesOnly, tagFilter, searchArchived],
   () => {
     selectedIds.value = []
   },
@@ -1210,19 +1233,20 @@ function removeBulkSelection(ids: string[]) {
   selectedIds.value = selectedIds.value.filter((id) => !ids.includes(id))
 }
 
-let pendingSelection: { id: string; sprint: string } | null = null
+let pendingSelection: { id: string; sprint: string | undefined } | null = null
 function selectWorkspace(id: string) {
   selectedIds.value = []
-  if (pendingSelection?.id === id && pendingSelection.sprint === sprints.active) return
-  const selection = { id, sprint: sprints.active }
+  const query = sprints.query
+  if (pendingSelection?.id === id && pendingSelection.sprint === query.sprint) return
+  const selection = { id, sprint: query.sprint }
   pendingSelection = selection
   const alreadySelected = store.selectedWorkspaceId === id
-  const clearMarker = markInternalSprintTarget(id, sprints.active)
+  const clearMarker = markInternalSprintTarget(id, query.sprint)
   void router
     .push({
       name: 'workspace',
       params: { id },
-      query: { sprint: sprints.active },
+      query,
       state: { koboSprintContext: true },
     })
     .then((failure) => {
@@ -1235,7 +1259,7 @@ function selectWorkspace(id: string) {
         void store.markRead(id)
     })
     .catch(() => {
-      $q.notify({ type: 'negative', message: t('sprints.error'), position: 'top' })
+      $q.notify({ type: 'negative', message: t('workspace.navigationError'), position: 'top' })
     })
     .finally(() => {
       clearMarker()

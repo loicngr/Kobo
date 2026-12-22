@@ -6,7 +6,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { Hono } from 'hono'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { closeDb, getDb } from '../server/db/index.js'
 import { runMigrations } from '../server/db/migrations.js'
 import mcp from '../server/routes/mcp.js'
@@ -14,7 +14,9 @@ import {
   createExternalMcpCredential,
   revokeExternalMcpCredential,
 } from '../server/services/external-mcp-credentials-service.js'
+import { _setSettingsPath, updateGlobalSettings } from '../server/services/settings-service.js'
 import { createSprint } from '../server/services/sprint-service.js'
+import { executeWorkspaceCreationTool } from '../server/services/workspace-creation-mcp-service.js'
 import { createWorkspace } from '../server/services/workspace-service.js'
 
 let dir: string
@@ -24,6 +26,7 @@ beforeEach(() => {
   previous = process.env.KOBO_HOME
   dir = mkdtempSync(join(tmpdir(), 'sprint-mcp-'))
   process.env.KOBO_HOME = dir
+  _setSettingsPath(join(dir, 'settings.json'))
   runMigrations(getDb(join(dir, 'test.db')))
 })
 afterEach(() => {
@@ -91,6 +94,25 @@ it.each(['http', 'stdio'])(
       expect(
         JSON.parse((workspaces.content as { text: string }[])[0].text).map((item: { id: string }) => item.id),
       ).toEqual([one.id])
+      updateGlobalSettings({ sprintsEnabled: false })
+      const disabled = (await client.listTools()).tools
+      expect(disabled.map((tool) => tool.name)).toEqual(['list_workspaces'])
+      expect(disabled[0].inputSchema.properties).not.toHaveProperty('sprint_id')
+      for (const [name, args] of [
+        ['list_sprints', {}],
+        ['get_workspace_sprint', { workspace_id: one.id }],
+        ['assign_workspace_sprint', { workspace_id: one.id, sprint_id: null }],
+        ['list_workspaces', { sprint_id: sprint.id }],
+      ] as const)
+        expect((await client.callTool({ name, arguments: args })).isError).toBe(true)
+      const visible = await client.callTool({ name: 'list_workspaces', arguments: {} })
+      expect(JSON.parse((visible.content as { text: string }[])[0].text)).toEqual([
+        expect.objectContaining({ id: one.id }),
+      ])
+      updateGlobalSettings({ sprintsEnabled: true })
+      expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual(names)
+      const restored = await client.callTool({ name: 'get_workspace_sprint', arguments: { workspace_id: one.id } })
+      expect(JSON.parse((restored.content as { text: string }[])[0].text)).toMatchObject({ sprintId: sprint.id })
       revokeExternalMcpCredential(key.credential.id)
       if (transport === 'http') await expect(client.callTool({ name: 'list_sprints', arguments: {} })).rejects.toThrow()
       else expect((await client.callTool({ name: 'list_sprints', arguments: {} })).isError).toBe(true)
@@ -121,5 +143,24 @@ it('requires both global scope and the matching grant for catalogue mutation', a
     ).json()
   expect((await call(scoped.token, 'create_sprint', { name: 'No' })).result.isError).toBe(true)
   expect((await call(reader.token, 'create_sprint', { name: 'No' })).result.isError).toBe(true)
+  updateGlobalSettings({ sprintsEnabled: false })
+  expect((await call(global.token, 'create_sprint', { name: 'No' })).result.isError).toBe(true)
+  updateGlobalSettings({ sprintsEnabled: true })
   expect((await call(global.token, 'create_sprint', { name: 'Yes' })).result.isError).not.toBe(true)
+})
+
+it('rejects a disabled sprint before PR checkout but permits creating unassigned workspaces', async () => {
+  updateGlobalSettings({ sprintsEnabled: false })
+  const dispatch = vi.fn(async () => Response.json({ id: 'new' }))
+  const base = { name: 'New', project_path: '/repo', source_branch: 'main', working_branch: 'branch' }
+  await expect(
+    executeWorkspaceCreationTool(
+      'create_workspace',
+      { ...base, sprint_id: 'sprint', pr_url: 'https://example.com/repo/pull/1' },
+      dispatch,
+    ),
+  ).rejects.toThrow(/sprints are disabled/i)
+  expect(dispatch).not.toHaveBeenCalled()
+  for (const input of [base, { ...base, sprint_id: null }])
+    await expect(executeWorkspaceCreationTool('create_workspace', input, dispatch)).resolves.toEqual({ id: 'new' })
 })

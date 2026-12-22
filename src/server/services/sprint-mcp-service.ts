@@ -1,6 +1,18 @@
-import { SPRINT_TOOLS } from '../../shared/sprint-tools.js'
+import type { Tool } from '@modelcontextprotocol/sdk/types.js'
+import { isSprintTool, SPRINT_TOOLS } from '../../shared/sprint-tools.js'
 import * as sprint from './sprint-service.js'
 import { getWorkspace } from './workspace-service.js'
+
+export function filterSprintTools(tools: Tool[]): Tool[] {
+  if (sprint.sprintsEnabled()) return tools
+  return tools
+    .filter((tool) => !isSprintTool(tool.name))
+    .map((tool) => {
+      if (!tool.inputSchema.properties?.sprint_id) return tool
+      const { sprint_id: _sprint, ...properties } = tool.inputSchema.properties
+      return { ...tool, inputSchema: { ...tool.inputSchema, properties } }
+    })
+}
 
 export async function executeSprintTool(name: string, args: Record<string, unknown>) {
   const tool = SPRINT_TOOLS.find((item) => item.name === name)
@@ -26,6 +38,7 @@ export async function executeSprintTool(name: string, args: Record<string, unkno
     const workspace = await sprint.assignSprint(args.workspace_id, args.sprint_id)
     return { workspaceId: workspace.id, sprintId: workspace.sprintId }
   }
+  sprint.assertSprintsEnabled()
   const workspace = getWorkspace(args.workspace_id)
   if (!workspace) throw new Error('Workspace not found')
   return { workspaceId: workspace.id, sprintId: workspace.sprintId }

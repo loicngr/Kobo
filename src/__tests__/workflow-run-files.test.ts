@@ -126,11 +126,17 @@ describe('workflow agent transcripts', () => {
       { line: 2, type: 'assistant', timestamp: 't2', message: null, truncated: true },
     ])
     expect(first.nextOffset).toBe(3)
-    const second = await readWorkflowTranscript(run(), 'a1', 3, 2)
+    const second = await readWorkflowTranscript(run(), 'a1', 3, 1)
     expect(second).toEqual({
       entries: [{ line: 3, type: 'assistant', timestamp: 't3', message: { role: 'assistant', content: 'bye' } }],
       nextOffset: null,
     })
+  })
+
+  it('skips null transcript lines without losing subsequent messages', async () => {
+    fs.writeFileSync(transcript(), 'null\n{"type":"assistant","message":"done"}\n')
+    const page = await readWorkflowTranscript(run(), 'a1', 0, 10)
+    expect(page.entries).toEqual([{ line: 1, type: 'assistant', timestamp: null, message: 'done' }])
   })
 
   it('only accepts agent ids of the stored snapshot', async () => {
@@ -164,6 +170,11 @@ describe('workflow results', () => {
   it('bounds a large result', () => {
     summary({ taskId: 'k1', status: 'completed', result: 'x'.repeat(300 * 1024) })
     expect(readWorkflowResult(run())).toMatchObject({ result: null, resultTruncated: true })
+  })
+
+  it.each([null, false, 'invalid'])('reports a non-object summary as unavailable (%j)', (body) => {
+    summary(body)
+    expect(() => readWorkflowResult(run())).toThrow(expect.objectContaining({ status: 404, code: 'unavailable' }))
   })
 })
 

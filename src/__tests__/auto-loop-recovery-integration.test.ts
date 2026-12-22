@@ -165,6 +165,114 @@ describe('auto-loop recovery integration', () => {
     expect(loop.getStatus(id)).toMatchObject({ auto_loop: true, state: 'blocked' })
   })
 
+  it.each([
+    ['wakeup', 0],
+    ['cron', 1],
+  ] as const)('honors a fresh %s queued behind the admission gate in a continuous loop', async (schedule, ready) => {
+    const { createIdleSession } = await import('../server/services/workspace-service.js')
+    const previous = createIdleSession(id)
+    db.prepare("UPDATE agent_sessions SET status='completed', engine_session_id='previous' WHERE id=?").run(previous.id)
+    db.prepare(
+      "UPDATE workspaces SET auto_loop_session_mode='continuous', auto_loop_ready=?, status='awaiting-user' WHERE id=?",
+    ).run(ready, id)
+    const prompt = 'Follow up in a new conversation'
+    if (schedule === 'wakeup') {
+      const wakeup = await import('../server/services/wakeup-service.js')
+      wakeup.schedule(id, 60, prompt, undefined)
+    } else {
+      const cron = await import('../server/services/cron-service.js')
+      cron.arm(id, { expression: '* * * * *', prompt, oneShot: true })
+    }
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(starts).not.toHaveBeenCalled()
+    db.prepare("UPDATE workspaces SET status='executing' WHERE id=?").run(id)
+    loop.resumeWaitingWorkspaces()
+    await flush()
+    expect(starts).toHaveBeenCalledOnce()
+    expect(starts.mock.lastCall?.[0].prompt).toContain(prompt)
+    expect(starts.mock.lastCall?.[0].resumeFromEngineSessionId).toBeUndefined()
+    expect(orch._getControllers().get(id)?.agentSessionId).not.toBe(previous.id)
+  })
+
+  it('rejects an oversized wakeup over HTTP without replacing the original at the queue limit', async () => {
+    const { default: router } = await import('../server/routes/workspaces.js')
+    const { listLoopMessages } = await import('../server/services/auto-loop-message-service.js')
+    orch.startAgent(id, '/tmp', 'working')
+    await flush()
+    emitter({ kind: 'session:started', engineSessionId: 'original' })
+    const schedule = (length: number) =>
+      router.request(`/${id}/pending-wakeup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ delaySeconds: 60, mode: 'fresh', prompt: 'x'.repeat(length) }),
+      })
+    expect((await schedule(100_000)).status).toBe(200)
+    const rejected = await schedule(100_001)
+    expect(rejected.status).toBe(400)
+    expect(await rejected.text()).toContain('100000')
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(listLoopMessages(id).map((message) => message.content.length)).toEqual([100_000])
+  })
+
+  it('retries a wakeup after a temporary queue insert failure with the original idempotency key', async () => {
+    const wakeup = await import('../server/services/wakeup-service.js')
+    const { listLoopMessages } = await import('../server/services/auto-loop-message-service.js')
+    orch.startAgent(id, '/tmp', 'working')
+    await flush()
+    emitter({ kind: 'session:started', engineSessionId: 'original' })
+    const createdAt = new Date().toISOString()
+    const pending = wakeup.schedule(id, 60, 'Follow up separately', undefined)
+    db.exec(`CREATE TRIGGER reject_instruction BEFORE INSERT ON auto_loop_messages
+      BEGIN SELECT RAISE(ABORT, 'queue temporarily unavailable'); END`)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(wakeup.getPending(id)).toEqual(pending)
+    db.exec('DROP TRIGGER reject_instruction')
+    await vi.advanceTimersByTimeAsync(14_999)
+    expect(listLoopMessages(id)).toEqual([])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(listLoopMessages(id)).toMatchObject([
+      { clientMessageId: `wakeup:${createdAt}`, content: 'Follow up separately', state: 'pending' },
+    ])
+    expect(wakeup.getPending(id)).toBeNull()
+    expect(starts).toHaveBeenCalledOnce()
+  })
+
+  it('skips a wakeup after five retries if the queue keeps rejecting it', async () => {
+    const wakeup = await import('../server/services/wakeup-service.js')
+    const { emitEphemeral } = await import('../server/services/websocket-service.js')
+    db.exec(`CREATE TRIGGER reject_instruction BEFORE INSERT ON auto_loop_messages
+      BEGIN SELECT RAISE(ABORT, 'queue unavailable'); END`)
+    const pending = wakeup.schedule(id, 60, 'Follow up separately', undefined)
+    await vi.advanceTimersByTimeAsync(60_000 + 5 * 15_000 - 1)
+    expect(wakeup.getPending(id)).toEqual(pending)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(wakeup.getPending(id)).toBeNull()
+    expect(emitEphemeral).toHaveBeenCalledWith(id, 'wakeup:skipped', { reason: 'queue unavailable' })
+    expect(starts).not.toHaveBeenCalled()
+  })
+
+  it('queues a fresh wakeup during an active continuous iteration and starts a distinct conversation next', async () => {
+    const wakeup = await import('../server/services/wakeup-service.js')
+    const { listLoopMessages } = await import('../server/services/auto-loop-message-service.js')
+    db.prepare("UPDATE workspaces SET auto_loop_session_mode='continuous' WHERE id=?").run(id)
+    const first = orch.startAgent(id, '/tmp', 'working')
+    await flush()
+    emitter({ kind: 'session:started', engineSessionId: 'original' })
+    wakeup.schedule(id, 60, 'Follow up separately', undefined)
+    await vi.advanceTimersByTimeAsync(90_000)
+
+    expect(starts).toHaveBeenCalledOnce()
+    expect(wakeup.getPending(id)).toBeNull()
+    expect(listLoopMessages(id)).toMatchObject([{ content: 'Follow up separately', state: 'pending' }])
+    emitter({ kind: 'session:ended', reason: 'completed', exitCode: 0 })
+    await flush()
+    expect(starts).toHaveBeenCalledTimes(2)
+    expect(starts.mock.lastCall?.[0].prompt).toContain('Follow up separately')
+    expect(starts.mock.lastCall?.[0].resumeFromEngineSessionId).toBeUndefined()
+    expect(orch.getActiveSessionId(id)).not.toBe(first.agentSessionId)
+    expect(listLoopMessages(id)).toMatchObject([{ state: 'dispatching', sessionId: orch.getActiveSessionId(id) }])
+  })
+
   it.each(['wakeup', 'cron'])('releases a planned %s after a manual workspace quota expires', async (schedule) => {
     db.prepare("UPDATE workspaces SET auto_loop=0,status='quota' WHERE id=?").run(id)
     quota.arm(id, 120_000, { resetsAt: null, source: 'fallback_ladder', reason: 'quota', retryCount: 1 })
@@ -386,6 +494,27 @@ describe('auto-loop recovery integration', () => {
     await orch._handleQuota(id)
     expect(loop.getStatus(id).auto_loop).toBe(true)
     expect(quota.getPending(id)).not.toBeNull()
+  })
+
+  it.each([false, true])('applies a quota lookup only to its own fallback (replaced: %s)', async (replace) => {
+    const { refreshNow } = await import('../server/services/usage/poller.js')
+    const resetsAt = new Date(Date.now() + 30 * 60_000).toISOString()
+    vi.mocked(refreshNow).mockResolvedValueOnce({
+      providerId: 'claude-code',
+      status: 'ok',
+      buckets: [{ id: 'five_hour', label: '5h', usedPct: 100, resetsAt }],
+      fetchedAt: new Date().toISOString(),
+    })
+    const lookup = orch._handleQuota(id)
+    const fallback = quota.getPending(id)!
+    if (replace) {
+      quota.cancel(id, 'user')
+      quota.arm(id, 15 * 60_000, fallback)
+      expect(quota.getPending(id)).toEqual(fallback)
+    }
+    await lookup
+    if (replace) expect(quota.getPending(id)).toEqual(fallback)
+    else expect(quota.getPending(id)).toMatchObject({ source: 'usage_api', resetsAt })
   })
 
   it('control: recognized category-other HTTP 500 schedules durable retry', async () => {

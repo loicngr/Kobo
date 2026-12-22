@@ -24,7 +24,7 @@ import { executeMemoryMcpTool } from '../services/memory-mcp-service.js'
 import { resolveWorkspaceMemoryScope } from '../services/memory-service.js'
 import { executeProgressBarTool, progressErrorData } from '../services/progress-bar-mcp-service.js'
 import { ProgressBarError } from '../services/progress-bar-service.js'
-import { executeSprintTool } from '../services/sprint-mcp-service.js'
+import { executeSprintTool, filterSprintTools } from '../services/sprint-mcp-service.js'
 import { executeWorkspaceCreationTool, WorkspaceCreationMcpError } from '../services/workspace-creation-mcp-service.js'
 import { executeWorkspaceDialogueTool } from '../services/workspace-dialogue-service.js'
 import {
@@ -141,7 +141,8 @@ app.all('/', async (c) => {
   })
   server.setRequestHandler(ListToolsRequestSchema, async () => {
     const principal = currentPrincipal()
-    return { tools: EXTERNAL_TOOL_CATALOGUE.filter((tool) => canUseExternalMcpTool(principal, tool.name)) }
+    const tools = EXTERNAL_TOOL_CATALOGUE.filter((tool) => canUseExternalMcpTool(principal, tool.name))
+    return { tools: filterSprintTools(tools) }
   })
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const source = createMcpClientContext(

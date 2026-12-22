@@ -7,6 +7,7 @@ import ActivityFeed from '../components/ActivityFeed.vue'
 import en from '../i18n/en'
 import { useAgentStreamStore } from '../stores/agent-stream'
 import { usePinnedMessagesStore } from '../stores/pinned-messages'
+import { useSettingsStore } from '../stores/settings'
 import { useWebSocketStore } from '../stores/websocket'
 import { useWorkspaceStore } from '../stores/workspace'
 
@@ -68,6 +69,33 @@ const globalStubs = {
 }
 
 describe('ActivityFeed.vue', () => {
+  it('only shows verbose raw output from the selected session', async () => {
+    vi.mocked(fetch).mockImplementation(async () => Response.json({ events: [], hasMore: false }))
+    const store = useWorkspaceStore()
+    store.selectedSessionId = 'current'
+    useSettingsStore().showVerboseSystemMessages = true
+    useAgentStreamStore().reset(
+      'verbose',
+      [
+        { kind: 'message:raw', content: 'current output' },
+        { kind: 'message:raw', content: 'other output' },
+      ],
+      ['2026-01-02T00:00:00Z', '2026-01-01T00:00:00Z'],
+      { sessionIds: ['current', 'other'] },
+    )
+    const wrapper = mount(ActivityFeed, {
+      props: { workspaceId: 'verbose' },
+      global: { plugins: [i18n], stubs: globalStubs },
+    })
+    expect(wrapper.text()).toContain('current output')
+    expect(wrapper.text()).not.toContain('other output')
+    store.selectedSessionId = 'other'
+    await nextTick()
+    expect(wrapper.text()).toContain('other output')
+    expect(wrapper.text()).not.toContain('current output')
+    wrapper.unmount()
+  })
+
   it('hydrates session history even when the workspace sync already contains a recent fragment', async () => {
     const store = useWorkspaceStore()
     store.selectedWorkspaceId = 'partial'
@@ -116,6 +144,18 @@ describe('ActivityFeed.vue', () => {
       expect.anything(),
     )
     expect(stream.eventIdsFor('partial')).toEqual(['old', 'recent'])
+    wrapper.unmount()
+  })
+
+  it('consumes a search target once when its selected session becomes available', async () => {
+    const wrapper = mount(ActivityFeed, {
+      props: { workspaceId: 'search' },
+      global: { plugins: [i18n], stubs: globalStubs },
+    })
+    expect(wrapper.emitted('focusConsumed')).toBeUndefined()
+    await wrapper.setProps({ focusEventId: 'e1' })
+    await wrapper.setProps({ focusEventId: undefined })
+    expect(wrapper.emitted('focusConsumed')).toEqual([['e1']])
     wrapper.unmount()
   })
 

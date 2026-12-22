@@ -95,7 +95,6 @@ it('starts with the workspace configuration and keeps the current session by def
     agentPermissionMode: 'bypass',
     additionalInstructions: '',
     newSession: false,
-    returnToSession: false,
   })
   view.unmount()
 })
@@ -225,18 +224,40 @@ it('forces a fresh Plan review during activity while preserving both return choi
   await view.setProps({ parallel: true })
   const toggles = view.findAllComponents({ name: 'QToggle' })
   expect(toggles[0]!.props()).toMatchObject({ modelValue: true, disable: true })
-  expect(toggles[1]!.props('disable')).toBe(false)
+  expect(toggles[1]!.props()).toMatchObject({ modelValue: true, disable: false })
   expect(view.findAllComponents({ name: 'QSelect' })[3]!.props()).toMatchObject({ modelValue: 'plan', disable: true })
   await view.findAllComponents({ name: 'QBtn' }).at(-1)!.trigger('click')
   expect(view.emitted('submit')?.[0]?.[0]).toMatchObject({
     newSession: true,
-    returnToSession: false,
     agentPermissionMode: 'plan',
   })
+  expect(view.emitted('submit')?.[0]?.[0]).not.toHaveProperty('returnToSession')
+  toggles[1]!.vm.$emit('update:modelValue', false)
+  await view.vm.$nextTick()
+  await view.findAllComponents({ name: 'QBtn' }).at(-1)!.trigger('click')
+  expect(view.emitted('submit')?.[1]?.[0]).toMatchObject({ newSession: true, returnToSession: false })
   toggles[1]!.vm.$emit('update:modelValue', true)
   await view.vm.$nextTick()
   await view.findAllComponents({ name: 'QBtn' }).at(-1)!.trigger('click')
-  expect(view.emitted('submit')?.[1]?.[0]).toMatchObject({ newSession: true, returnToSession: true })
+  expect(view.emitted('submit')?.[2]?.[0]).toMatchObject({ returnToSession: true })
+  await view.setProps({ modelValue: false })
+  await view.setProps({ modelValue: true })
+  expect(view.findAllComponents({ name: 'QToggle' })[1]!.props('modelValue')).toBe(true)
+  view.unmount()
+})
+
+it('defaults to returning once the parallel source can receive the report', async () => {
+  const view = mountDialog({ parallel: true, canReturnToSession: false })
+  const toggle = () => view.findAllComponents({ name: 'QToggle' })[1]!
+  expect(toggle().props()).toMatchObject({ modelValue: false, disable: true })
+  await view.findAllComponents({ name: 'QBtn' }).at(-1)!.trigger('click')
+  expect(view.emitted('submit')?.[0]?.[0]).not.toHaveProperty('returnToSession')
+  await view.setProps({ canReturnToSession: true })
+  expect(toggle().props()).toMatchObject({ modelValue: true, disable: false })
+  await view.setProps({ parallel: false })
+  expect(toggle()).toBeUndefined()
+  await view.findAllComponents({ name: 'QBtn' }).at(-1)!.trigger('click')
+  expect(view.emitted('submit')?.[1]?.[0]).not.toHaveProperty('returnToSession')
   view.unmount()
 })
 

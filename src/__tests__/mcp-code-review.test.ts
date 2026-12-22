@@ -20,6 +20,7 @@ import {
   revokeInternalMcpCapability,
 } from '../server/services/internal-mcp-capability-service.js'
 import { ReviewRequestError, startWorkspaceReview } from '../server/services/review-service.js'
+import { _setSettingsPath } from '../server/services/settings-service.js'
 
 vi.mock('../server/services/review-service.js', async (original) => ({
   ...(await original<typeof import('../server/services/review-service.js')>()),
@@ -34,6 +35,7 @@ beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), 'kobo-mcp-review-'))
   previousHome = process.env.KOBO_HOME
   process.env.KOBO_HOME = directory
+  _setSettingsPath(join(directory, 'settings.json'))
   runMigrations(getDb(join(directory, 'test.db')))
   vi.mocked(startWorkspaceReview).mockClear()
 })
@@ -113,8 +115,13 @@ it('requires an explicit tool grant', async () => {
 it('uses a new session by default, allows UI session reuse, and reports launch conflicts', async () => {
   const client = await httpClient(credential().token)
   try {
+    const tool = (await client.listTools()).tools.find((item) => item.name === 'start_code_review')!
+    expect(tool.inputSchema.properties?.return_to_session).not.toHaveProperty('default')
+    expect(tool.description).toMatch(/parallel reviews? .*by default/i)
     await client.callTool({ name: 'start_code_review', arguments: { workspace_id: 'own' } })
     expect(startWorkspaceReview).toHaveBeenLastCalledWith('own', { newSession: true })
+    await client.callTool({ name: 'start_code_review', arguments: { workspace_id: 'own', return_to_session: false } })
+    expect(startWorkspaceReview).toHaveBeenLastCalledWith('own', { newSession: true, returnToSession: false })
     await client.callTool({ name: 'start_code_review', arguments: { workspace_id: 'own', new_session: false } })
     expect(startWorkspaceReview).toHaveBeenLastCalledWith('own', { newSession: false })
     vi.mocked(startWorkspaceReview).mockRejectedValueOnce(

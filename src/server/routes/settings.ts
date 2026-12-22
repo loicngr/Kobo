@@ -27,6 +27,7 @@ import {
 import { getSuitePrompts } from '../services/skill-suite-prompts.js'
 import { restartSlack } from '../services/slack/slack-service.js'
 import { listTemplates, replaceAllTemplates, validateTemplatesForReplacement } from '../services/templates-service.js'
+import { broadcastAll } from '../services/websocket-service.js'
 import { previewWsEventsRetention } from '../services/ws-events-retention-worker-service.js'
 
 /** Hono sub-router for global and per-project settings CRUD. */
@@ -177,6 +178,13 @@ app.get('/mcp-servers', (c) => {
   }
 })
 
+function applyGlobalChanges(previous: GlobalSettings, updated: GlobalSettings) {
+  if (updated.slackEnabled !== previous.slackEnabled) void restartSlack().catch(() => undefined)
+  if (updated.sprintsEnabled !== previous.sprintsEnabled) {
+    broadcastAll('settings:sprints', { enabled: updated.sprintsEnabled })
+  }
+}
+
 // PUT /api/settings/global — update global settings
 app.put('/global', async (c) => {
   try {
@@ -190,6 +198,8 @@ app.put('/global', async (c) => {
       return c.json({ error: 'Invalid memoryMode' }, 400)
     if ('cascadeOnPrMerged' in body && typeof body.cascadeOnPrMerged !== 'boolean')
       return c.json({ error: 'cascadeOnPrMerged must be a boolean' }, 400)
+    if ('sprintsEnabled' in body && typeof body.sprintsEnabled !== 'boolean')
+      return c.json({ error: 'sprintsEnabled must be a boolean' }, 400)
     if ('serializeDevServerStarts' in body && typeof body.serializeDevServerStarts !== 'boolean')
       return c.json({ error: 'serializeDevServerStarts must be a boolean' }, 400)
     if (
@@ -209,11 +219,10 @@ app.put('/global', async (c) => {
         return c.json({ error: error instanceof Error ? error.message : 'Invalid memory limits' }, 400)
       }
     }
-    const previousLimit =
-      'maxConcurrentAgents' in body ? settingsService.getGlobalSettings().maxConcurrentAgents : undefined
-    const slackWasEnabled = settingsService.getGlobalSettings().slackEnabled
+    const previous = settingsService.getGlobalSettings()
+    const previousLimit = 'maxConcurrentAgents' in body ? previous.maxConcurrentAgents : undefined
     const updated = settingsService.updateGlobalSettings(body)
-    if (updated.slackEnabled !== slackWasEnabled) void restartSlack().catch(() => undefined)
+    applyGlobalChanges(previous, updated)
     if (previousLimit && (updated.maxConcurrentAgents === 0 || updated.maxConcurrentAgents > previousLimit))
       notifyCapacityAvailable()
     if ('serializeDevServerStarts' in body || 'maxRunningDevServers' in body) resumeQueuedDevServers()
@@ -316,9 +325,9 @@ app.post('/import', async (c) => {
     }
     // Settings validates its section before writing. Each file is replaced
     // atomically; this is not a transaction spanning the two files.
-    const slackWasEnabled = settingsService.getGlobalSettings().slackEnabled
+    const previous = settingsService.getGlobalSettings()
     settingsService.importConfigBundle(body)
-    if (settingsService.getGlobalSettings().slackEnabled !== slackWasEnabled) void restartSlack().catch(() => undefined)
+    applyGlobalChanges(previous, settingsService.getGlobalSettings())
     resumeQueuedDevServers()
     if (validatedTemplates !== undefined) {
       // Accept missing templates for backward-compatible bundles.

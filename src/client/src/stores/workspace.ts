@@ -444,7 +444,34 @@ let _prSnapshotsDebounceTimer: ReturnType<typeof setTimeout> | null = null
 // `_prSnapshotsDebounceTimer` above).
 let _workspacesInfoRequestToken = 0
 let _prSnapshotsRequestToken = 0
-const _workspaceEventVersions = new Map<string, number>()
+let _workspaceEventVersion = 0
+const _workspaceEventVersions = new Map<string, Map<keyof Workspace, number>>()
+
+function markWorkspaceEvent(id: string, fields: (keyof Workspace)[]) {
+  const versions = _workspaceEventVersions.get(id) ?? new Map<keyof Workspace, number>()
+  const version = ++_workspaceEventVersion
+  for (const field of fields) versions.set(field, version)
+  _workspaceEventVersions.set(id, versions)
+}
+
+// An unread event can arrive while a completed session's HTTP snapshot is
+// loading. Keep the live fields without losing unrelated changes like initialPrompt.
+function mergeWorkspaceRead<T extends Partial<Workspace>>(
+  incoming: T,
+  current: Workspace | undefined,
+  started: number,
+): T {
+  if (!current) return incoming
+  for (const [field, version] of _workspaceEventVersions.get(current.id) ?? []) {
+    if (version > started) Object.assign(incoming, { [field]: current[field] })
+  }
+  return incoming
+}
+
+function statusChangedSince(id: string, started: number): boolean {
+  return (_workspaceEventVersions.get(id)?.get('status') ?? 0) > started
+}
+
 const _prSnapshotVersions = new Map<string, number>()
 // Pending notification-prefs saves per workspace: bookkeeping for overlapping calls.
 interface PrefsSave {
@@ -463,9 +490,14 @@ function sameNotificationPrefs(a: WorkspaceNotificationPrefs, b: WorkspaceNotifi
     (key) => a[key] === b[key],
   )
 }
-const _sessionsRequestVersions = new Map<string, number>()
-const _sessionReads = new WeakMap<object, Map<string, AbortController>>()
-function sessionReads(store: object): Map<string, AbortController> {
+interface SessionRead {
+  controller: AbortController
+  navigation: boolean
+  stale: boolean
+  waiters: (() => void)[]
+}
+const _sessionReads = new WeakMap<object, Map<string, SessionRead>>()
+function sessionReads(store: object): Map<string, SessionRead> {
   let reads = _sessionReads.get(store)
   if (!reads) {
     reads = new Map()
@@ -525,6 +557,8 @@ export const useWorkspaceStore = defineStore('workspace', {
     loadingSessions: {} as Record<string, boolean>,
     sessionsErrors: {} as Record<string, string>,
     selectedSessionId: null as string | null,
+    // A round trip back to the same selection still supersedes an older request.
+    sessionNavigationVersion: 0,
     contextUsageByWorkspace: {} as Record<string, Record<string, SessionContextUsage>>,
     archivedWorkspaces: [] as Workspace[],
     archivedLoaded: false,
@@ -605,6 +639,18 @@ export const useWorkspaceStore = defineStore('workspace', {
       state.workspaces.find((w) => w.id === state.selectedWorkspaceId) ??
       state.archivedWorkspaces.find((w) => w.id === state.selectedWorkspaceId) ??
       null,
+
+    // The local queue is drained only by the owning session's end event.
+    otherRunningPrimaryId(state): string | undefined {
+      const id = state.selectedWorkspaceId
+      if (!id || !state.selectedSessionId) return
+      const owner = state.agentLivenessLoaded[id]
+        ? state.agentLiveness[id]?.agentSessionId
+        : (state.activeAgentSessionIds[id] ??
+          state.sessions.find((s) => s.workspaceId === id && s.role !== 'parallel-review' && s.status === 'running')
+            ?.id)
+      return owner === state.selectedSessionId ? undefined : owner
+    },
 
     // A drawer-muted workspace is grouped by activity alone (running / idle), never as needing attention.
     needsAttention(state): Workspace[] {
@@ -731,10 +777,7 @@ export const useWorkspaceStore = defineStore('workspace', {
       }
       _workspaceEventVersions.delete(id)
       _prSnapshotVersions.delete(id)
-      _sessionsRequestVersions.delete(id)
-      sessionReads(this).get(id)?.abort()
-      sessionReads(this).delete(id)
-      delete this.loadingSessions[id]
+      this.cancelSessionReads(id)
       delete this.sessionsErrors[id]
       _workspaceDetailsRequestVersions.delete(id)
       useAgentStreamStore().clear(id)
@@ -974,7 +1017,7 @@ export const useWorkspaceStore = defineStore('workspace', {
 
     async fetchWorkspaces() {
       const requestVersion = ++this.listRequestVersion
-      const eventsAtStart = new Map(_workspaceEventVersions)
+      const eventsAtStart = _workspaceEventVersion
       const lifecycleVersion = this.workspaceLifecycleVersion
       this.loading = true
       try {
@@ -982,9 +1025,7 @@ export const useWorkspaceStore = defineStore('workspace', {
         if (requestVersion !== this.listRequestVersion || lifecycleVersion !== this.workspaceLifecycleVersion) return
         const current = new Map(this.workspaces.map((workspace) => [workspace.id, workspace]))
         this.workspaces = (Array.isArray(data) ? data : (data.workspaces ?? [])).map((workspace) =>
-          (_workspaceEventVersions.get(workspace.id) ?? 0) !== (eventsAtStart.get(workspace.id) ?? 0)
-            ? (current.get(workspace.id) ?? workspace)
-            : workspace,
+          mergeWorkspaceRead(workspace, current.get(workspace.id), eventsAtStart),
         )
         useWebSocketStore().reconcileWorkspaceSubscriptions()
         this.listLoadError = null
@@ -1022,7 +1063,7 @@ export const useWorkspaceStore = defineStore('workspace', {
 
     async fetchArchivedWorkspaces() {
       const requestVersion = ++this.archivedListRequestVersion
-      const eventsAtStart = new Map(_workspaceEventVersions)
+      const eventsAtStart = _workspaceEventVersion
       const lifecycleVersion = this.workspaceLifecycleVersion
       try {
         const workspaces = await apiFetch<Workspace[]>('/api/workspaces/archived')
@@ -1030,9 +1071,7 @@ export const useWorkspaceStore = defineStore('workspace', {
           return
         const current = new Map(this.archivedWorkspaces.map((workspace) => [workspace.id, workspace]))
         this.archivedWorkspaces = workspaces.map((workspace) =>
-          (_workspaceEventVersions.get(workspace.id) ?? 0) !== (eventsAtStart.get(workspace.id) ?? 0)
-            ? (current.get(workspace.id) ?? workspace)
-            : workspace,
+          mergeWorkspaceRead(workspace, current.get(workspace.id), eventsAtStart),
         )
         this.archivedLoaded = true
         // This loader used to post the banner and never lift it, so a failure
@@ -1051,7 +1090,7 @@ export const useWorkspaceStore = defineStore('workspace', {
       const lifecycleVersion = this.workspaceLifecycleVersions[id] ?? 0
       const requestVersion = (_workspaceDetailsRequestVersions.get(id) ?? 0) + 1
       _workspaceDetailsRequestVersions.set(id, requestVersion)
-      const eventVersionAtStart = _workspaceEventVersions.get(id) ?? 0
+      const eventVersionAtStart = _workspaceEventVersion
       try {
         const data = await apiFetch<{ workspace?: Workspace; tasks?: Task[] } & Partial<Workspace>>(
           `/api/workspaces/${id}`,
@@ -1064,14 +1103,11 @@ export const useWorkspaceStore = defineStore('workspace', {
         // Lifecycle changes invalidate workspace metadata, not the first load
         // of tasks and liveness (which may belong to an unrelated workspace).
         if (lifecycleVersion === (this.workspaceLifecycleVersions[id] ?? 0)) {
-          // A WebSocket event can flip `status` (e.g. executing -> awaiting-user)
-          // while this read is in flight — same class of race `fetchWorkspacesInfo`
-          // already guards against via `_workspaceEventVersions`. Don't let a
-          // late response resurrect a stale status over a fresher one. This is
-          // scoped to metadata; liveness below uses the same event guard.
-          const statusChangedDuringRequest = (_workspaceEventVersions.get(id) ?? 0) !== eventVersionAtStart
-          const incomingRaw = data.workspace ?? data
-          const incoming = statusChangedDuringRequest ? {} : incomingRaw
+          const incoming = mergeWorkspaceRead(
+            data.workspace ?? data,
+            this.selectedWorkspace ?? undefined,
+            eventVersionAtStart,
+          )
           if (typeof incoming.status === 'string') {
             useAgentStreamStore().setCompacting(id, incoming.status === 'compacting')
           }
@@ -1099,7 +1135,7 @@ export const useWorkspaceStore = defineStore('workspace', {
         // consume it here so the AgentLivenessChip doesn't have to wait for
         // the next 30s `fetchWorkspacesInfo` poll to stop showing a false
         // "no process" warning right after a legitimate start/status flip.
-        if ('agentLiveness' in data && (_workspaceEventVersions.get(id) ?? 0) === eventVersionAtStart) {
+        if ('agentLiveness' in data && !statusChangedSince(id, eventVersionAtStart)) {
           this.applyAgentLiveness(id, data.agentLiveness as AgentLiveness | null)
         }
       } catch (err) {
@@ -1785,15 +1821,15 @@ export const useWorkspaceStore = defineStore('workspace', {
     },
 
     cancelSessionReads(id?: string) {
-      for (const [workspaceId, controller] of sessionReads(this)) {
+      for (const [workspaceId, read] of sessionReads(this)) {
         if (id && id !== workspaceId) continue
-        controller.abort()
+        read.controller.abort()
         sessionReads(this).delete(workspaceId)
         delete this.loadingSessions[workspaceId]
       }
     },
 
-    async selectWorkspace(id: string, sessionId?: string) {
+    async selectWorkspace(id: string, sessionId?: string, read?: AbortController) {
       this.cancelSessionReads()
       this.selectedWorkspaceId = id
       this.selectedSessionId = null
@@ -1805,7 +1841,7 @@ export const useWorkspaceStore = defineStore('workspace', {
       void useParallelReviewStore()
         .fetchStatus(id)
         .catch(() => {})
-      const sessionsLoaded = this.fetchSessions(id, sessionId)
+      const sessionsLoaded = this.fetchSessions(id, sessionId, read)
       void this.fetchPendingQuotaBackoff(id)
       // Pre-fetch git stats so template expansion has them available immediately
       // when the user selects a template — without this, variables like
@@ -1832,58 +1868,79 @@ export const useWorkspaceStore = defineStore('workspace', {
       if ((sessions[sessionId]?.revision ?? 0) < sample.revision) sessions[sessionId] = sample
     },
 
-    async refreshSessionContextUsage(workspaceId: string) {
-      // Reconnect only restores meters; it must not supersede a session selection already in flight.
-      const sessions = await apiFetch<AgentSession[]>(`/api/workspaces/${workspaceId}/sessions`)
+    refreshSessions(workspaceId: string) {
       if (workspaceId !== this.selectedWorkspaceId) return
-      for (const session of sessions) this.applySessionContextUsage(workspaceId, session.id, session.contextUsage)
+      const pending = sessionReads(this).get(workspaceId)
+      if (pending && !pending.controller.signal.aborted) pending.stale = true
+      else return this.fetchSessions(workspaceId)
     },
 
-    async fetchSessions(workspaceId: string, forceSelectId?: string | null) {
-      const selectionAtStart = this.selectedSessionId
+    hasPendingSessionNavigation(workspaceId: string) {
+      const read = sessionReads(this).get(workspaceId)
+      return !!read?.navigation && !read.controller.signal.aborted
+    },
+
+    async fetchSessions(workspaceId: string, target?: string | null | (() => string), navigation?: AbortController) {
       const reads = sessionReads(this)
-      reads.get(workspaceId)?.abort()
-      const controller = new AbortController()
-      reads.set(workspaceId, controller)
-      const requestVersion = (_sessionsRequestVersions.get(workspaceId) ?? 0) + 1
-      _sessionsRequestVersions.set(workspaceId, requestVersion)
+      const pending = reads.get(workspaceId)
+      // Refresh callers need the updated list, but must leave an explicit route in charge of selection.
+      if (!navigation && typeof target !== 'string' && pending?.navigation && !pending.controller.signal.aborted) {
+        pending.stale = true
+        return new Promise<void>((resolve) => pending.waiters.push(resolve))
+      }
+      const selectionAtStart = this.selectedSessionId
+      pending?.controller.abort()
+      const controller = navigation ?? new AbortController()
+      const read: SessionRead = { controller, navigation: !!navigation && !!target, stale: false, waiters: [] }
+      if (read.navigation) this.sessionNavigationVersion++
+      const navigationAtStart = this.sessionNavigationVersion
+      reads.set(workspaceId, read)
       this.loadingSessions[workspaceId] = true
       delete this.sessionsErrors[workspaceId]
       try {
-        const res = await apiFetchResponse(`/api/workspaces/${workspaceId}/sessions`, { signal: controller.signal })
-        if (!res.ok) throw await apiResponseError(res)
+        // A live change invalidates the snapshot, but not the pending navigation.
+        let sessions: AgentSession[] = []
+        do {
+          read.stale = false
+          try {
+            const res = await apiFetchResponse(`/api/workspaces/${workspaceId}/sessions`, { signal: controller.signal })
+            if (!res.ok) throw await apiResponseError(res)
+            sessions = await res.json()
+          } catch (err) {
+            if (!read.stale || controller.signal.aborted) throw err
+          }
+        } while (read.stale)
 
         // Guard against stale response: user may have switched workspace while
         // this request was in flight.
-        const sessions = (await res.json()) as AgentSession[]
+        if (controller.signal.aborted || reads.get(workspaceId) !== read) return
         for (const session of sessions) {
           if (session.role === 'parallel-review') useParallelReviewStore().remember(workspaceId, session.id)
         }
-        if (this.selectedWorkspaceId !== workspaceId || _sessionsRequestVersions.get(workspaceId) !== requestVersion)
-          return
+        if (this.selectedWorkspaceId !== workspaceId) return
 
         for (const session of sessions) this.applySessionContextUsage(workspaceId, session.id, session.contextUsage)
         this.sessions = sessions
 
+        // A review can return to its source while the session list is loading.
+        const forceSelectId = typeof target === 'function' ? target() : target
+        const selectionUnchanged =
+          this.selectedSessionId === selectionAtStart && this.sessionNavigationVersion === navigationAtStart
         // A cancelled first transfer has history, but no conversation to restore.
-        if (forceSelectId === null) {
+        if (selectionUnchanged && forceSelectId === null) {
           this.selectSession(null)
           return
         }
 
         // When auto-loop starts a new session, force-switch to it.
-        if (
-          forceSelectId &&
-          this.selectedSessionId === selectionAtStart &&
-          this.sessions.some((s) => s.id === forceSelectId)
-        ) {
+        if (selectionUnchanged && forceSelectId && this.sessions.some((s) => s.id === forceSelectId)) {
           this.selectSession(forceSelectId)
           return
         }
 
         // Auto-select only if no session is currently selected (or current selection is stale)
         const currentStillExists = this.selectedSessionId && this.sessions.some((s) => s.id === this.selectedSessionId)
-        if (this.sessions.length > 0 && !currentStillExists) {
+        if (!currentStillExists) {
           const persisted = localStorage.getItem(`kobo:session:${workspaceId}`)
           const selectable = this.sessions.filter((session) => (session.activationOrder ?? 0) >= 0)
           const found = persisted ? selectable.find((s) => s.id === persisted) : null
@@ -1891,16 +1948,20 @@ export const useWorkspaceStore = defineStore('workspace', {
         }
       } catch (err) {
         if (isAbortError(err) || controller.signal.aborted) return
-        if (_sessionsRequestVersions.get(workspaceId) === requestVersion)
+        if (reads.get(workspaceId) === read)
           this.sessionsErrors[workspaceId] = err instanceof Error ? err.message : String(err)
         console.error('[workspace store] fetchSessions failed:', err)
       } finally {
-        if (reads.get(workspaceId) === controller) reads.delete(workspaceId)
-        if (_sessionsRequestVersions.get(workspaceId) === requestVersion) delete this.loadingSessions[workspaceId]
+        if (reads.get(workspaceId) === read) {
+          reads.delete(workspaceId)
+          delete this.loadingSessions[workspaceId]
+        }
+        for (const resolve of read.waiters) resolve()
       }
     },
 
     selectSession(id: string | null) {
+      if (this.selectedSessionId !== id) this.sessionNavigationVersion++
       this.selectedSessionId = id
       if (this.selectedWorkspaceId) {
         const key = `kobo:session:${this.selectedWorkspaceId}`
@@ -1910,6 +1971,8 @@ export const useWorkspaceStore = defineStore('workspace', {
     },
 
     async createSession(workspaceId: string) {
+      const selectionAtStart = this.selectedSessionId
+      const navigationAtStart = this.sessionNavigationVersion
       try {
         const res = await apiFetchResponse(`/api/workspaces/${workspaceId}/sessions`, { method: 'POST' })
         if (!res.ok) {
@@ -1918,8 +1981,10 @@ export const useWorkspaceStore = defineStore('workspace', {
         }
         const session: AgentSession = await res.json()
         if (this.selectedWorkspaceId === workspaceId) {
-          this.sessions.unshift(session)
-          this.selectSession(session.id)
+          if (this.loadingSessions[workspaceId]) this.refreshSessions(workspaceId)
+          if (!this.sessions.some((item) => item.id === session.id)) this.sessions.unshift(session)
+          if (this.selectedSessionId === selectionAtStart && this.sessionNavigationVersion === navigationAtStart)
+            this.selectSession(session.id)
         }
         return session
       } catch (err) {
@@ -1972,15 +2037,12 @@ export const useWorkspaceStore = defineStore('workspace', {
       const body = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(body.error ?? `HTTP ${res.status}`)
       if (this.contextUsageByWorkspace[workspaceId]) delete this.contextUsageByWorkspace[workspaceId]![sessionId]
-      const wasSelected = this.selectedSessionId === sessionId
       const updated = body.workspace as Workspace | undefined
       if (updated) {
         const idx = this.workspaces.findIndex((workspace) => workspace.id === workspaceId)
         if (idx >= 0) this.workspaces[idx] = updated
       }
-      await this.fetchSessions(workspaceId)
-      if (wasSelected && this.selectedWorkspaceId === workspaceId)
-        this.selectSession(getCurrentSession(this.sessions)?.id ?? null)
+      if (this.selectedWorkspaceId === workspaceId) await this.fetchSessions(workspaceId)
     },
 
     retainActivityHistory(workspaceId: string): () => void {
@@ -2139,7 +2201,7 @@ export const useWorkspaceStore = defineStore('workspace', {
       // otherwise a late-arriving stale response can revert workspaces/
       // prSnapshots that a WebSocket event already brought up to date.
       const requestToken = ++_workspacesInfoRequestToken
-      const eventVersionsAtStart = new Map(_workspaceEventVersions)
+      const eventVersionAtStart = _workspaceEventVersion
       const prVersionsAtStart = new Map(_prSnapshotVersions)
       const pendingAtStart = new Map(_pendingInputVersions)
       try {
@@ -2157,9 +2219,6 @@ export const useWorkspaceStore = defineStore('workspace', {
         this.activeListLoadFailed = false
         this.listLoadError = null
         if (requestToken !== _workspacesInfoRequestToken || lifecycleVersion !== this.workspaceLifecycleVersion) return
-        // Full replacement, never a merge: an entry that disappeared means the
-        // controller is gone, which is the single most important thing to show.
-        this.agentLiveness = data.agentLiveness ?? {}
         if (data.pendingInputs) {
           for (const workspace of data.workspaces) {
             if ((_pendingInputVersions.get(workspace.id) ?? 0) !== (pendingAtStart.get(workspace.id) ?? 0)) continue
@@ -2176,19 +2235,22 @@ export const useWorkspaceStore = defineStore('workspace', {
             for (const item of incoming) this.enqueuePending(workspace.id, item)
           }
         }
-        // Every workspace covered by this snapshot now has a confirmed
-        // liveness read, whether or not it appears in `agentLiveness` above —
-        // absence from the map above IS the confirmation for those ids.
+        // Absence confirms a stopped controller unless a newer status event
+        // invalidated this poll and possibly triggered a more recent detail read.
+        const liveness = data.agentLiveness ?? {}
         const loadedFromInfo = { ...this.agentLivenessLoaded }
-        for (const ws of data.workspaces) loadedFromInfo[ws.id] = true
+        for (const { id } of data.workspaces) {
+          if (statusChangedSince(id, eventVersionAtStart)) {
+            if (this.agentLiveness[id]) liveness[id] = this.agentLiveness[id]
+            else delete liveness[id]
+          } else loadedFromInfo[id] = true
+        }
+        this.agentLiveness = liveness
         this.agentLivenessLoaded = loadedFromInfo
         const currentById = new Map(this.workspaces.map((workspace) => [workspace.id, workspace]))
-        this.workspaces = data.workspaces.map((incoming) => {
-          const current = currentById.get(incoming.id)
-          const changedDuringRequest =
-            (_workspaceEventVersions.get(incoming.id) ?? 0) !== (eventVersionsAtStart.get(incoming.id) ?? 0)
-          return current && changedDuringRequest ? { ...incoming, ...current } : incoming
-        })
+        this.workspaces = data.workspaces.map((incoming) =>
+          mergeWorkspaceRead(incoming, currentById.get(incoming.id), eventVersionAtStart),
+        )
         for (const ws of this.workspaces) {
           useAgentStreamStore().setCompacting(ws.id, ws.status === 'compacting')
           if (['completed', 'idle', 'error', 'quota'].includes(ws.status)) {
@@ -2925,11 +2987,11 @@ export const useWorkspaceStore = defineStore('workspace', {
 
     /** Mark a workspace as read by calling the backend and updating local state. */
     async markRead(workspaceId: string) {
-      const eventVersion = _workspaceEventVersions.get(workspaceId) ?? 0
+      const eventVersion = _workspaceEventVersions.get(workspaceId)?.get('hasUnread')
       try {
         await apiFetchOk(`/api/workspaces/${workspaceId}/mark-read`, { method: 'POST' })
         // Preserve newer events; version this acknowledgement against older HTTP snapshots.
-        if ((_workspaceEventVersions.get(workspaceId) ?? 0) === eventVersion) {
+        if (_workspaceEventVersions.get(workspaceId)?.get('hasUnread') === eventVersion) {
           this.updateWorkspaceFromEvent(workspaceId, { hasUnread: false })
         }
       } catch (err) {
@@ -3070,7 +3132,12 @@ export const useWorkspaceStore = defineStore('workspace', {
       )
     },
 
-    setActiveAgentSession(workspaceId: string, sessionId: string) {
+    setActiveAgentSession(workspaceId: string, sessionId: string, replayed = false) {
+      // Only a live start supersedes a confirmed absence or an outstanding liveness read.
+      if (!replayed) {
+        markWorkspaceEvent(workspaceId, ['status'])
+        delete this.agentLivenessLoaded[workspaceId]
+      }
       this.activeAgentSessionIds[workspaceId] = sessionId
       delete this.settledAgentSessionIds[workspaceId]
     },
@@ -3099,7 +3166,7 @@ export const useWorkspaceStore = defineStore('workspace', {
     },
 
     updateWorkspaceFromEvent(workspaceId: string, data: Partial<Workspace>) {
-      _workspaceEventVersions.set(workspaceId, (_workspaceEventVersions.get(workspaceId) ?? 0) + 1)
+      markWorkspaceEvent(workspaceId, Object.keys(data) as (keyof Workspace)[])
       const idx = this.workspaces.findIndex((w) => w.id === workspaceId)
       if (idx >= 0) {
         this.workspaces[idx] = { ...this.workspaces[idx], ...data }

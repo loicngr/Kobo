@@ -109,7 +109,13 @@ const settings = useSettingsStore()
 const scheduled = computed(() => props.mode === 'auto-loop')
 const additionalInstructions = ref('')
 const requestedNewSession = ref(false)
-const returnToSession = ref(false)
+const requestedReturn = ref<boolean>()
+const returnToSession = computed({
+  get: () => scheduled.value || (props.canReturnToSession && (requestedReturn.value ?? !!props.parallel)),
+  set: (value: boolean) => {
+    requestedReturn.value = value
+  },
+})
 const engine = ref('claude-code')
 const model = ref('auto')
 const reasoningEffort = ref('auto')
@@ -221,7 +227,7 @@ watch(
         ? ''
         : (settings.global.reviewDefaultInstructions ?? '')
     requestedNewSession.value = false
-    returnToSession.value = scheduled.value
+    requestedReturn.value = undefined
     if (props.workspace) {
       engine.value = props.workspace.engine
       model.value = props.workspace.model
@@ -237,12 +243,6 @@ watch(
   },
   { immediate: true },
 )
-watch(
-  () => props.canReturnToSession,
-  (allowed) => {
-    if (!allowed && !scheduled.value) returnToSession.value = false
-  },
-)
 function cancel() {
   if (!props.loading) emit('update:modelValue', false)
 }
@@ -252,7 +252,8 @@ function submit() {
     ...configuration.value,
     additionalInstructions: additionalInstructions.value,
     newSession: newSession.value,
-    returnToSession: scheduled.value || (returnToSession.value && props.canReturnToSession),
+    // Only the server knows whether a primary is still running after preparing the diff.
+    ...(scheduled.value || requestedReturn.value !== undefined ? { returnToSession: returnToSession.value } : {}),
   })
 }
 </script>

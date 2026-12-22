@@ -1,8 +1,27 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, expect, it, vi } from 'vitest'
+import { useSettingsStore } from '../stores/settings'
 import { useSprintStore } from '../stores/sprints'
 
 afterEach(() => vi.unstubAllGlobals())
+
+it('ignores a late catalogue and blocks reads and writes while disabled', async () => {
+  setActivePinia(createPinia())
+  const store = useSprintStore()
+  const settings = useSettingsStore()
+  const read = Promise.withResolvers<Response>()
+  vi.stubGlobal('fetch', vi.fn().mockReturnValueOnce(read.promise))
+  const loading = store.fetchSprints()
+  settings.global.sprintsEnabled = false
+  read.resolve(Response.json({ sprints: [{ id: 'old' }] }))
+  await loading
+  expect(store.loaded).toBe(false)
+  expect(store.sprints).toEqual([])
+  await store.fetchSprints()
+  expect(await store.create('New')).toBeNull()
+  await store.mutate('/old', 'DELETE')
+  expect(fetch).toHaveBeenCalledOnce()
+})
 
 it('keeps an old catalogue unconfirmed until the latest refresh succeeds', async () => {
   setActivePinia(createPinia())

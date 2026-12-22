@@ -9,7 +9,7 @@ describe('workspace UI layout', () => {
   it('keeps the active-session model badge readable', () => {
     const source = read('src/pages/WorkspacePage.vue')
 
-    expect(source).toMatch(/color="primary"\s+text-color="white"/)
+    expect(source).toMatch(/color="kobo-accent-hover"\s+text-color="white"\s+class="wp-active-model\b/)
   })
 
   it('moves the engine switch control to the tools drawer', () => {

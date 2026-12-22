@@ -11,6 +11,7 @@ import { WORKSPACE_GROUP_MESSAGE_TOOLS } from '../../shared/workspace-group-mess
 import { WORKSPACE_LIFECYCLE_TOOLS } from '../../shared/workspace-lifecycle-tools.js'
 import { WORKSPACE_OBSERVATION_TOOLS } from '../../shared/workspace-observation-tools.js'
 import { ensureKoboHome, getKoboHome } from '../utils/paths.js'
+import { filterSprintTools } from './sprint-mcp-service.js'
 
 export const EXTERNAL_TOOL_CATALOGUE = [
   ...SPRINT_TOOLS,
@@ -63,6 +64,9 @@ function publicCredential({ hash: _hash, ...credential }: StoredCredential): Ext
 export function listExternalMcpCredentials(): ExternalMcpPrincipal[] {
   return load().map(publicCredential)
 }
+export function grantableExternalMcpTools() {
+  return filterSprintTools(EXTERNAL_TOOL_CATALOGUE)
+}
 export function createExternalMcpCredential(input: unknown): { token: string; credential: ExternalMcpPrincipal } {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Invalid credential request')
   const args = input as Record<string, unknown>
@@ -82,14 +86,14 @@ export function createExternalMcpCredential(input: unknown): { token: string; cr
     (allWorkspaces && workspaceIds.length > 0)
   )
     throw new Error('Select workspace IDs or explicitly grant all workspaces')
+  const catalogue = grantableExternalMcpTools()
   const tools =
-    args.tools ??
-    EXTERNAL_TOOL_CATALOGUE.filter((tool) => tool.annotations?.readOnlyHint === true).map((tool) => tool.name)
+    args.tools ?? catalogue.filter((tool) => tool.annotations?.readOnlyHint === true).map((tool) => tool.name)
   if (
     !Array.isArray(tools) ||
     !tools.length ||
-    tools.length > EXTERNAL_TOOL_CATALOGUE.length ||
-    tools.some((name) => !EXTERNAL_TOOL_CATALOGUE.some((tool) => tool.name === name))
+    tools.length > catalogue.length ||
+    tools.some((name) => !catalogue.some((tool) => tool.name === name))
   )
     throw new Error('Invalid tool grant')
   let expiresAt: string | null = null

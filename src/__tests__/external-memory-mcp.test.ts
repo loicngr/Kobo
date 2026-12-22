@@ -38,12 +38,12 @@ beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), 'kobo-external-memory-mcp-'))
   previousHome = process.env.KOBO_HOME
   process.env.KOBO_HOME = directory
+  _setSettingsPath(join(directory, 'settings.json'))
   externalToken = createExternalMcpCredential({
     name: 'Transport test',
     allWorkspaces: true,
     tools: EXTERNAL_TOOL_CATALOGUE.map((tool) => tool.name),
   }).token
-  _setSettingsPath(join(directory, 'settings.json'))
   const db = getDb(join(directory, 'test.db'))
   runMigrations(db)
   db.prepare(

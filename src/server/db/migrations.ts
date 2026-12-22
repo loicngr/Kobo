@@ -920,6 +920,15 @@ export const migrations: Migration[] = [
   },
   { version: 70, name: 'shared-slack-channels', migrate: initSharedSlackChannels },
   { version: 71, name: 'claude-workflow-runs', migrate: initWorkflowRunSchema },
+  {
+    version: 72,
+    name: 'wakeup-delivery-receipt',
+    migrate(db) {
+      const columns = db.pragma('table_info(pending_wakeups)') as { name: string }[]
+      if (columns.length && !columns.some((column) => column.name === 'delivered_at'))
+        db.exec('ALTER TABLE pending_wakeups ADD COLUMN delivered_at TEXT')
+    },
+  },
 ]
 
 /** Current schema version — always equals the highest migration version. */

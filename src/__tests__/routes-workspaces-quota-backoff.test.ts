@@ -238,12 +238,12 @@ describe('GET /api/workspaces/:id/quota-backoff', () => {
 describe('DELETE /api/workspaces/:id/quota-backoff', () => {
   beforeEach(() => vi.clearAllMocks())
 
-  it("returns 204 and calls cancel('user') when a backoff exists", async () => {
-    vi.mocked(workspaceService.getWorkspace).mockReturnValue({ id: 'w1' } as never)
+  it('cancels a stale timer without blocking a running loop', async () => {
+    vi.mocked(workspaceService.getWorkspace).mockReturnValue({ id: 'w1', status: 'executing', autoLoop: true } as never)
     vi.mocked(quotaBackoffService.cancel).mockReturnValue(true)
     const res = await app.request('/api/workspaces/w1/quota-backoff', { method: 'DELETE' })
     expect(res.status).toBe(204)
-    expect(quotaBackoffService.cancel).toHaveBeenCalledWith('w1', 'user')
+    expect(quotaBackoffService.cancel).toHaveBeenCalledWith('w1', 'user', false)
   })
 
   it('returns 204 even when nothing was pending (idempotent)', async () => {

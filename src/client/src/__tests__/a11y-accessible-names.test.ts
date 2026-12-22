@@ -10,6 +10,11 @@ const CLIENT_ROOT = process.cwd()
 const read = (p: string) => readFileSync(join(CLIENT_ROOT, p), 'utf-8')
 
 describe('accessible names', () => {
+  it('lets keyboard users open search results', () => {
+    const source = read('src/pages/SearchPage.vue')
+    expect(source).toMatch(/<button\s[^>]*class="search-result\b/)
+  })
+
   it('labels every tab of the right drawer', () => {
     const source = read('src/layouts/MainLayout.vue')
     // Negative lookahead excludes `<q-tab-panel(s)`, which also matches
@@ -88,9 +93,17 @@ describe('accessible names', () => {
     for (const button of buttons) expect(button, button).toMatch(/:aria-label="/)
   })
 
-  it('labels every icon-only button of the workspace card', () => {
-    const source = read('src/components/WorkspaceCard.vue')
+  it.each([
+    'components/WorkspaceCard',
+    'components/DrawerToggleButton',
+    'components/ChatInput',
+    'components/TurnCard',
+    'pages/WorkspacePage',
+    'pages/CreatePage',
+  ])('labels every icon-only button in %s', (component) => {
+    const source = read(`src/${component}.vue`)
     const buttons = iconOnlyButtons(source)
+    expect(buttons.length).toBeGreaterThan(0)
     for (const button of buttons) expect(button, button).toMatch(/:aria-label="/)
   })
 

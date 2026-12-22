@@ -151,6 +151,28 @@ describe('Claude workflow mapping', () => {
     expect(updates(mapSdkMessage(mixed, state)).map((update) => update.toolCallId)).toEqual(['toolu_wf'])
   })
 
+  it('assigns a shared launch result only to the workflow that owns its task', () => {
+    const state = createMapperState()
+    const result = launchResult('run-launch-result.json')
+    const ids = ['toolu_other', 'toolu_019m9znAJeMeqLDBGuJzjuj4']
+    mapSdkMessage(
+      {
+        type: 'assistant',
+        message: { id: 'm3', content: ids.map((id) => ({ type: 'tool_use', id, name: 'Workflow', input: {} })) },
+      } as unknown as SDKMessage,
+      state,
+    )
+    const parallel = {
+      type: 'user',
+      message: { content: ids.map((id) => ({ type: 'tool_result', tool_use_id: id, content: 'launched' })) },
+      tool_use_result: result,
+    } as unknown as SDKMessage
+    // Without task_started the result cannot be attributed safely.
+    expect(updates(mapSdkMessage(parallel, state))).toEqual([])
+    mapSdkMessage(readJsonl('run.jsonl')[0], state)
+    expect(updates(mapSdkMessage(parallel, state)).map((event) => event.toolCallId)).toEqual([ids[1]])
+  })
+
   it('ignores other task types and non-workflow tool results', () => {
     const state = createMapperState()
     const agentTask = {

@@ -198,7 +198,7 @@ conversation tools are described separately. The registration schemas in
 | `set_auto_loop` | `enabled` | Enable or disable auto-loop for this workspace on explicit user request. |
 | `set_workspace_agent_description` | `description` | Set the agent's status summary (200 characters maximum); empty clears it. |
 | `set_workspace_name` | `name` | Rename the workspace on explicit user request. |
-| `schedule_wakeup` | `delaySeconds`, `prompt`, optional `reason` | Schedule one follow-up; the delay is clamped to 60–21,600 seconds. Replaces the workspace's pending wakeup. |
+| `schedule_wakeup` | `delaySeconds`, `prompt`, optional `reason` | Schedule one follow-up in 60–21,600 seconds. A nonblank prompt of at most 100,000 UTF-16 code units replaces the workspace's pending wakeup. Invalid input leaves it intact. |
 | `cancel_wakeup` | None | Cancel the pending wakeup, if any. |
 | `cron_create` | `expression`, `prompt`, optional `label`, `mode`, `oneShot` | Persist a recurring trigger; mode is `resume` (default) or `fresh`. Accepts five-field cron or the documented hourly/daily/weekly/monthly/yearly aliases. |
 | `cron_list` | None | List this workspace's schedules. |
@@ -416,7 +416,7 @@ review. External clients must supply `workspace_id` and have an explicit
 | `agent_permission_mode` | `plan`, `bypass`, `strict` or `interactive`, validated for the selected engine. The same UI restrictions apply to returning and parallel reviewers. |
 | `additional_instructions` | Optional instructions, up to 20,000 characters. |
 | `new_session` | Defaults to `true`. Set `false` to allow reuse of an idle session; engine/configuration changes, parallel reviews and report returns still force a new session. |
-| `return_to_session` | Defaults to `false`. Return the report to the exact source session; requires a resumable source. |
+| `return_to_session` | Defaults to `true` for parallel reviews. Set `false` to keep the report in the reviewer session. For sequential reviews the default is `false` and opting in requires a resumable source. |
 
 For example, from an agent inside a workspace:
 
@@ -586,6 +586,8 @@ Read-only; available to every managed session, including restricted ones. Do not
 ---
 
 ### Sprints
+
+Sprints are enabled by default. When the operator disables them in Settings, discovery omits sprint tools and `sprint_id` arguments. Existing credentials retain their grants, but sprint operations stay unavailable until the operator enables sprints again. Omit `sprint_id` when listing or creating workspaces while disabled.
 
 `list_sprints` returns only sprint IDs and names. `get_workspace_sprint` returns `{workspaceId, sprintId}`; `assign_workspace_sprint` accepts `sprint_id` (an ID or null) and returns the same shape. Managed sessions are bound to their own workspace and omit `workspace_id`. Writable managed sessions can also create, rename, reorder and delete sprints. Plan, review and handoff sessions cannot mutate assignments or the catalogue. `create_workspace` accepts `sprint_id` from `list_sprints` or `create_sprint`, or null for no sprint.
 

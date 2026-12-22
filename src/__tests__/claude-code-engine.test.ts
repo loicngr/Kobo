@@ -68,7 +68,9 @@ describe('claude-code engine (SDK)', () => {
     { compactOnly: true, confirmed: true },
     { compactOnly: false, confirmed: true },
     { compactOnly: false, confirmed: false },
-  ])('runs the native SDK compact command and requires a boundary: %j', async ({ compactOnly, confirmed }) => {
+    { compactOnly: true, confirmed: false, insufficient: true },
+    { compactOnly: false, confirmed: false, insufficient: true },
+  ])('requires a native /compact boundary: %j', async ({ compactOnly, confirmed, insufficient }) => {
     const { query } = await import('@anthropic-ai/claude-agent-sdk')
     const inputs: unknown[] = []
     const events: AgentEvent[] = []
@@ -76,7 +78,7 @@ describe('claude-code engine (SDK)', () => {
       expect(options?.resume).toBe('target')
       const input = (prompt as AsyncIterable<any>)[Symbol.asyncIterator]()
       return {
-        getContextUsage: async () => ({ totalTokens: 9, maxTokens: 100 }),
+        getContextUsage: async () => ({ model: 'm', totalTokens: 9, maxTokens: 100 }),
         async *[Symbol.asyncIterator]() {
           let current = (await input.next()).value
           inputs.push(current.message.content)
@@ -87,7 +89,13 @@ describe('claude-code engine (SDK)', () => {
             inputs.push(current.message.content)
           }
           if (confirmed) yield { type: 'system', subtype: 'compact_boundary', compact_metadata: {} }
-          yield { type: 'result', subtype: 'success', user_message_uuid: current.uuid }
+          yield {
+            type: 'result',
+            subtype: 'success',
+            user_message_uuid: current.uuid,
+            result: insufficient ? 'Not enough messages to compact.' : '',
+            modelUsage: { m: { contextWindow: 200 } },
+          }
         },
       } as unknown as ReturnType<typeof query>
     })
@@ -108,13 +116,105 @@ describe('claude-code engine (SDK)', () => {
       const completed = proc.compactContext!()
       await expect(proc.compactContext!()).rejects.toThrow('already in progress')
       if (confirmed) await completed
-      else await expect(completed).rejects.toThrow('did not confirm')
+      else await expect(completed).rejects.toThrow(insufficient ? 'Not enough messages to compact.' : 'did not confirm')
     }
     await proc.closed
     expect(inputs.at(-1)).toBe('/compact')
     expect(inputs).toHaveLength(compactOnly ? 1 : 2)
-    expect(events).toContainEqual({ kind: 'session:context-usage', usedTokens: 9, maxTokens: 100 })
+    if (compactOnly && insufficient) {
+      expect(events).toContainEqual(
+        expect.objectContaining({ kind: 'error', message: 'Not enough messages to compact.' }),
+      )
+      expect(events.some((ev) => ev.kind === 'session:context-usage')).toBe(false)
+    } else {
+      expect(events.filter((ev) => ev.kind === 'session:context-usage').at(-1)).toMatchObject({
+        usedTokens: 9,
+        maxTokens: 100,
+        modelContextWindow: 200,
+      })
+    }
     expect(events.some((event) => event.kind === 'session:compacted')).toBe(confirmed)
+  })
+
+  it.each([true, false])(
+    'reports the active Claude model window even if the final SDK read fails (available: %s)',
+    async (available) => {
+      const { query } = await import('@anthropic-ai/claude-agent-sdk')
+      const model = 'claude-opus-5-6'
+      const events: AgentEvent[] = []
+      let first = true
+      vi.mocked(query).mockImplementationOnce(
+        () =>
+          ({
+            getContextUsage: async () => {
+              if (!first && !available) throw new Error('SDK closed')
+              first = false
+              return { model, totalTokens: 374704, maxTokens: 441840, rawMaxTokens: 441840 }
+            },
+            async *[Symbol.asyncIterator]() {
+              yield { type: 'system', subtype: 'init', session_id: 'context', model }
+              yield {
+                type: 'result',
+                subtype: 'success',
+                usage: { input_tokens: 1, output_tokens: 1 },
+                modelUsage: { other: { contextWindow: 2000000 }, [model]: { contextWindow: 1000000 } },
+              }
+            },
+          }) as unknown as ReturnType<typeof query>,
+      )
+      const proc = await createClaudeCodeEngine().start(
+        {
+          workspaceId: 'ws-context',
+          workingDir: '/tmp',
+          prompt: 'hello',
+          backendUrl: 'http://localhost:3000',
+          koboHome: '/tmp/kobo',
+          settings: {} as never,
+        },
+        (ev) => events.push(ev),
+      )
+      await proc.closed
+      expect(events.filter((ev) => ev.kind === 'session:context-usage').at(-1)).toEqual({
+        kind: 'session:context-usage',
+        engineSessionId: 'context',
+        model,
+        usedTokens: 374704,
+        maxTokens: 441840,
+        modelContextWindow: 1000000,
+      })
+    },
+  )
+
+  it('discards the previous native conversation window when Claude reinitializes the stream', async () => {
+    const { query } = await import('@anthropic-ai/claude-agent-sdk')
+    vi.mocked(query).mockImplementationOnce(
+      () =>
+        ({
+          getContextUsage: async () => ({ model: 'm', totalTokens: 10, maxTokens: 100 }),
+          async *[Symbol.asyncIterator]() {
+            yield { type: 'system', subtype: 'init', session_id: 'first', model: 'm' }
+            yield { type: 'result', session_id: 'first', subtype: 'success', modelUsage: { m: { contextWindow: 200 } } }
+            yield { type: 'system', subtype: 'init', session_id: 'second', model: 'm' }
+          },
+        }) as unknown as ReturnType<typeof query>,
+    )
+    const events: AgentEvent[] = []
+    const proc = await createClaudeCodeEngine().start(
+      {
+        workspaceId: 'ws-context',
+        workingDir: '/tmp',
+        prompt: 'hello',
+        backendUrl: 'http://localhost:3000',
+        koboHome: '/tmp/kobo',
+        settings: {} as never,
+      },
+      (ev) => events.push(ev),
+    )
+    await proc.closed
+    const readings = events.filter((ev) => ev.kind === 'session:context-usage')
+    expect(readings.some((reading) => reading.modelContextWindow === 200)).toBe(true)
+    expect(readings.at(-1)).not.toHaveProperty('modelContextWindow')
+    expect(readings.at(-1)).toMatchObject({ model: 'm', engineSessionId: 'second' })
   })
 
   it('refreshes foreground context on init, assistant output, compaction and result', async () => {

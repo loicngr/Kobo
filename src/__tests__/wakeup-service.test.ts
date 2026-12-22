@@ -244,6 +244,21 @@ describe('wakeup-service', () => {
     expect(ws.emitEphemeral).toHaveBeenCalledWith(wsId, 'wakeup:cancelled', { reason: 'user-message' })
   })
 
+  it('reports a rejected manual cancellation and keeps the original timer', async () => {
+    const { getDb } = await import('../server/db/index.js')
+    const service = await import('../server/services/wakeup-service.js')
+    const orch = await import('../server/services/agent/orchestrator.js')
+    const pending = service.schedule(wsId, 60, 'original prompt', undefined)
+    getDb().exec(`CREATE TRIGGER reject_cancel BEFORE DELETE ON pending_wakeups
+      BEGIN SELECT RAISE(ABORT, 'wakeup cancellation rejected'); END`)
+
+    expect(() => service.cancel(wsId, 'manual')).toThrow('wakeup cancellation rejected')
+    expect(service.getPending(wsId)).toEqual(pending)
+    getDb().exec('DROP TRIGGER reject_cancel')
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(orch.startAgent).toHaveBeenCalledOnce()
+  })
+
   it('cancel is idempotent — calling twice does not throw and emits only when a row existed', async () => {
     const wakeupService = await import('../server/services/wakeup-service.js')
     const ws = await import('../server/services/websocket-service.js')
@@ -268,7 +283,7 @@ describe('wakeup-service', () => {
   })
 
   describe('fire', () => {
-    it('calls orchestrator.startAgent with the stored prompt when no controller is active', async () => {
+    it('starts a fresh session for an unpinned wakeup when no controller is active', async () => {
       const wakeupService = await import('../server/services/wakeup-service.js')
       const orch = await import('../server/services/agent/orchestrator.js')
       ;(orch.hasController as ReturnType<typeof vi.fn>).mockReturnValue(false)
@@ -280,8 +295,143 @@ describe('wakeup-service', () => {
       const callArgs = (orch.startAgent as ReturnType<typeof vi.fn>).mock.calls[0] as unknown[]
       expect(callArgs[0]).toBe(wsId)
       expect(callArgs[2]).toBe('do stuff')
-      expect(callArgs[4]).toBe(true) // resume flag
+      expect(callArgs[4]).toBe(false)
+      expect(callArgs[6]).toBeUndefined()
       expect(wakeupService.getPending(wsId)).toBeNull()
+    })
+
+    it.each(['start', 'active session', 'auto-loop'])(
+      'retries only cleanup across restart when deleting a wakeup fails after delivery via %s',
+      async (delivery) => {
+        const { closeDb, getDb } = await import('../server/db/index.js')
+        const service = await import('../server/services/wakeup-service.js')
+        const orch = await import('../server/services/agent/orchestrator.js')
+        const loop = await import('../server/services/auto-loop-service.js')
+        const ws = await import('../server/services/websocket-service.js')
+        if (delivery === 'active session') {
+          vi.mocked(orch.hasController).mockReturnValueOnce(true)
+          vi.mocked(orch.deliverWakeupToActiveSession).mockResolvedValueOnce(true)
+        }
+        if (delivery === 'auto-loop') getDb().prepare('UPDATE workspaces SET auto_loop = 1 WHERE id = ?').run(wsId)
+        service.schedule(wsId, 60, 'once', undefined, delivery === 'start' ? undefined : 'session-1')
+        getDb().exec(`CREATE TRIGGER reject_cleanup BEFORE DELETE ON pending_wakeups
+          BEGIN SELECT RAISE(ABORT, 'wakeup cleanup rejected'); END`)
+
+        await vi.advanceTimersByTimeAsync(60_000)
+        expect(service.getPending(wsId)).toBeNull()
+        expect(service.isWakeupScheduled(wsId)).toBe(false)
+        expect(ws.emitEphemeral).toHaveBeenCalledWith(wsId, 'wakeup:fired', {})
+        expect(getDb().prepare('SELECT delivered_at FROM pending_wakeups').pluck().get()).toEqual(expect.any(String))
+        await vi.advanceTimersByTimeAsync(15_000)
+        service.suspendForShutdown()
+        closeDb()
+        getDb(dbPath)
+        service.rehydrate()
+        await vi.advanceTimersByTimeAsync(0)
+        getDb().exec('DROP TRIGGER reject_cleanup')
+        await vi.advanceTimersByTimeAsync(15_000)
+        expect(orch.startAgent).toHaveBeenCalledTimes(delivery === 'start' ? 1 : 0)
+        expect(orch.deliverWakeupToActiveSession).toHaveBeenCalledTimes(delivery === 'active session' ? 1 : 0)
+        expect(loop.queueInstruction).toHaveBeenCalledTimes(delivery === 'auto-loop' ? 1 : 0)
+        expect(service.getPending(wsId)).toBeNull()
+        expect(getDb().prepare('SELECT * FROM pending_wakeups').get()).toBeUndefined()
+        expect(vi.mocked(ws.emitEphemeral).mock.calls.filter(([, event]) => event === 'wakeup:fired')).toHaveLength(1)
+      },
+    )
+
+    it('can finish delivery if only the receipt update is rejected', async () => {
+      const { getDb } = await import('../server/db/index.js')
+      const service = await import('../server/services/wakeup-service.js')
+      const orch = await import('../server/services/agent/orchestrator.js')
+      service.schedule(wsId, 60, 'once', undefined)
+      getDb().exec(`CREATE TRIGGER reject_receipt BEFORE UPDATE ON pending_wakeups
+        BEGIN SELECT RAISE(ABORT, 'receipt rejected'); END`)
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(service.getPending(wsId)).toBeNull()
+      service.rehydrate()
+      await vi.advanceTimersByTimeAsync(15_000)
+      expect(orch.startAgent).toHaveBeenCalledOnce()
+    })
+
+    it('retries both failed writes without sending the accepted prompt again', async () => {
+      const { getDb } = await import('../server/db/index.js')
+      const service = await import('../server/services/wakeup-service.js')
+      const orch = await import('../server/services/agent/orchestrator.js')
+      service.schedule(wsId, 60, 'once', undefined)
+      getDb().exec(`CREATE TRIGGER reject_receipt BEFORE UPDATE ON pending_wakeups
+        BEGIN SELECT RAISE(ABORT, 'receipt rejected'); END;
+        CREATE TRIGGER reject_cleanup BEFORE DELETE ON pending_wakeups
+        BEGIN SELECT RAISE(ABORT, 'cleanup rejected'); END`)
+      await vi.advanceTimersByTimeAsync(60_000)
+      getDb().exec('DROP TRIGGER reject_receipt')
+      await vi.advanceTimersByTimeAsync(15_000)
+      getDb().exec('DROP TRIGGER reject_cleanup')
+      service.rehydrate()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(orch.startAgent).toHaveBeenCalledOnce()
+      expect(service.getPending(wsId)).toBeNull()
+    })
+
+    it('remembers an in-flight acceptance during shutdown before restoring timers', async () => {
+      const service = await import('../server/services/wakeup-service.js')
+      const orch = await import('../server/services/agent/orchestrator.js')
+      vi.mocked(orch.hasController).mockReturnValueOnce(true)
+      let accept!: () => void
+      vi.mocked(orch.deliverWakeupToActiveSession).mockReturnValueOnce(
+        new Promise((resolve) => {
+          accept = () => resolve(true)
+        }),
+      )
+      service.schedule(wsId, 60, 'once', undefined, 'active')
+      await vi.advanceTimersByTimeAsync(60_000)
+      service.suspendForShutdown()
+      accept()
+      await vi.advanceTimersByTimeAsync(0)
+      service.rehydrate()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(orch.startAgent).not.toHaveBeenCalled()
+      expect(service.getPending(wsId)).toBeNull()
+    })
+
+    it('starts a replacement with no inherited delivery receipt after a failed cleanup and restart', async () => {
+      const { getDb } = await import('../server/db/index.js')
+      const service = await import('../server/services/wakeup-service.js')
+      const orch = await import('../server/services/agent/orchestrator.js')
+      service.schedule(wsId, 60, 'original', undefined)
+      getDb().exec(`CREATE TRIGGER reject_cleanup BEFORE DELETE ON pending_wakeups
+        BEGIN SELECT RAISE(ABORT, 'wakeup cleanup rejected'); END`)
+      await vi.advanceTimersByTimeAsync(60_000)
+      getDb().exec('DROP TRIGGER reject_cleanup')
+      const replacement = service.schedule(wsId, 60, 'replacement', undefined)
+      service.rehydrate()
+      await vi.advanceTimersByTimeAsync(59_999)
+      expect(service.getPending(wsId)).toEqual(replacement)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(vi.mocked(orch.startAgent).mock.calls.map((call) => call[2])).toEqual(['original', 'replacement'])
+      expect(service.getPending(wsId)).toBeNull()
+    })
+
+    it('leaves a replacement with a different creation time intact during cleanup retries', async () => {
+      const { getDb } = await import('../server/db/index.js')
+      const service = await import('../server/services/wakeup-service.js')
+      const orch = await import('../server/services/agent/orchestrator.js')
+      const ws = await import('../server/services/websocket-service.js')
+      service.schedule(wsId, 60, 'original', undefined)
+      getDb().exec(`CREATE TRIGGER reject_cleanup BEFORE DELETE ON pending_wakeups
+        BEGIN SELECT RAISE(ABORT, 'wakeup cleanup rejected'); END`)
+      await vi.advanceTimersByTimeAsync(60_000)
+      getDb().exec('DROP TRIGGER reject_cleanup')
+      getDb()
+        .prepare(
+          "UPDATE pending_wakeups SET created_at = ?, reason = 'replacement', delivered_at = NULL WHERE workspace_id = ?",
+        )
+        .run(new Date().toISOString(), wsId)
+
+      vi.mocked(ws.emitEphemeral).mockClear()
+      await vi.advanceTimersByTimeAsync(15_000)
+      expect(service.getPending(wsId)?.reason).toBe('replacement')
+      expect(orch.startAgent).toHaveBeenCalledOnce()
+      expect(ws.emitEphemeral).not.toHaveBeenCalledWith(wsId, 'wakeup:fired', {})
     })
 
     it('resumes the session that scheduled the wakeup, not the latest one', async () => {
@@ -294,6 +444,7 @@ describe('wakeup-service', () => {
 
       const callArgs = (orch.startAgent as ReturnType<typeof vi.fn>).mock.calls[0] as unknown[]
       // startAgent(workspaceId, workingDir, prompt, model, resume, mode, existingSessionId, effort)
+      expect(callArgs[4]).toBe(true)
       expect(callArgs[6]).toBe('sess-original')
     })
 
@@ -343,7 +494,7 @@ describe('wakeup-service', () => {
       }
     })
 
-    it('defers fire when a controller is already active and retries after 15 seconds', async () => {
+    it('defers a fresh wakeup without injecting it into an active conversation', async () => {
       const wakeupService = await import('../server/services/wakeup-service.js')
       const orch = await import('../server/services/agent/orchestrator.js')
       const ws = await import('../server/services/websocket-service.js')
@@ -352,6 +503,7 @@ describe('wakeup-service', () => {
       wakeupService.schedule(wsId, 60, 'do stuff', undefined)
       await vi.advanceTimersByTimeAsync(60_000)
 
+      expect(orch.deliverWakeupToActiveSession).not.toHaveBeenCalled()
       expect(orch.startAgent).not.toHaveBeenCalled()
       expect(ws.emitEphemeral).toHaveBeenCalledWith(
         wsId,
@@ -364,7 +516,29 @@ describe('wakeup-service', () => {
       await vi.advanceTimersByTimeAsync(15_000)
 
       expect(orch.startAgent).toHaveBeenCalledTimes(1)
+      expect(vi.mocked(orch.startAgent).mock.calls[0]?.[4]).toBe(false)
       expect(wakeupService.getPending(wsId)).toBeNull()
+    })
+
+    it('retries a fresh wakeup after 15 seconds even when persisting the deferral fails', async () => {
+      const { getDb } = await import('../server/db/index.js')
+      const service = await import('../server/services/wakeup-service.js')
+      const orch = await import('../server/services/agent/orchestrator.js')
+      vi.mocked(orch.hasController).mockReturnValueOnce(true)
+      const pending = service.schedule(wsId, 60, 'fresh prompt', undefined)
+      getDb().exec(`CREATE TRIGGER reject_deferral BEFORE UPDATE ON pending_wakeups
+        BEGIN SELECT RAISE(ABORT, 'wakeup deferral rejected'); END`)
+
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(service.getPending(wsId)).toEqual(pending)
+      getDb().exec('DROP TRIGGER reject_deferral')
+      await vi.advanceTimersByTimeAsync(14_999)
+      expect(orch.startAgent).not.toHaveBeenCalled()
+      expect(orch.deliverWakeupToActiveSession).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(orch.startAgent).toHaveBeenCalledOnce()
+      expect(vi.mocked(orch.startAgent).mock.calls[0]?.[2]).toBe('fresh prompt')
+      expect(service.getPending(wsId)).toBeNull()
     })
 
     it('keeps the wakeup pending and retries when startAgent throws', async () => {

@@ -132,6 +132,7 @@ interface GlobalSettings {
   slackCardBotIds: string[]
   reviewDefaultInstructions?: string
   showProgressBars: boolean
+  sprintsEnabled: boolean
   serializeDevServerStarts: boolean
   maxRunningDevServers: number
   stopDevServersOnShutdown: boolean
@@ -256,7 +257,11 @@ interface ActiveMcpServer {
 }
 
 function toBase64Url(str: string): string {
-  return btoa(str).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+  const bytes = new TextEncoder().encode(str)
+  return btoa(String.fromCharCode(...bytes))
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '')
 }
 
 export type { DevServerConfig, E2eSettings, GlobalSettings, ProjectSettings }
@@ -295,6 +300,7 @@ export const useSettingsStore = defineStore('settings', {
       slackCardBotIds: [],
       reviewDefaultInstructions: '',
       showProgressBars: true,
+      sprintsEnabled: true,
       serializeDevServerStarts: true,
       maxRunningDevServers: 0,
       stopDevServersOnShutdown: true,
@@ -367,6 +373,7 @@ export const useSettingsStore = defineStore('settings', {
       customQaPromptTemplate: '',
       customBrainstormingInstruction: '',
     } as GlobalSettings,
+    sprintsRevision: 0,
     voiceModels: [] as VoiceModelStatus[],
     voiceModelsLoading: false,
     voiceModelsDir: '' as string,
@@ -397,11 +404,24 @@ export const useSettingsStore = defineStore('settings', {
       }
     },
 
+    setSprintsEnabled(enabled: boolean) {
+      this.sprintsRevision++
+      this.global.sprintsEnabled = enabled
+    },
+
+    _applyGlobalSettings(global: GlobalSettings, sprintsRevision: number) {
+      // Another save or a WebSocket update may have changed sprints during this request.
+      global.sprintsEnabled =
+        sprintsRevision === this.sprintsRevision ? global.sprintsEnabled !== false : this.global.sprintsEnabled
+      this.global = global
+    },
+
     async fetchSettings() {
       this.loading = true
+      const { sprintsRevision } = this
       try {
         const data = await apiFetch<{ global: GlobalSettings; projects: ProjectSettings[] }>('/api/settings')
-        this.global = data.global
+        this._applyGlobalSettings(data.global, sprintsRevision)
         this.projects = data.projects
         this.loadError = null
         this.loaded = true
@@ -445,7 +465,10 @@ export const useSettingsStore = defineStore('settings', {
 
     async updateGlobal(data: Partial<GlobalSettings>) {
       this._assertLoaded()
-      this.global = await apiFetch<GlobalSettings>('/api/settings/global', { method: 'PUT', body: data })
+      const { sprintsRevision } = this
+      const global = await apiFetch<GlobalSettings>('/api/settings/global', { method: 'PUT', body: data })
+      this._applyGlobalSettings(global, sprintsRevision)
+      if ('sprintsEnabled' in data) this.sprintsRevision++
     },
 
     async upsertProject(projectPath: string, data: Partial<Omit<ProjectSettings, 'path'>>) {

@@ -117,6 +117,9 @@ async function setup(status: Workspace['status'] = 'idle') {
         }),
         QTooltip: true,
         QIcon: true,
+        QSpinner: true,
+        QLinearProgress: true,
+        QItemLabel: { template: '<span><slot /></span>' },
         QSpinnerDots: true,
         QItemSection: { template: '<span><slot /></span>' },
         QItem: { props: ['disable'], template: '<div :aria-disabled="!!disable"><slot /></div>' },
@@ -166,6 +169,27 @@ it('shows only the viewed session’s context before the quota meters and follow
   expect(wrapper.find('[role="meter"]').exists()).toBe(false)
 })
 
+it('distinguishes model capacity from the current Claude compaction window', async () => {
+  const { store, wrapper } = await setup()
+  const reading = {
+    usedTokens: 374704,
+    maxTokens: 441840,
+    modelContextWindow: 1000000,
+    measuredAt: '2026-01-01T10:00:00Z',
+    revision: 1,
+  }
+  store.applySessionContextUsage('a', 'session', reading)
+  await flushPromises()
+  const meter = wrapper.get('[role="meter"]')
+  expect(meter.attributes('aria-valuenow')).toBe('37')
+  expect(meter.text()).toContain('374,704 / 1,000,000')
+  expect(meter.attributes('aria-valuetext')).toContain('441,840')
+  expect(meter.attributes('aria-valuetext')).toContain('85%')
+  store.applySessionContextUsage('a', 'session', { ...reading, maxTokens: 1000000, revision: 2 })
+  await flushPromises()
+  expect(meter.attributes('aria-valuetext')).not.toContain('441,840')
+})
+
 it('compacts the viewed conversation once, keeping the draft and the reported meter on failure', async () => {
   const { store, wrapper } = await setup()
   const session = store.sessions[0]!
@@ -205,6 +229,17 @@ it('compacts the viewed conversation once, keeping the draft and the reported me
   expect(wrapper.get('textarea').element.value).toBe('keep this draft')
   expect(wrapper.get('[role="meter"]').text()).toContain('50%')
   expect(wrapper.get('[role="menuitem"]').attributes('aria-disabled')).toBe('false')
+  fetchMock.mockResolvedValueOnce(
+    Response.json({ error: 'provider detail', code: 'context-too-short' }, { status: 409 }),
+  )
+  await wrapper.get('[role="menuitem"]').trigger('click')
+  await flushPromises()
+  expect(notify).toHaveBeenCalledWith({
+    type: 'warning',
+    message: 'There are too few new messages to compact this conversation.',
+  })
+  expect(wrapper.get('textarea').element.value).toBe('keep this draft')
+  await openMenu()
   store.sessions.push({ ...session, id: 'other', engine: 'codex', status: 'running' })
   await flushPromises()
   expect(wrapper.get('[role="menuitem"]').attributes('aria-disabled')).toBe('true')
@@ -321,6 +356,73 @@ it('preserves queued documents when switching to another workspace', async () =>
   await wrapper.setProps({ workspaceId: 'b' })
   await flushPromises()
   expect(deletes()).toEqual([])
+})
+
+it.each([false, true])(
+  'keeps the empty session draft until explicitly sent after the primary ends (immediate=%s)',
+  async (immediate) => {
+    const { store, wrapper } = await setup('executing')
+    useSettingsStore().global.forceImmediateMessages = immediate
+    store.sessions.push({ ...store.sessions[0]!, id: 'main', status: 'running' })
+    const socket = useWebSocketStore()
+    vi.spyOn(socket, 'isConnected').mockReturnValue(true)
+    const direct = vi.spyOn(socket, 'sendChatMessageConfirmed').mockResolvedValue()
+    const send = vi.spyOn(socket, 'sendChatMessage').mockReturnValue(true)
+    const input = wrapper.get('textarea')
+    await input.setValue('Only for the new session')
+    await attach(wrapper)
+    const draft = input.element.value
+    await input.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(store.queuedMessages).toEqual({})
+    expect(direct).not.toHaveBeenCalled()
+    expect(send).not.toHaveBeenCalled()
+    expect(wrapper.get('button[data-icon="send"]').attributes('disabled')).toBeDefined()
+    expect(input.element.value).toBe(draft)
+    expect(wrapper.findAll('.attachment-tag')).toHaveLength(1)
+    store.sessions[1]!.status = 'completed'
+    store.workspaces[0]!.status = 'completed'
+    await flushPromises()
+    expect(store.startWorkspace).not.toHaveBeenCalled()
+    expect(input.element.value).toBe(draft)
+    await wrapper.get('button[data-icon="send"]').trigger('click')
+    await flushPromises()
+    expect(store.startWorkspace).toHaveBeenCalledExactlyOnceWith('a', draft.trim(), 'session')
+    expect(input.element.value).toBe('')
+    expect(deletes()).toEqual([])
+  },
+)
+
+it('blocks commands for a different active primary before its session list is refreshed', async () => {
+  const { store, wrapper } = await setup('executing')
+  store.setActiveAgentSession('a', 'main')
+  const send = vi.spyOn(useWebSocketStore(), 'sendChatMessage').mockReturnValue(true)
+  const input = wrapper.get('textarea')
+  await input.setValue('/kobo-check-progress')
+  await input.trigger('keydown', { key: 'Enter' })
+  await flushPromises()
+  expect(send).not.toHaveBeenCalled()
+  expect(input.element.value).toBe('/kobo-check-progress')
+  expect(store.queuedMessages).toEqual({})
+})
+
+it('allows a new session after a replayed start is contradicted by server liveness', async () => {
+  const { store, wrapper } = await setup('idle')
+  store.sessions.push({ ...store.sessions[0]!, id: 'old', status: 'error' })
+  store.setActiveAgentSession('a', 'old')
+  store.applyAgentLiveness('a', null)
+  const input = wrapper.get('textarea')
+  await input.setValue('Start again')
+  await input.trigger('keydown', { key: 'Enter' })
+  await flushPromises()
+  expect(store.startWorkspace).toHaveBeenCalledExactlyOnceWith('a', 'Start again', 'session')
+  expect(input.element.value).toBe('')
+  store.setActiveAgentSession('a', 'new')
+  await input.setValue('Keep this draft')
+  await input.trigger('keydown', { key: 'Enter' })
+  await flushPromises()
+  expect(store.startWorkspace).toHaveBeenCalledOnce()
+  expect(input.element.value).toBe('Keep this draft')
 })
 
 it('keeps documents while automatically creating a replacement session', async () => {
@@ -542,6 +644,7 @@ it('retains a busy Vibe draft on refused immediate delivery without queueing or 
 it('sends reviewer messages to the exact session without auto-loop queueing or resuming the principal', async () => {
   const { useParallelReviewStore } = await import('../stores/parallel-review')
   const { store, wrapper } = await setup('compacting')
+  store.setActiveAgentSession('a', 'main')
   store.sessions[0]!.role = 'parallel-review'
   store.sessions[0]!.status = 'running'
   store.workspaces[0]!.autoLoop = true

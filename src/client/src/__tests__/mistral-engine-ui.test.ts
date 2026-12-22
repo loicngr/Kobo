@@ -19,18 +19,22 @@ import { useSettingsStore } from '../stores/settings'
 import { ALL_SPRINTS, NO_SPRINT, useSprintStore } from '../stores/sprints'
 import { useWorkspaceStore, type Workspace } from '../stores/workspace'
 import { useWorkspaceTemplatesStore } from '../stores/workspace-templates'
+import { hasUnsavedWork } from '../utils/unsaved-guard'
 
-const { routeQuery, routeParams } = vi.hoisted(() => ({
-  routeQuery: { engine: 'mistral-vibe' },
+const { routeQuery, routeParams, push, replace, notify } = vi.hoisted(() => ({
+  routeQuery: { engine: 'mistral-vibe', from: undefined as string | undefined },
   routeParams: { id: undefined as string | undefined },
+  push: vi.fn(),
+  replace: vi.fn(),
+  notify: vi.fn(),
 }))
 vi.mock('quasar', async (original) => ({
   ...(await original<typeof import('quasar')>()),
-  useQuasar: () => ({ screen: { lt: { sm: false, md: false } }, notify: vi.fn() }),
+  useQuasar: () => ({ screen: { lt: { sm: false, md: false } }, notify }),
 }))
 vi.mock('vue-router', () => ({
   useRoute: () => ({ query: routeQuery, params: routeParams }),
-  useRouter: () => ({ push: vi.fn() }),
+  useRouter: () => ({ push, replace }),
 }))
 vi.mock('../composables/use-tours', () => ({ useTours: () => ({ scheduleAutoRun: vi.fn() }) }))
 
@@ -96,8 +100,12 @@ const workspace = {
   agentPermissionMode: 'interactive',
 } as Workspace
 beforeEach(() => {
+  push.mockClear()
+  replace.mockClear()
+  notify.mockClear()
   setActivePinia(createPinia())
   routeQuery.engine = 'mistral-vibe'
+  routeQuery.from = undefined
   routeParams.id = undefined
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ available: false, accounts: [] })))
 })
@@ -265,7 +273,12 @@ it('renders native text and sends comma-bearing choices as typed selections', as
   view.unmount()
 })
 
-async function setupCreatePage(engine = 'mistral-vibe', permission?: string, discovery?: () => Promise<Response>) {
+async function setupCreatePage(
+  engine = 'mistral-vibe',
+  permission?: string,
+  discovery?: () => Promise<Response>,
+  realSelect = false,
+) {
   routeQuery.engine = engine
   const settings = useSettingsStore()
   settings.loaded = true
@@ -288,14 +301,19 @@ async function setupCreatePage(engine = 'mistral-vibe', permission?: string, dis
                   { id: 'codex', displayName: 'Codex' },
                   { id: 'mistral-vibe', displayName: 'Mistral Vibe' },
                 ]
-              : [],
+              : url === '/api/sprints'
+                ? { sprints: [] }
+                : [],
           ),
     ),
   )
+  const quasar = realSelect ? await vi.importActual<typeof import('quasar')>('quasar/dist/quasar.client.js') : null
   const view = shallowMount(CreatePage, {
+    attachTo: realSelect ? document.body : undefined,
     global: {
       ...global,
-      stubs: { ...stubs, AutoLoopFinalReviewSettings: false },
+      ...(quasar && { plugins: [...global.plugins, quasar.Quasar], components: { QSelect: quasar.QSelect } }),
+      stubs: { ...stubs, ...(quasar && { 'q-select': false, 'q-menu': false }), AutoLoopFinalReviewSettings: false },
       renderStubDefaultSlot: true,
       directives: { ripple: {}, 'close-popup': {} },
     },
@@ -303,6 +321,410 @@ async function setupCreatePage(engine = 'mistral-vibe', permission?: string, dis
   await flushPromises()
   return view
 }
+
+it.each([
+  ['工房 🧪', '', /^feature\/task-\d+$/],
+  ['Équipe été', '', /^feature\/equipe-ete$/],
+  [
+    '',
+    `https://www.notion.so/team/TK-88-R%C3%A9sum%C3%A9-${'a'.repeat(32)}?source=copy_link#section`,
+    /^feature\/TK-88--resume$/,
+  ],
+] as const)('submits the previewed branch for %s %s', async (workspaceName, notionUrl, expected) => {
+  const view = await setupCreatePage('codex')
+  const create = vi.spyOn(useWorkspaceStore(), 'createWorkspace').mockResolvedValue(workspace)
+  const vm = view.vm as unknown as {
+    projectPath: string
+    branch: string
+    workspaceName: string
+    useNotion: boolean
+    notionUrl: string
+    description: string
+    workingBranchPreview: string
+    handleCreate(): Promise<void>
+  }
+  vm.projectPath = '/demo'
+  await view.vm.$nextTick()
+  vm.branch = 'main'
+  vm.workspaceName = workspaceName
+  vm.useNotion = !!notionUrl
+  vm.notionUrl = notionUrl
+  vm.description = 'Make a new workspace'
+  const preview = vm.workingBranchPreview
+  expect(preview).toMatch(expected)
+  await vm.handleCreate()
+  expect(create.mock.calls[0]?.[0].workingBranch).toBe(preview)
+  expect(push).not.toHaveBeenCalled()
+  expect(notify).toHaveBeenCalledWith(
+    expect.objectContaining({
+      type: 'positive',
+      actions: [expect.objectContaining({ color: 'kobo-ink', handler: expect.any(Function) })],
+    }),
+  )
+  expect(vm.workspaceName).toBe('')
+  expect(vm.description).toBe('')
+  expect(vm.projectPath).toBe('/demo')
+  expect(hasUnsavedWork()).toBe(false)
+  vm.description = 'Next mission'
+  expect(hasUnsavedWork()).toBe(true)
+  view.unmount()
+})
+
+it('retains a new draft entered while the previous creation is pending', async () => {
+  const view = await setupCreatePage('codex')
+  const vm = view.vm as unknown as {
+    projectPath: string
+    branch: string
+    description: string
+    handleCreate(): Promise<void>
+  }
+  const pending = Promise.withResolvers<Workspace>()
+  vi.spyOn(useWorkspaceStore(), 'createWorkspace').mockReturnValue(pending.promise)
+  vm.projectPath = '/demo'
+  await view.vm.$nextTick()
+  vm.branch = 'main'
+  vm.description = 'First mission'
+  const create = vm.handleCreate()
+  expect(hasUnsavedWork()).toBe(false)
+  vm.description = 'Second mission'
+  vm.projectPath = '/second'
+  expect(hasUnsavedWork()).toBe(true)
+  pending.resolve(workspace)
+  await create
+  expect(vm.description).toBe('Second mission')
+  expect(JSON.parse(localStorage.getItem('kobo:create-page-prefs')!).projectPath).toBe('/demo')
+  expect(hasUnsavedWork()).toBe(true)
+  expect(push).not.toHaveBeenCalled()
+  view.unmount()
+})
+
+interface PendingCreateForm {
+  projectPath: string
+  description: string
+  branch: string
+  agentPermissionMode: string
+  workflowPolicy: Record<string, string>
+  handleCreate(): Promise<void>
+  applyDuplicateFromQuery(): Promise<void>
+}
+
+it('resets the submitted permissions and Git overrides for the next mission, even with a new draft', async () => {
+  useSettingsStore().projects = [{ path: '/demo', agentPermissionMode: 'plan', defaultSourceBranch: 'main' }] as never
+  const view = await setupCreatePage('codex')
+  const vm = view.vm as unknown as PendingCreateForm
+  const pending = Promise.withResolvers<Workspace>()
+  const create = vi
+    .spyOn(useWorkspaceStore(), 'createWorkspace')
+    .mockResolvedValue(workspace)
+    .mockReturnValueOnce(pending.promise)
+  vm.projectPath = '/demo'
+  await view.vm.$nextTick()
+  vm.agentPermissionMode = 'bypass'
+  vm.workflowPolicy = { push: 'automatic', publish: 'automatic' }
+  vm.description = 'First mission'
+  const first = vm.handleCreate()
+  vm.description = 'Second mission'
+  pending.resolve(workspace)
+  await first
+  await vm.handleCreate()
+  expect(create.mock.calls[0]?.[0]).toMatchObject({
+    agentPermissionMode: 'bypass',
+    workflowPolicy: { push: 'automatic' },
+  })
+  expect(create.mock.calls[1]?.[0]).toMatchObject({ description: 'Second mission', agentPermissionMode: 'plan' })
+  expect(create.mock.calls[1]?.[0].workflowPolicy).toEqual({})
+  view.unmount()
+})
+
+it('preserves new permission and workflow choices made during creation', async () => {
+  const view = await setupCreatePage('codex')
+  const vm = view.vm as unknown as PendingCreateForm
+  const pending = Promise.withResolvers<Workspace>()
+  vi.spyOn(useWorkspaceStore(), 'createWorkspace').mockReturnValueOnce(pending.promise)
+  vm.projectPath = '/demo'
+  await view.vm.$nextTick()
+  vm.branch = 'main'
+  vm.description = 'First mission'
+  vm.workflowPolicy = { push: 'automatic' }
+  const first = vm.handleCreate()
+  vm.agentPermissionMode = 'strict'
+  vm.workflowPolicy = { push: 'automatic', commit: 'manual' }
+  pending.resolve(workspace)
+  await first
+  expect(vm.agentPermissionMode).toBe('strict')
+  expect(vm.workflowPolicy).toEqual({ commit: 'manual' })
+  view.unmount()
+})
+
+it.each(['project', 'preset', 'toggle'])(
+  'keeps restrictions explicitly reselected during creation via %s',
+  async (via) => {
+    useSettingsStore().projects = ['/a', '/b'].map((path) => ({
+      path,
+      defaultSourceBranch: 'main',
+      agentPermissionMode: 'bypass',
+    })) as never
+    const view = await setupCreatePage('codex')
+    const vm = view.vm as unknown as PendingCreateForm
+    const pending = Promise.withResolvers<Workspace>()
+    vi.spyOn(useWorkspaceStore(), 'createWorkspace').mockReturnValueOnce(pending.promise)
+    vm.projectPath = '/a'
+    await view.vm.$nextTick()
+    vm.agentPermissionMode = 'plan'
+    vm.workflowPolicy = { push: 'manual' }
+    vm.description = 'First mission'
+    const first = vm.handleCreate()
+    if (via === 'preset') {
+      useWorkspaceStore().workspaces = [workspace]
+      routeQuery.from = workspace.id
+      vi.mocked(fetch).mockResolvedValueOnce(
+        Response.json({ preset: { agentPermissionMode: 'plan', description: 'Second mission' } }),
+      )
+      await vm.applyDuplicateFromQuery()
+    } else {
+      if (via === 'project') {
+        vm.projectPath = '/b'
+        await view.vm.$nextTick()
+      } else {
+        vm.agentPermissionMode = 'bypass'
+        vm.workflowPolicy = {}
+      }
+      expect(vm.agentPermissionMode).toBe('bypass')
+      expect(vm.workflowPolicy).toEqual({})
+      vm.agentPermissionMode = 'plan'
+      vm.workflowPolicy = { push: 'manual' }
+    }
+    pending.resolve(workspace)
+    await first
+    expect(vm.agentPermissionMode).toBe('plan')
+    expect(vm.workflowPolicy).toEqual(via === 'preset' ? {} : { push: 'manual' })
+    view.unmount()
+  },
+)
+
+it.each(['after', 'before', 'same source again'])(
+  'does not consume a newer duplicate link requested %s submission',
+  async (timing) => {
+    const view = await setupCreatePage('codex')
+    const vm = view.vm as unknown as PendingCreateForm
+    const pending = Promise.withResolvers<Workspace>()
+    const preset = Promise.withResolvers<Response>()
+    useWorkspaceStore().workspaces = [workspace]
+    vi.spyOn(useWorkspaceStore(), 'createWorkspace').mockReturnValueOnce(pending.promise)
+    vm.projectPath = '/demo'
+    await view.vm.$nextTick()
+    vm.branch = 'main'
+    vm.description = 'First mission'
+    if (timing === 'same source again') {
+      routeQuery.from = workspace.id
+      vi.mocked(fetch).mockResolvedValueOnce(Response.json({ preset: { description: 'Source' } }))
+      await vm.applyDuplicateFromQuery()
+    }
+    const submitted = timing === 'before' ? null : vm.handleCreate()
+    if (timing === 'same source again') {
+      routeQuery.from = undefined
+      await vm.applyDuplicateFromQuery()
+    }
+    routeQuery.from = workspace.id
+    vi.mocked(fetch).mockReturnValueOnce(preset.promise)
+    const duplicate = vm.applyDuplicateFromQuery()
+    const first = submitted ?? vm.handleCreate()
+    pending.resolve(workspace)
+    await first
+    preset.resolve(Response.json({ preset: { description: 'Duplicate' } }))
+    await duplicate
+    expect(useWorkspaceStore().createWorkspace).toHaveBeenCalledOnce()
+    expect(replace).not.toHaveBeenCalled()
+    expect(vm.description).toBe('Duplicate')
+    view.unmount()
+  },
+)
+
+it('keeps the last duplicate, consumes the source URL and warns when setup failed', async () => {
+  const view = await setupCreatePage('codex')
+  const vm = view.vm as unknown as {
+    applyDuplicateFromQuery(): Promise<void>
+    handleCreate(): Promise<void>
+    workspaceName: string
+    projectPath: string
+    branch: string
+    description: string
+  }
+  useWorkspaceStore().workspaces = [workspace, { ...workspace, id: 'later', name: 'Latest' }]
+  const read = Promise.withResolvers<Response>()
+  vi.mocked(fetch)
+    .mockReturnValueOnce(read.promise)
+    .mockResolvedValueOnce(Response.json({ preset: { description: 'Second' } }))
+  routeQuery.from = 'w'
+  const first = vm.applyDuplicateFromQuery()
+  routeQuery.from = 'later'
+  await vm.applyDuplicateFromQuery()
+  read.resolve(Response.json({ preset: { description: 'First' } }))
+  await first
+  expect(vm.workspaceName).toContain('Latest')
+  expect(vm.description).toBe('Second')
+  vi.spyOn(useWorkspaceStore(), 'createWorkspace').mockResolvedValue({ ...workspace, status: 'error' })
+  vm.projectPath = '/demo'
+  await view.vm.$nextTick()
+  vm.branch = 'main'
+  await vm.handleCreate()
+  expect(replace).toHaveBeenCalledWith({ query: { engine: 'codex', from: undefined } })
+  expect(push).not.toHaveBeenCalled()
+  expect(notify).toHaveBeenCalledWith(
+    expect.objectContaining({
+      type: 'warning',
+      message: expect.stringContaining(en['tools.setupScriptFailed']),
+      actions: [expect.objectContaining({ handler: expect.any(Function) })],
+    }),
+  )
+  view.unmount()
+})
+
+it('creates without sprint controls, catalogue or assignments while sprints are disabled', async () => {
+  useSettingsStore().global.sprintsEnabled = false
+  useSprintStore().active = 'remembered'
+  const view = await setupCreatePage('codex')
+  const create = vi.spyOn(useWorkspaceStore(), 'createWorkspace').mockResolvedValue(workspace)
+  const vm = view.vm as unknown as {
+    projectPath: string
+    branch: string
+    description: string
+    handleCreate(): Promise<void>
+  }
+  const select = () => view.findAllComponents({ name: 'QSelect' }).find((x) => x.props('label') === en['sprints.label'])
+  expect(select()).toBeUndefined()
+  expect(vi.mocked(fetch).mock.calls.some(([url]) => url === '/api/sprints')).toBe(false)
+  vm.projectPath = '/demo'
+  await view.vm.$nextTick()
+  vm.branch = 'main'
+  vm.description = 'Mission'
+  await vm.handleCreate()
+  expect(create).toHaveBeenCalledOnce()
+  expect(create.mock.calls[0]?.[0]).not.toHaveProperty('sprintId')
+  useSettingsStore().global.sprintsEnabled = true
+  await flushPromises()
+  expect(select()).toBeDefined()
+  view.unmount()
+})
+
+it.each([
+  ['Enter', 13],
+  ['Tab', 9],
+] as const)('keeps a typed project path after %s and blur on the real selector', async (key, keyCode) => {
+  useSettingsStore().projects = [{ path: '/known/project', defaultSourceBranch: 'known-main' }] as never
+  const view = await setupCreatePage('codex', undefined, undefined, true)
+  try {
+    const field = view
+      .findAllComponents({ name: 'QSelect' })
+      .find((select) => select.props('label') === en['createPage.projectLabel'])!
+    const input = field.get('input')
+    input.element.focus()
+    await input.setValue('/custom/project')
+    await flushPromises()
+    await input.trigger('keydown', { key, keyCode })
+    input.element.blur()
+    await vi.waitFor(() => expect(field.emitted('blur')).toBeDefined())
+    expect(field.props('modelValue')).toBe('/custom/project')
+    expect(input.element.value).toBe('/custom/project')
+  } finally {
+    view.unmount()
+  }
+})
+
+it('preserves the selected repository when Quasar fills a shared display name', async () => {
+  const view = await setupCreatePage('codex')
+  useSettingsStore().projects = [
+    { path: '/first/repo', displayName: 'Demo' },
+    { path: '/second/repo', displayName: 'Demo' },
+  ] as never
+  const vm = view.vm as unknown as { projectPath: string; onProjectPathInput(label: string): void }
+  vm.projectPath = '/second/repo'
+  vm.onProjectPathInput('Demo')
+  expect(vm.projectPath).toBe('/second/repo')
+  vm.onProjectPathInput('/custom/repo')
+  expect(vm.projectPath).toBe('/custom/repo')
+  view.unmount()
+})
+
+it('keeps the restored project model when the engine list finishes loading', async () => {
+  const settings = useSettingsStore()
+  settings.projects = [{ path: '/demo', defaultModel: 'claude-sonnet-5-6' }] as never
+  settings.global.defaultModelByEngine['claude-code'] = 'claude-opus-5-6'
+  localStorage.setItem('kobo:create-page-prefs', JSON.stringify({ projectPath: '/demo' }))
+  const view = await setupCreatePage('claude-code')
+  try {
+    const vm = view.vm as unknown as { projectPath: string; model: string }
+    expect(vm.projectPath).toBe('/demo')
+    expect(vm.model).toBe('claude-sonnet-5-6')
+  } finally {
+    view.unmount()
+    localStorage.removeItem('kobo:create-page-prefs')
+  }
+})
+
+it('shares the drawer catalogue and clears a deleted sprint from the form', async () => {
+  const sprints = useSprintStore()
+  sprints.active = 's1'
+  const view = await setupCreatePage('codex')
+  try {
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => url === '/api/sprints')).toBe(false)
+    expect((view.vm as unknown as { sprintId: string }).sprintId).toBe('s1')
+    sprints.loaded = true
+    await view.vm.$nextTick()
+    expect((view.vm as unknown as { sprintId: string | null }).sprintId).toBeNull()
+  } finally {
+    view.unmount()
+  }
+})
+
+it('drops previous project defaults immediately and ignores late Git and PR results', async () => {
+  const view = await setupCreatePage('codex')
+  const vm = view.vm as unknown as {
+    projectPath: string
+    branch: string | null
+    branches: string[]
+    agentPermissionMode: string
+    canImportFromPr: boolean
+    applyPresetToForm(preset: { projectPath: string; sourceBranch: string; agentPermissionMode: string }): Promise<void>
+  }
+  useSettingsStore().projects = [{ path: '/first', defaultSourceBranch: 'main' }, { path: '/second' }] as never
+  vi.useFakeTimers()
+  try {
+    const pending = Promise.withResolvers<void>()
+    vi.mocked(fetch).mockImplementation(async (path) => {
+      if (String(path).includes('%2Ffirst')) await pending.promise
+      return String(path).startsWith('/api/pull-requests')
+        ? new Response(null, { status: String(path).includes('%2Ffirst') ? 200 : 403 })
+        : Response.json({ local: [String(path).includes('%2Ffirst') ? 'main' : 'develop'] })
+    })
+    vm.projectPath = '/first'
+    await view.vm.$nextTick()
+    await vi.advanceTimersByTimeAsync(500)
+    expect(vm.branch).toBe('main')
+    vm.agentPermissionMode = 'strict'
+    vm.projectPath = '/second'
+    await view.vm.$nextTick()
+    expect(vm.agentPermissionMode).toBe('plan')
+    expect(vm.branch).toBeNull()
+    pending.resolve()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(vm.branches).toEqual([])
+    expect(vm.canImportFromPr).toBe(false)
+    await vi.advanceTimersByTimeAsync(500)
+    expect(vm.branch).toBe('develop')
+    await vm.applyPresetToForm({ projectPath: '/first', sourceBranch: 'release', agentPermissionMode: 'strict' })
+    await vi.advanceTimersByTimeAsync(500)
+    expect(vm.branch).toBe('release')
+    expect(vm.agentPermissionMode).toBe('strict')
+    expect(vm.canImportFromPr).toBe(true)
+    vm.projectPath = '/second'
+    await view.vm.$nextTick()
+    expect(vm.canImportFromPr).toBe(false)
+  } finally {
+    view.unmount()
+    vi.useRealTimers()
+  }
+})
 
 it('creates a visibly interactive Vibe workspace from setup and preserves native presets', async () => {
   const view = await setupCreatePage()
@@ -1069,7 +1491,8 @@ it('prefers the duplicated workspace sprint over the active sprint', async () =>
   useWorkspaceStore().workspaces = [{ ...workspace, name: 'Source', sprintId: 's2' }]
   const view = await setupCreatePage()
   vi.mocked(fetch).mockResolvedValue(Response.json({ preset: {} }))
-  await (view.vm as unknown as { loadDuplicateSource(id: string): Promise<void> }).loadDuplicateSource('w')
+  routeQuery.from = 'w'
+  await (view.vm as unknown as { applyDuplicateFromQuery(): Promise<void> }).applyDuplicateFromQuery()
   await flushPromises()
   const select = view.findAllComponents({ name: 'QSelect' }).find((x) => x.props('label') === en['sprints.label'])!
   expect(select.props('modelValue')).toBe('s2')

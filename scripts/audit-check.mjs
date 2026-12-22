@@ -7,12 +7,7 @@ import { spawnSync } from 'node:child_process'
 // Advisories tolerated until a fixed release exists. Remove an entry as soon as the
 // audit stops reporting it (the script says so). Never add one for a runtime dependency
 // of the published server without reading the advisory.
-const ALLOWED = {
-  // picomatch ReDoS, every release up to 4.0.7 (the latest, checked 2026-11-18). It reaches
-  // the three trees through build and test tooling only (vitest, vite, workbox-build, vue-tsc);
-  // the glob patterns it compiles there come from project configuration, never from a request.
-  'GHSA-fc5q-39xc-vjpf': 'picomatch ReDoS, no fixed release yet; build and test tooling only',
-}
+const ALLOWED = {}
 
 /** High and critical advisories of an `npm audit --json` report, split by the allowlist. */
 export function classify(report, allowed = ALLOWED) {

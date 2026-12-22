@@ -50,6 +50,8 @@
       </div>
       <q-virtual-scroll
         ref="virtualScrollRef"
+        role="region"
+        :aria-label="$t('preview.chat')"
         class="q-pa-md"
         :items="turns"
         :scroll-target="scrollTargetEl ?? undefined"
@@ -159,7 +161,8 @@ import TurnCard from './TurnCard.vue'
 
 const { t } = useI18n()
 
-const props = defineProps<{ workspaceId: string }>()
+const props = defineProps<{ workspaceId: string; focusEventId?: string }>()
+const emit = defineEmits<{ focusConsumed: [eventId: string] }>()
 const stream = useAgentStreamStore()
 const settings = useSettingsStore()
 const workspaceStore = useWorkspaceStore()
@@ -300,9 +303,13 @@ const turns = computed(() => {
 
 const rawLines = computed(() => {
   if (!settings.showVerboseSystemMessages) return []
+  const sessions = stream.sessionIdsFor(props.workspaceId)
   return stream
     .eventsFor(props.workspaceId)
-    .filter((e: AgentEvent): e is Extract<AgentEvent, { kind: 'message:raw' }> => e.kind === 'message:raw')
+    .filter(
+      (e, i): e is Extract<AgentEvent, { kind: 'message:raw' }> =>
+        e.kind === 'message:raw' && sessionMatches(sessions[i]),
+    )
     .map((e) => e.content)
 })
 
@@ -655,20 +662,21 @@ function onTurnScrollTo(y: number) {
   area.setScrollPosition('vertical', Math.max(0, y), 250)
 }
 
-/** Consume a one-shot search deep link without changing the current view. */
-function clearHistoryFocusUrl(): void {
-  const hash = window.location.hash
-  const queryIndex = hash.indexOf('?')
-  if (queryIndex === -1) return
-  const params = new URLSearchParams(hash.slice(queryIndex + 1))
-  if (!params.has('eventId')) return
-  const cleanHash = hash.slice(0, queryIndex)
-  window.history.replaceState(
-    window.history.state,
-    '',
-    `${window.location.pathname}${window.location.search}${cleanHash}`,
+function focusSearchResult(eventId?: string): void {
+  if (!eventId) return
+  void focusHistoryEvent(
+    new CustomEvent<HistoryFocusDetail>('kobo:focus-history-event', {
+      detail: {
+        workspaceId: props.workspaceId,
+        sessionId: selectedSessionId.value,
+        eventId,
+        onUnavailable: fetchSessionIfMissing,
+      },
+    }),
   )
+  emit('focusConsumed', eventId)
 }
+watch(() => props.focusEventId, focusSearchResult, { flush: 'post' })
 
 interface HistoryFocusDetail {
   workspaceId?: string
@@ -1035,18 +1043,8 @@ onMounted(() => {
   // the spinner ends. For refreshes on ?session=X where that session is
   // outside the sync:response window, this shaves off the RTT latency so
   // the feed paints at roughly the same speed as in-window sessions.
-  if (selectedSessionId.value) void fetchSessionIfMissing()
-  // Read the optional deep-link target without depending on vue-router's
-  // injection: ActivityFeed is also mounted in isolated component tests.
-  const eventId = new URLSearchParams(window.location.hash.split('?')[1] ?? '').get('eventId')
-  if (eventId) {
-    void focusHistoryEvent(
-      new CustomEvent<HistoryFocusDetail>('kobo:focus-history-event', {
-        detail: { workspaceId: props.workspaceId, sessionId: selectedSessionId.value, eventId },
-      }),
-    )
-    clearHistoryFocusUrl()
-  }
+  if (props.focusEventId) focusSearchResult(props.focusEventId)
+  else if (selectedSessionId.value) void fetchSessionIfMissing()
 })
 
 // History population anchors once; only new live events trigger follow afterwards.

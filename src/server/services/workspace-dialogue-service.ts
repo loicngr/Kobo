@@ -8,6 +8,7 @@ import { assertWorkspaceLifecycleAvailable } from '../utils/workspace-lifecycle-
 import { answerPendingQuestion, getPendingInputs, getRunningLlms } from './agent/orchestrator.js'
 import { createMcpClientContext } from './mcp-client-context.js'
 import { deliverKeyedMcpMessage } from './mcp-message-delivery-service.js'
+import { assertSprintsEnabled } from './sprint-service.js'
 import { deliverWorkspaceMessage } from './workspace-message-service.js'
 import { getActiveSession, getWorkspace, listSessions, listTasks, listWorkspaces } from './workspace-service.js'
 
@@ -68,7 +69,8 @@ export async function executeWorkspaceDialogueTool(
   allowedSourceWorkspaceIds?: string[],
 ): Promise<unknown> {
   const args = validateDialogueArguments(name, input)
-  if (name === 'list_workspaces')
+  if (name === 'list_workspaces') {
+    if (args.sprint_id !== undefined) assertSprintsEnabled()
     return listWorkspaces(args.include_archived === true)
       .filter((ws) => args.parent_workspace_id === undefined || ws.parentWorkspaceId === args.parent_workspace_id)
       .filter((ws) => args.sprint_id === undefined || ws.sprintId === args.sprint_id)
@@ -81,6 +83,7 @@ export async function executeWorkspaceDialogueTool(
         sprintId: ws.sprintId,
         parentWorkspaceId: ws.parentWorkspaceId,
       }))
+  }
   const workspaceId = args.workspace_id as string
   const workspace = getWorkspace(workspaceId)
   if (!workspace) throw new Error(`Workspace '${workspaceId}' not found`)

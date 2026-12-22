@@ -4,16 +4,22 @@ import { NO_SPRINT, useSprintStore } from 'src/stores/sprints'
 import type { AgentSession, Workspace } from 'src/stores/workspace'
 import { apiFetchResponse } from 'src/utils/api'
 import { getAuthenticationEpoch } from 'src/utils/auth-token'
-import type { LocationQueryRaw, Router } from 'vue-router'
+import { computed, ref, shallowRef } from 'vue'
+import type { LocationQueryRaw, RouteLocationNormalized, Router } from 'vue-router'
 
 let navigationVersion = 0
+const resolvingTarget = ref<number>()
+export const navigatingRoute = shallowRef<RouteLocationNormalized>()
+// A shortcut validates its target before the router starts its own guards.
+export const workspaceNavigationPending = computed(() => !!resolvingTarget.value || !!navigatingRoute.value)
 
 export function invalidatePendingTargetNavigation() {
   navigationVersion++
+  resolvingTarget.value = undefined
 }
 
-let internalTarget: { id: string; sprint: string } | null = null
-export function markInternalSprintTarget(id: string, sprint: string) {
+let internalTarget: { id: string; sprint: string | undefined } | null = null
+export function markInternalSprintTarget(id: string, sprint: string | undefined) {
   const marker = { id, sprint }
   internalTarget = marker
   return () => {
@@ -60,7 +66,7 @@ export function saveWorkspaceTargetForAuthentication(target: WorkspaceTarget) {
 
 function requireWorkspaceResponse(response: Response, epoch: number) {
   if (response.status === 401) throw new WorkspaceTargetAuthenticationError(epoch)
-  if (!response.ok) throw new Error(i18n.global.t('sprints.error'))
+  if (!response.ok) throw new Error(i18n.global.t('workspace.navigationError'))
 }
 
 /** Read membership after session validation so reassignment during that read is observed. */
@@ -79,7 +85,7 @@ export async function resolveWorkspaceTarget(target: WorkspaceTarget) {
       const current = await apiFetchResponse(path)
       if (current.status === 404) return null
       requireWorkspaceResponse(current, epoch)
-      throw new Error(i18n.global.t('sprints.error'))
+      throw new Error(i18n.global.t('workspace.navigationError'))
     }
     requireWorkspaceResponse(sessionsResponse, epoch)
     const sessions = (await sessionsResponse.json()) as AgentSession[]
@@ -97,9 +103,10 @@ export async function resolveWorkspaceTarget(target: WorkspaceTarget) {
 export async function resolveWorkspaceRoute(target: WorkspaceTarget, query: LocationQueryRaw, resolveSprint: boolean) {
   const resolved = await resolveWorkspaceTarget(target)
   if (!resolved) return { missing: true as const }
-  const sprint = resolveSprint ? resolved.sprintId : query.sprint
-  const needsRedirect = sprint !== query.sprint || resolved.sessionMissing
-  const nextQuery: LocationQueryRaw = { ...query, sprint }
+  const nextQuery = { ...query }
+  if (!useSprintStore().enabled) delete nextQuery.sprint
+  else if (resolveSprint) nextQuery.sprint = resolved.sprintId
+  const needsRedirect = nextQuery.sprint !== query.sprint || resolved.sessionMissing
   if (resolved.sessionMissing) delete nextQuery.session
   return { missing: false as const, query: nextQuery, needsRedirect, sessionMissing: resolved.sessionMissing }
 }
@@ -116,6 +123,7 @@ export async function navigateToWorkspaceTarget(
   onAuthenticationRequired?: () => void,
 ) {
   const version = ++navigationVersion
+  resolvingTarget.value = version
   try {
     const resolved = await resolveWorkspaceTarget(target)
     if (version !== navigationVersion) return false
@@ -135,14 +143,19 @@ export async function navigateToWorkspaceTarget(
     let failure: Awaited<ReturnType<Router['push']>>
     // The shortcut keeps the operator's tab: the workspace's own sprint is deliberately not used here.
     // Read at push time so a tab change made while the target resolved is respected.
-    const sprint = useSprintStore().active
+    const { sprint } = useSprintStore().query
+    const nextQuery = { ...query }
+    if (sprint === undefined) delete nextQuery.sprint
+    else nextQuery.sprint = sprint
+    if (resolved.sessionId) nextQuery.session = resolved.sessionId
+    else delete nextQuery.session
     const clearInternal = markInternalSprintTarget(target.workspaceId, sprint)
     try {
       failure = await router.push({
         name: 'workspace',
         state: { koboSprintContext: true },
         params: { id: target.workspaceId },
-        query: { ...query, sprint, ...(resolved.sessionId ? { session: resolved.sessionId } : {}) },
+        query: nextQuery,
       })
     } finally {
       clearMarker?.()
@@ -159,9 +172,11 @@ export async function navigateToWorkspaceTarget(
     if (version === navigationVersion)
       Notify.create({
         type: 'negative',
-        message: error instanceof Error ? error.message : i18n.global.t('sprints.error'),
+        message: error instanceof Error ? error.message : i18n.global.t('workspace.navigationError'),
         position: 'top',
       })
     return false
+  } finally {
+    if (resolvingTarget.value === version) resolvingTarget.value = undefined
   }
 }

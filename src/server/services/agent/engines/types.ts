@@ -1,5 +1,6 @@
 import type { KoboLaunchInstructions } from '../../../../shared/launch-instructions.js'
 import type { QuestionSelections } from '../../../../shared/question-selections.js'
+import type { SessionContextReading } from '../../../../shared/session-context-usage.js'
 import type { WorkflowSnapshot } from '../../../../shared/workflow-runs.js'
 import type { EffectiveSettings } from '../../settings-service.js'
 
@@ -292,7 +293,7 @@ type AgentEventPayload =
       durationMs?: number
     }
   // Meta
-  | { kind: 'session:context-usage'; usedTokens: number; maxTokens: number }
+  | ({ kind: 'session:context-usage' } & SessionContextReading)
   | { kind: 'skills:discovered'; skills: string[] }
   | {
       kind: 'usage'

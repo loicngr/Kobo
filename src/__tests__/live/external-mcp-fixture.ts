@@ -6,6 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { closeDb, getDb } from '../../server/db/index.js'
 import { runMigrations } from '../../server/db/migrations.js'
 import { createExternalMcpCredential } from '../../server/services/external-mcp-credentials-service.js'
+import { _setSettingsPath } from '../../server/services/settings-service.js'
 import { createWorkspace, updateWorkspaceStatus } from '../../server/services/workspace-service.js'
 import { cleanupLiveFixture } from './cleanup-live-fixture.js'
 
@@ -84,6 +85,7 @@ export async function createLiveMcpFixture(engine: 'codex' | 'claude-code' | 'mi
     git('fetch', 'origin')
     git('worktree', 'add', '-b', 'smoke', worktree)
     process.env.KOBO_HOME = home
+    _setSettingsPath(join(home, 'settings.json'))
     closeDb()
     runMigrations(getDb())
     const workspace = createWorkspace({

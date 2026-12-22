@@ -129,6 +129,8 @@ describe('QuotaFooter', () => {
     vi.mocked(apiFetch).mockResolvedValue({ available: false, accounts: [] })
     const wrapper = panel()
     await flushPromises()
+    const trigger = wrapper.get('[data-action="usage-menu"]')
+    expect(trigger.attributes('aria-label') ?? trigger.text()).toMatch(/Claude Code usage.*42%/)
     await open(wrapper)
     expect(wrapper.text()).toContain('42%')
     expect(wrapper.text()).toContain('Claude Code usage')
