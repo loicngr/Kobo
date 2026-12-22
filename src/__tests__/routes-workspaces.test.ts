@@ -879,7 +879,7 @@ describe('POST /api/workspaces', () => {
     const data = await res.json()
     expect(data.id).toBe('ws-1')
     expect(workspaceService.createWorkspace).toHaveBeenCalledWith(
-      expect.objectContaining({ model: 'claude-opus-5-5', parentWorkspaceId: managedWorkspaceId }),
+      expect.objectContaining({ model: 'claude-opus-5-6', parentWorkspaceId: managedWorkspaceId }),
     )
     const prompt = vi.mocked(workspaceService.setInitialPrompt).mock.calls[0]?.[1]
     if (managedWorkspaceId) {

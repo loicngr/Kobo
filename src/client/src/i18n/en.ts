@@ -569,6 +569,10 @@ export default {
 
   // Models
   'model.auto': 'Auto',
+  'model.opus56': 'Opus 5.6',
+  'model.opus56Description': 'For long-running agentic coding and complex work, 1M context',
+  'model.sonnet56': 'Sonnet 5.6',
+  'model.sonnet56Description': 'Efficient for well-scoped coding and agent tasks, 1M context',
   'model.opus55': 'Opus 5.5',
   'model.opus55Description': 'For complex work and everyday tasks, 1M context',
   'model.sonnet55': 'Sonnet 5.5',

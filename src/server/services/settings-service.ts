@@ -1453,7 +1453,9 @@ const settingsMigrations: SettingsMigration[] = [
       const saved = global.defaultModelByEngine
       const models =
         saved && typeof saved === 'object' && !Array.isArray(saved) ? (saved as Record<string, unknown>) : {}
-      for (const [engine, fallback] of Object.entries(FRESH_MODEL_BY_ENGINE)) {
+      // Frozen at what v77 shipped: a later default must not rewrite this migration.
+      const shipped = { 'claude-code': 'claude-opus-5-5', codex: 'gpt-6.2-sol', 'mistral-vibe': 'auto' }
+      for (const [engine, fallback] of Object.entries(shipped)) {
         const value = models[engine]
         if (typeof value !== 'string' || !value.trim()) models[engine] = fallback
       }

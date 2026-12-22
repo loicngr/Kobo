@@ -369,7 +369,7 @@ describe('getSettings()', () => {
     expect(fs.existsSync(settingsPath)).toBe(false)
     const settings = getSettings()
     expect(fs.existsSync(settingsPath)).toBe(true)
-    expect(settings.global.defaultModelByEngine['claude-code']).toBe('claude-opus-5-5')
+    expect(settings.global.defaultModelByEngine['claude-code']).toBe('claude-opus-5-6')
     expect(settings.global.defaultModelByEngine.codex).toBe('gpt-6.2-sol')
     expect(settings.global.worktreesPath).toBe('.worktrees')
     expect(settings.global.notionEnabled).toBe(false)
@@ -418,7 +418,7 @@ describe('getSettings()', () => {
     expect(backups.length).toBe(1)
     // The new settings.json should contain valid defaults
     const written = JSON.parse(fs.readFileSync(settingsPath, 'utf-8'))
-    expect(written.global.defaultModelByEngine?.['claude-code']).toBe('claude-opus-5-5')
+    expect(written.global.defaultModelByEngine?.['claude-code']).toBe('claude-opus-5-6')
   })
 
   it('restores missing global fields to defaults when schemaVersion is current', () => {
@@ -446,7 +446,7 @@ describe('getSettings()', () => {
     const settings = getSettings()
 
     // Missing fields must be restored to their defaults
-    expect(settings.global.defaultModelByEngine['claude-code']).toBe('claude-opus-5-5')
+    expect(settings.global.defaultModelByEngine['claude-code']).toBe('claude-opus-5-6')
     expect(typeof settings.global.prPromptTemplate).toBe('string')
     expect(settings.global.prPromptTemplate.length).toBeGreaterThan(0)
     // Existing custom values must be preserved
@@ -582,7 +582,7 @@ describe('updateGlobalSettings()', () => {
     updateGlobalSettings({ prPromptTemplate: 'new template' })
 
     const global = getGlobalSettings()
-    expect(global.defaultModelByEngine['claude-code']).toBe('claude-opus-5-5') // unchanged
+    expect(global.defaultModelByEngine['claude-code']).toBe('claude-opus-5-6') // unchanged
     expect(global.prPromptTemplate).toBe('new template') // updated
   })
 

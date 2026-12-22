@@ -22,7 +22,7 @@ export interface AgentModel {
 
 /** Defaults for a new workspace without a saved model preference. Vibe resolves Auto in its native profile. */
 export const FRESH_MODEL_BY_ENGINE: Readonly<Record<string, string>> = {
-  'claude-code': 'claude-opus-5-5',
+  'claude-code': 'claude-opus-5-6',
   codex: 'gpt-6.2-sol',
   'mistral-vibe': 'auto',
 }
@@ -68,10 +68,22 @@ export const CLAUDE_MODELS: readonly AgentModel[] = [
     i18nDescriptionKey: 'model.mythos5Description',
   },
   {
+    id: 'claude-opus-5-6',
+    label: 'Opus 5.6',
+    i18nLabelKey: 'model.opus56',
+    i18nDescriptionKey: 'model.opus56Description',
+  },
+  {
     id: 'claude-opus-5-5',
     label: 'Opus 5.5',
     i18nLabelKey: 'model.opus55',
     i18nDescriptionKey: 'model.opus55Description',
+  },
+  {
+    id: 'claude-sonnet-5-6',
+    label: 'Sonnet 5.6',
+    i18nLabelKey: 'model.sonnet56',
+    i18nDescriptionKey: 'model.sonnet56Description',
   },
   {
     id: 'claude-sonnet-5-5',
