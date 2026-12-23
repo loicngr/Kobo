@@ -204,6 +204,7 @@ settings exports.
 | `notionInProgressStatus` | `string` | Value written to `notionStatusProperty`. |
 | `notionAssigneeProperty` | `string` | Notion People property to auto-assign to the authenticated user. |
 | `notionUserId` | `string` | Notion user UUID assigned via `notionAssigneeProperty`. |
+| `notionGroupTicketProperties` | `string[]` | Relation properties that hold the tickets of a Notion group page. Defaults to `[]`. See [Launch a ticket group](#launch-a-ticket-group). |
 | `tags` | `string[]` | Global tag catalogue exposed in the sidebar filters and the workspace-tag picker. |
 | `branchPrefixes` | `string[]` | Git branch prefixes offered on the workspace creation page (stored without the trailing `/`). The first entry is the default selection. |
 | `worktreesPath` | `string` | Root directory where new worktrees are created. Defaults to `.worktrees` (resolved relative to the project). Absolute, `$HOME`, `~`, and `%USERPROFILE%` are accepted; `..` and drive-relative Windows paths (`C:foo`) are rejected. |
@@ -2634,6 +2635,44 @@ When `notionAssigneeProperty` is set, Kōbō updates the named People property o
 ### Status field updates
 
 When `notionStatusProperty` is set, Kōbō flips it to `notionInProgressStatus` as soon as the workspace starts work. Useful for keeping a Notion kanban in sync.
+
+### Launch a ticket group
+
+A ticket group is a Notion page linked to several tickets, such as an epic or a
+project. On the create page, import the page, then enable **Launch as a ticket
+group**. Kōbō creates a master workspace for the page and one sub-workspace per
+selected ticket.
+
+1. Choose the page properties that hold the tickets. They are Notion relation
+   properties, which Notion can show as tabs under another label. Save them as
+   the default from the form, or edit them in **Settings → Notion**.
+2. Select the tickets. Those whose status belongs to Notion's *Complete* group
+   start unselected. A launch accepts at most 100 tickets, and a page can link up
+   to 300. Reading is paced for Notion's rate limit: about 100 seconds for 300.
+3. Choose whether agents start working right after creation. When this is off,
+   every agent is told to read its initial prompt, confirm, and wait for a
+   message. Auto-loop is unavailable in that mode. The master
+   starts at once, like any manual start. In both modes, the agent of a
+   sub-workspace starts when `maxConcurrentAgents` leaves a slot free, in ticket
+   order. **Start** launches it earlier. Until then the sub-workspace refuses
+   messages.
+
+Every workspace receives the usual initial prompt, the top-level text of the
+group page (with a link to the full page) and its ticket list. The master is told to coordinate the sub-workspaces without
+implementing their tickets; it needs a permission mode other than Plan to send
+them messages. Sub-workspaces inherit the project, source branch, agent settings,
+tags, sprint and description. Auto-loop applies to them only, and attached files
+go to the master only.
+
+Sub-workspaces are created one after another in the background, and the result of
+each one appears in the master's conversation. A failed ticket does not stop the
+others. The launch waits while another operation holds the master. Restarting
+Kōbō, or archiving or deleting the master, drops the tickets not created yet;
+after a normal shutdown or an archive, the conversation names them. A
+sub-workspace still waiting for a slot keeps its initial prompt: after a restart,
+auto-loop resumes it, otherwise click **Start** in its banner. If the setup
+script fails for the master, no sub-workspace is created. The status and assignee automations above
+apply to the group page and to each launched ticket.
 
 ## Sentry integration
 

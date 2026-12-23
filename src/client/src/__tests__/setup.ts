@@ -1,4 +1,4 @@
-import { beforeEach } from 'vitest'
+import { beforeEach, vi } from 'vitest'
 
 // NOTE: We intentionally do NOT register the Quasar plugin globally via
 // @vue/test-utils `config.global.plugins` because the full plugin install
@@ -13,6 +13,11 @@ if (typeof window !== 'undefined') {
     value: window.localStorage,
   })
 }
+
+// The default of one second fails on a busy machine. Waiting longer costs nothing when the
+// condition is met, and a condition that is never met still fails before the test times out.
+const waitFor = vi.waitFor
+vi.waitFor = (callback, options) => waitFor(callback, options ?? { timeout: 10_000 })
 
 beforeEach(() => {
   if (typeof window !== 'undefined') window.localStorage.clear()

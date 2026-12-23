@@ -7,6 +7,7 @@ import { codexEffortAllowed } from '../../shared/codex-models.js'
 import { isMergeMethod } from '../../shared/forge-merge.js'
 import { FRESH_MODEL_BY_ENGINE } from '../../shared/models.js'
 import type { HandoffDecision } from '../../shared/session-handoff.js'
+import type { GroupTicketInput } from '../../shared/ticket-group.js'
 import {
   isWorkflowPolicy,
   resolveWorkflowPolicy,
@@ -106,6 +107,14 @@ import { runSetupScript } from '../services/setup-script-service.js'
 import { getSuitePrompts } from '../services/skill-suite-prompts.js'
 import { TaskValidationError, type UpdateTaskMutation } from '../services/task-mutations.js'
 import * as terminalService from '../services/terminal-service.js'
+import {
+  buildGroupMasterContext,
+  buildGroupTicketContext,
+  groupTicketBranch,
+  launchGroupTickets,
+  parseGroupTickets,
+  WAIT_BEFORE_WORK_PROMPT,
+} from '../services/ticket-group-launch-service.js'
 import * as wakeupService from '../services/wakeup-service.js'
 import * as wsService from '../services/websocket-service.js'
 import {
@@ -151,7 +160,13 @@ function workspaceErrorStatus(err: unknown): 409 | 500 {
 
 /** Hono sub-router for workspace CRUD, tasks, agents, Git and PR creation. */
 const app = new Hono<{
-  Bindings: { workspaceMcp?: boolean; managedWorkspaceId?: string; visibleWorkspaceIds?: string[] }
+  Bindings: {
+    workspaceMcp?: boolean
+    managedWorkspaceId?: string
+    visibleWorkspaceIds?: string[]
+    /** In-process ticket group launches only: prompt section of a sub-workspace. */
+    groupContext?: string
+  }
 }>()
 
 app.post('/family-preview', async (c) => {
@@ -691,6 +706,10 @@ interface CreateWorkspaceBody {
   worktreePath?: string
   creationId?: string
   sprintId?: string | null
+  /** Makes this workspace the master of the group at `notionUrl`, with one sub-workspace per ticket. */
+  groupTickets?: GroupTicketInput[]
+  /** Explicit false: the agent reads its initial prompt, then stops and waits. */
+  startWorking?: boolean
 }
 
 const creationBodyLimit = bodyLimit({
@@ -724,6 +743,25 @@ app.post('/', workspaceCreationMaintenance, migrationGuard, creationBodyLimit, a
   let setupScriptConfigured = false
   try {
     const { body, attachments } = await readWorkspaceCreationRequest<CreateWorkspaceBody>(c.req.raw)
+    if (body.startWorking !== undefined && typeof body.startWorking !== 'boolean')
+      return c.json({ error: 'startWorking must be a boolean' }, 400)
+    if (body.startWorking === false && body.autoLoop === true)
+      return c.json({ error: 'Auto-loop cannot be combined with agents that wait before working' }, 400)
+    let groupTickets: GroupTicketInput[] | null = null
+    // What each sub-workspace inherits, captured before this handler adapts the body to the master.
+    const { groupTickets: _tickets, creationId: _creationId, name: _name, ...groupTicketBase } = body
+    if (body.groupTickets !== undefined) {
+      try {
+        groupTickets = parseGroupTickets(body.groupTickets)
+      } catch (err) {
+        return c.json({ error: err instanceof Error ? err.message : 'Invalid group tickets' }, 400)
+      }
+      if (!body.notionUrl || body.worktreePath || body.sentryUrl || body.prUrl)
+        return c.json(
+          { error: 'A ticket group needs a notionUrl and cannot reuse a worktree or import a Sentry issue or PR' },
+          400,
+        )
+    }
     if (body.sprintId != null) {
       try {
         sprintService.requireSprint(body.sprintId)
@@ -876,6 +914,15 @@ app.post('/', workspaceCreationMaintenance, migrationGuard, creationBodyLimit, a
         emitCreateFailed(creationId, 'validate', message)
         return c.json({ error: message, step: 'validate' }, 400)
       }
+    }
+
+    if (groupTickets) {
+      // The master coordinates: the loop and its final review belong to the workspaces that implement.
+      // Cleared only now, so that settings the sub-workspaces would reject are refused above.
+      body.autoLoop = undefined
+      body.autoLoopFinalReview = undefined
+      body.brainstormModel = undefined
+      body.brainstormReasoningEffort = undefined
     }
 
     // Fetch the source branch from origin first. On failure this is non-fatal:
@@ -1651,6 +1698,11 @@ app.post('/', workspaceCreationMaintenance, migrationGuard, creationBodyLimit, a
       brainstormPrompt += `\nWorking directory: ${worktreePath}\n`
       if (workspace.parentWorkspaceId)
         brainstormPrompt += `\nUse get_workspace_info to identify the parent of this workspace. Pass its parentWorkspaceId to list_workspaces as parent_workspace_id to find siblings. When coordination is needed and the session permits it, use send_workspace_message with the recipient's workspace ID.\n`
+      const groupContext =
+        groupTickets && notionContent && body.notionUrl
+          ? buildGroupMasterContext(notionContent, body.notionUrl, groupTickets)
+          : c.env?.groupContext
+      if (groupContext) brainstormPrompt += `\n${groupContext}\n`
 
       if (notionFilePath) {
         brainstormPrompt += `\nNotion ticket: ${body.notionUrl}`
@@ -1760,6 +1812,8 @@ ${AUTO_LOOP_HARD_RULES}`
 Once the brainstorming + planning steps above are complete and you have a saved plan file, call \`set_workspace_status\` with \`status: "executing"\` BEFORE starting implementation. Then proceed with implementation under the current permissions and Git workflow policy. Report the actual checks and any remaining blockers; commits, pushes and publication require the configured authorization.`
       }
 
+      if (body.startWorking === false) brainstormPrompt += WAIT_BEFORE_WORK_PROMPT
+
       // Persist the assembled prompt so a setup-script crash (or any later
       // failure) doesn't lose the user's input. Cleared once the agent
       // durably records its prepared instructions, including on an initial retry.
@@ -1829,26 +1883,35 @@ Once the brainstorming + planning steps above are complete and you have a saved 
           // subsequent auto-loop iteration always uses `workspace.model`
           // (see auto-loop-service.ts's spawnNextIteration) — brainstormModel
           // is consumed exactly once, here.
-          const initialSessionModel =
-            workspace.autoLoop && workspace.brainstormModel ? workspace.brainstormModel : workspace.model
-          const initialSessionEffort =
-            body.autoLoop === true && body.brainstormReasoningEffort
-              ? body.brainstormReasoningEffort
-              : workspace.reasoningEffort
+          const initialSessionEffort = body.autoLoop === true ? body.brainstormReasoningEffort : undefined
           // Handoff is synchronous: no automatic retry can run before the controller is registered.
           creationReservation?.release()
-          agentManager.startAgent(
-            workspace.id,
-            worktreePath,
-            brainstormPrompt,
-            initialSessionModel,
-            false,
-            workspace.agentPermissionMode,
-            undefined,
-            initialSessionEffort,
-            undefined,
-            { persistInitialPrompt: true },
-          )
+          const startInitialAgent = (target: Workspace, path: string, prompt: string) =>
+            agentManager.startAgent(
+              target.id,
+              path,
+              prompt,
+              target.autoLoop && target.brainstormModel ? target.brainstormModel : target.model,
+              false,
+              target.agentPermissionMode,
+              undefined,
+              initialSessionEffort || target.reasoningEffort,
+              undefined,
+              { persistInitialPrompt: true },
+            )
+          // A group can create many workspaces at once: only its master starts like a manual launch.
+          const queued =
+            c.env?.groupContext !== undefined &&
+            autoLoopService.queueInitialLaunch(workspace.id, (current) => {
+              markBrainstormingBestEffort(current.id)
+              startInitialAgent(current, current.worktreePath, current.initialPrompt ?? brainstormPrompt)
+            })
+          if (queued) {
+            workspaceService.updateWorkspaceStatus(workspace.id, 'idle')
+            wsService.emit(workspace.id, 'setup:output', {
+              text: '[kobo] Waiting for a free agent slot (Settings → Agents). The agent will start by itself; click Start to launch it now.',
+            })
+          } else startInitialAgent(workspace, worktreePath, brainstormPrompt)
           // The asynchronous engine builder records the prepared instructions
           // and clears this pending prompt only after that record is durable.
         } catch (err) {
@@ -1898,6 +1961,41 @@ Once the brainstorming + planning steps above are complete and you have a saved 
     createdWorkspace = null
     // Other browsers cannot subscribe to this workspace until it appears in their list.
     wsService.broadcastAll('workspace:created', { workspaceId: workspace.id })
+
+    if (groupTickets && setupScriptFailed) {
+      wsService.emit(workspace.id, 'setup:output', {
+        text: '[kobo] Ticket group: no sub-workspace created, because the setup script they share failed. Fix it, then launch the group again.',
+      })
+    } else if (groupTickets && notionContent && body.notionUrl) {
+      const tickets = groupTickets
+      const group = notionContent
+      const groupUrl = body.notionUrl
+      const groupBranch = body.workingBranch
+      // In the background: the sub-workspaces appear one by one, each through this same route.
+      void launchGroupTickets({
+        master: workspace,
+        tickets,
+        create: async (ticket) =>
+          app.request(
+            '/',
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                ...groupTicketBase,
+                name: ticket.title,
+                notionUrl: ticket.url,
+                notionPageId: undefined,
+                workingBranch: groupTicketBranch(ticket.title, groupBranch),
+              }),
+            },
+            {
+              managedWorkspaceId: workspace.id,
+              groupContext: buildGroupTicketContext(group, groupUrl, tickets, ticket, workspace),
+            },
+          ),
+      })
+    }
 
     // Return created workspace with tasks
     const workspaceWithTasks = workspaceService.getWorkspaceWithTasks(workspace.id)

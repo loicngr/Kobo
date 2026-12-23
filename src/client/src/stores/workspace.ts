@@ -21,6 +21,7 @@ import type { MergeMethod } from '../../../shared/forge-merge'
 import { isSessionContextUsage, type SessionContextUsage } from '../../../shared/session-context-usage'
 import type { SlackQuestionMirror } from '../../../shared/slack-question-mirror'
 import { isSubagentTask } from '../../../shared/subagent-classification'
+import type { GroupTicketInput } from '../../../shared/ticket-group'
 import type { WorkflowPolicy } from '../../../shared/workflow-policy'
 import type { WorkspaceFamilySnapshot } from '../../../shared/workspace-family'
 import {
@@ -163,6 +164,8 @@ export interface CreateWorkspaceInput {
   autoLoop?: boolean
   autoLoopSessionMode?: 'per_task' | 'continuous'
   autoLoopFinalReview?: AutoLoopReviewConfiguration | null
+  groupTickets?: GroupTicketInput[]
+  startWorking?: boolean
   // Client-generated channel id the caller subscribed to (via
   // websocketStore.subscribeChannel) *before* this call, so it can receive
   // `workspace:create-progress` / `workspace:create-failed` beats for a

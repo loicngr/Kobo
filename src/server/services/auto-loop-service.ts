@@ -34,7 +34,14 @@ import * as settingsService from './settings-service.js'
 import { getSuitePrompts } from './skill-suite-prompts.js'
 import { invalidateTaskFinalization } from './task-mutations.js'
 import { emit, emitEphemeral } from './websocket-service.js'
-import { createTask, listTasks, type Task, updateWorkspaceStatus } from './workspace-service.js'
+import {
+  createTask,
+  getWorkspace,
+  listTasks,
+  type Task,
+  updateWorkspaceStatus,
+  type Workspace,
+} from './workspace-service.js'
 
 export interface AutoLoopStatus extends AutoLoopRuntime {
   finalReview?: AutoLoopFinalReviewStatus
@@ -165,7 +172,7 @@ export function getAutomaticAdmissionStatus(workspaceId: string): AutomaticAdmis
   else if ((row.status === 'quota' && row.auto_loop === 1) || quotaBackoffService.getPending(workspaceId))
     reason = 'quota'
   else if (getRuntime(workspaceId).state === 'blocked') reason = 'blocked'
-  else if (limit > 0 && running >= limit) reason = 'capacity'
+  else if ((limit > 0 && running >= limit) || isInitialLaunchQueued(workspaceId)) reason = 'capacity'
   return { allowed: reason === null, reason, running, limit }
 }
 
@@ -496,6 +503,60 @@ function hasFreeAgentSlot(): boolean {
 }
 
 /**
+ * First launches waiting for a free slot, oldest first.
+ *
+ * shortcut: kept in memory; after a restart the saved initial prompt remains, so a loop resumes
+ * by itself and any other workspace shows its Start banner. Persist it if that is not enough.
+ */
+const queuedInitialLaunches = new Map<string, (workspace: Workspace) => void>()
+
+/** The workspace if its first launch still waits; null once started by hand, archived or purged. */
+function getQueuedWorkspace(workspaceId: string): Workspace | null {
+  if (!queuedInitialLaunches.has(workspaceId) || orchestrator.hasController(workspaceId)) return null
+  const workspace = getWorkspace(workspaceId)
+  return workspace?.initialPrompt && !workspace.archivedAt && !workspace.worktreePurgedAt ? workspace : null
+}
+
+export function isInitialLaunchQueued(workspaceId: string): boolean {
+  return getQueuedWorkspace(workspaceId) !== null
+}
+
+/** Returns false when a slot is free and nobody waits: the caller then starts the agent itself. */
+export function queueInitialLaunch(workspaceId: string, start: (workspace: Workspace) => void): boolean {
+  if (queuedInitialLaunches.size === 0 && hasFreeAgentSlot()) return false
+  queuedInitialLaunches.set(workspaceId, start)
+  return true
+}
+
+function resumeQueuedInitialLaunches(): void {
+  for (const [workspaceId, start] of queuedInitialLaunches) {
+    if (!hasFreeAgentSlot()) return
+    const workspace = getQueuedWorkspace(workspaceId)
+    if (workspace && deferUntilWorkspaceAvailable(workspaceId, resumeWaitingWorkspaces)) continue
+    queuedInitialLaunches.delete(workspaceId)
+    if (!workspace) continue
+    try {
+      start(workspace)
+    } catch (err) {
+      console.error(`[auto-loop] queued first launch failed for workspace '${workspaceId}':`, err)
+      emit(workspaceId, 'setup:output', {
+        text: `[kobo] The agent could not start: ${err instanceof Error ? err.message : String(err)}. The initial prompt is saved: click Start to retry.`,
+      })
+    }
+  }
+}
+
+/** The saved mission of a workspace no agent ever ran in, e.g. queued when Kōbō restarted. */
+function getUnlaunchedMission(workspaceId: string) {
+  return getDb()
+    .prepare(
+      `SELECT initial_prompt AS prompt, brainstorm_model AS model FROM workspaces
+        WHERE id = ? AND initial_prompt != '' AND NOT EXISTS (SELECT 1 FROM agent_sessions WHERE workspace_id = workspaces.id)`,
+    )
+    .get(workspaceId) as { prompt: string; model: string | null } | undefined
+}
+
+/**
  * Give every auto-loop workspace parked on "waiting for a free agent slot"
  * another chance. Called by the orchestrator after ANY session ends: a parked
  * workspace has no session of its own to end, so nothing else would ever ask
@@ -503,10 +564,11 @@ function hasFreeAgentSlot(): boolean {
  *
  * Stops as soon as the slots are full again, so with three parked and one
  * free, exactly one starts and the other two keep waiting rather than each
- * re-announcing that they wait.
+ * re-announcing that they wait. Queued first launches go before them.
  */
 export function resumeWaitingWorkspaces(excluded: ReadonlySet<string> = new Set()): void {
   if (orchestrator.isShuttingDown()) return
+  resumeQueuedInitialLaunches()
   const db = getDb()
   const rows = db
     .prepare(
@@ -610,11 +672,14 @@ function spawnNextIteration(workspaceId: string, opts: { throwOnStartAgentError?
 Resume the interrupted preparation. Read the workspace conversation with read_workspace_events_csv, recover the user's goal and constraints, and inspect existing tasks before making changes. Do not duplicate tasks.
 ${buildAutoLoopGroomingSteps(e2eSettings, finalizationSettings)}
 ${AUTO_LOOP_HARD_RULES}`
-  if (diagnostic)
+  // Resuming a conversation that never took place would lose the user's mission.
+  const mission = grooming ? getUnlaunchedMission(workspaceId) : undefined
+  if (mission) prompt = mission.prompt
+  else if (diagnostic)
     prompt = `[Kōbō auto-loop — diagnostic]
 Three iterations produced no task progress. Read recent workspace events, explain the blocker, and try a different approach or decompose the task. Never mark unfinished or unverified work done. If intervention is required, state the precise action needed.
 ${prompt}`
-  prompt += `\n${AUTO_LOOP_ITERATION_RULES}`
+  if (!mission) prompt += `\n${AUTO_LOOP_ITERATION_RULES}`
   if (summaryContinuation && !task) prompt = summaryContinuation
 
   const globalSettings = settingsService.getGlobalSettings()
@@ -646,28 +711,30 @@ ${prompt}`
   }
 
   let agentSessionId: string | undefined
-  const instructions = claimLoopMessages(workspaceId)
+  const instructions = mission ? [] : claimLoopMessages(workspaceId)
   // An explicit new-session schedule survives time spent waiting for admission.
   const fresh = instructions.some((instruction) => instruction.mode === 'fresh')
   if (instructions.length)
     prompt = `[Kōbō auto-loop — integrate user instructions]\nRead list_tasks and relevant workspace history. Integrate the following instructions into the todos and acceptance criteria, preserving the user's constraints. Update existing tasks and create missing ones before ending this turn. Do not implement or finalize work during this intake turn: the next iteration will select the updated highest-priority task. Leave finalization open.\n${instructions.map((m) => `- ${m.content}`).join('\n')}\n${grooming ? prompt : AUTO_LOOP_ITERATION_RULES}`
   try {
-    const agent = orchestrator.startAgent(
+    const launch: Parameters<typeof orchestrator.startAgent> = [
       workspaceId,
       worktreePath,
       prompt,
-      correctionModel ?? row.model,
+      correctionModel ?? mission?.model ?? row.model,
       // resume=false spawns a fresh session per iteration (default); resume=true
       // (auto_loop_session_mode='continuous') resumes the workspace's last
       // session so the agent keeps full context across tasks. When there is no
       // prior session to resume (e.g. the very first iteration), orchestrator's
       // resolveSessionForResume gracefully falls back to a fresh session — no
       // special-casing needed here.
-      !fresh && (grooming || continuousSession || !!correctionSession),
+      !fresh && !mission && (grooming || continuousSession || !!correctionSession),
       agentPermissionMode,
       fresh ? undefined : correctionSession,
       row.reasoning_effort,
-    )
+    ]
+    if (mission) launch.push(undefined, { persistInitialPrompt: true })
+    const agent = orchestrator.startAgent(...launch)
     agentSessionId = agent.agentSessionId
     if (agentSessionId) bindLoopMessages(workspaceId, agentSessionId)
     setRuntime(workspaceId, {

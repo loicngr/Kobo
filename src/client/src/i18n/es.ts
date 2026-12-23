@@ -1024,6 +1024,30 @@ export default {
   'createPage.notionPanelOptionDesc': 'La página que estabas viendo — recomendado',
   'createPage.notionParentOption': 'Página principal',
   'createPage.notionParentOptionDesc': 'La épica / base de datos a la que pertenece',
+  'ticketGroup.launch': 'Lanzar como grupo de tickets',
+  'ticketGroup.launchHint':
+    'Para una página que reúne varios tickets, como una épica o un proyecto. Crea un workspace maestro que gestiona el grupo, con un subworkspace por ticket.',
+  'ticketGroup.relations': 'Propiedades de la página que contienen los tickets',
+  'ticketGroup.relationsHint': 'Notion muestra estas relaciones como pestañas, a veces con otro nombre.',
+  'ticketGroup.saveDefault': 'Usar estas propiedades por defecto',
+  'ticketGroup.defaultSaved': 'Propiedades de tickets por defecto guardadas',
+  'ticketGroup.loading': 'Leyendo la página en Notion...',
+  'ticketGroup.loadFailed': 'No se pudo leer el grupo de tickets: {error}',
+  'ticketGroup.unreadable':
+    '{count} página(s) vinculada(s) no se pudieron leer. Compártelas con la integración de Notion.',
+  'ticketGroup.chooseRelations': 'Elige al menos una propiedad para listar los tickets.',
+  'ticketGroup.empty': 'Ningún ticket en las propiedades seleccionadas.',
+  'ticketGroup.selected': '{count} de {total} tickets seleccionados',
+  'ticketGroup.doneHint': 'Los tickets terminados no se seleccionan por defecto.',
+  'ticketGroup.startWorking': 'Los agentes empiezan a trabajar tras la creación',
+  'ticketGroup.startWorkingHint':
+    'El maestro inicia su misión de inmediato. Cada subworkspace empieza en cuanto queda una plaza de agente libre («Agentes automáticos simultáneos» en los ajustes).',
+  'ticketGroup.waitHint':
+    'Cada agente lee su prompt inicial, luego se detiene y espera tu mensaje. Auto-loop no está disponible en este modo.',
+  'ticketGroup.noTickets': 'Selecciona al menos un ticket del grupo',
+  'ticketGroup.submit': 'Lanzar el grupo ({count} workspaces)',
+  'ticketGroup.created':
+    'Grupo «{name}» lanzado: se están creando {count} subworkspace(s). El progreso se muestra en el workspace maestro.',
   'createPage.importSentry': 'Importar Sentry',
   'createPage.sentryEnabled': 'Sentry activado',
   'createPage.sentryPlaceholder': 'https://tu-org.sentry.io/issues/123456',
@@ -1619,6 +1643,9 @@ export default {
     'Cuando se crea un workspace con un ticket Notion, el usuario autenticado en el MCP de Notion se añade a esta propiedad People — solo si aún no tiene un asignado. Dejar vacío para desactivar.',
   'settings.notionAssigneeProperty': 'Nombre de la propiedad',
   'settings.notionAssigneePropertyPlaceholder': 'Desarrolladores, Assignees...',
+  'settings.notionTicketGroup': 'Grupos de tickets',
+  'settings.notionTicketGroupHint':
+    'Propiedades de relación que contienen los tickets en tus páginas de grupo (épica, proyecto...). Introduce sus nombres exactos en Notion; el formulario de creación también los lista para una página concreta.',
   'settings.notionUserId': 'Tu UUID de Notion',
   'settings.notionUserIdPlaceholder': '135d872b-594c-8126-9604-00024ad6e5b5',
   'settings.notionUserIdHint':

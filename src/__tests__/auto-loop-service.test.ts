@@ -117,6 +117,66 @@ describe('auto-loop-service', () => {
     expect(svc.getAutomaticAdmissionStatus('missing').reason).toBe('not-found')
   })
 
+  it('keeps first launches waiting for a slot, then starts them one by one', async () => {
+    const svc = await import('../server/services/auto-loop-service.js')
+    const orch = await import('../server/services/agent/orchestrator.js')
+    const settings = await import('../server/services/settings-service.js')
+    const { archiveWorkspace, createWorkspace, setInitialPrompt } = await import(
+      '../server/services/workspace-service.js'
+    )
+    const add = (name: string) => {
+      const { id } = createWorkspace({ name, projectPath: tmpDir, sourceBranch: 'main', workingBranch: name })
+      setInitialPrompt(id, `Mission ${name}`)
+      return id
+    }
+    const [archived, byHand, second, third] = ['archived', 'by-hand', 'second', 'third'].map(add)
+    const start = vi.fn()
+    vi.mocked(settings.getGlobalSettings).mockReturnValue({ maxConcurrentAgents: 1 } as never)
+    try {
+      expect(svc.queueInitialLaunch(second, start)).toBe(false)
+      vi.mocked(orch.runningAgentCount).mockReturnValue(1)
+      for (const id of [archived, byHand, second, third]) expect(svc.queueInitialLaunch(id, start)).toBe(true)
+      expect(svc.isInitialLaunchQueued(second)).toBe(true)
+      expect(svc.getAutomaticAdmissionStatus(second)).toMatchObject({ allowed: false, reason: 'capacity' })
+      svc.resumeWaitingWorkspaces()
+      expect(start).not.toHaveBeenCalled()
+
+      archiveWorkspace(archived)
+      setInitialPrompt(byHand, null)
+      expect(svc.isInitialLaunchQueued(byHand)).toBe(false)
+      vi.mocked(orch.runningAgentCount).mockReturnValue(0)
+      // A free slot goes to the launches already waiting.
+      expect(svc.queueInitialLaunch(wsId, start)).toBe(true)
+      start.mockImplementation(() => vi.mocked(orch.runningAgentCount).mockReturnValue(1))
+      svc.resumeWaitingWorkspaces()
+      expect(start.mock.calls.map(([workspace]) => workspace.id)).toEqual([second])
+      vi.mocked(orch.runningAgentCount).mockReturnValue(0)
+      svc.resumeWaitingWorkspaces()
+      expect(start.mock.calls.map(([workspace]) => workspace.id)).toEqual([second, third])
+    } finally {
+      vi.mocked(orch.runningAgentCount).mockReturnValue(0)
+      vi.mocked(settings.getGlobalSettings).mockReturnValue({
+        worktreesPath: '',
+        worktreesPrefixByProject: false,
+      } as never)
+      svc.resumeWaitingWorkspaces()
+    }
+  })
+
+  it('gives a loop that was never launched its saved mission', async () => {
+    const svc = await import('../server/services/auto-loop-service.js')
+    const orch = await import('../server/services/agent/orchestrator.js')
+    const { getDb } = await import('../server/db/index.js')
+    getDb()
+      .prepare(
+        "UPDATE workspaces SET auto_loop=1, status='idle', agent_permission_mode='bypass', initial_prompt='The mission', brainstorm_model='opus' WHERE id=?",
+      )
+      .run(wsId)
+    svc.resumeWaitingWorkspaces()
+    const [, , prompt, model, resume, , , , , launch] = vi.mocked(orch.startAgent).mock.calls[0]
+    expect([prompt, model, resume, launch]).toEqual(['The mission', 'opus', false, { persistInitialPrompt: true }])
+  })
+
   it.each([false, true])('defers creation-time auto-loop until setup finishes (failed=%s)', async (failed) => {
     const svc = await import('../server/services/auto-loop-service.js')
     const { getDb } = await import('../server/db/index.js')

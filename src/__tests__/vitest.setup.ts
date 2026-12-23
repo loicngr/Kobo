@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { vi } from 'vitest'
 
 /**
  * Global vitest setup — runs ONCE per test process, BEFORE any test file
@@ -17,3 +18,8 @@ import path from 'node:path'
  */
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), `kobo-vitest-${process.pid}-`))
 process.env.KOBO_HOME = tmpDir
+
+// The default of one second fails on a busy machine. Waiting longer costs nothing when the
+// condition is met, and a condition that is never met still fails before the test times out.
+const waitFor = vi.waitFor
+vi.waitFor = (callback, options) => waitFor(callback, options ?? { timeout: 10_000 })

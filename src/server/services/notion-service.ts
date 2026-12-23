@@ -1,4 +1,5 @@
 import type { ChildProcess } from 'node:child_process'
+import { MAX_LINKED_TICKETS, type NotionGroupTicket, type NotionTicketGroup } from '../../shared/ticket-group.js'
 import {
   callMcpTool,
   initializeMcp,
@@ -24,6 +25,8 @@ export interface NotionPageContent {
   goal: string
   todos: NotionTodo[]
   gherkinFeatures: string[]
+  /** Plain text of the top-level blocks. */
+  content?: string
 }
 
 // Gherkin keywords (French and English)
@@ -281,6 +284,56 @@ export function parseBlocks(blocks: NotionBlock[]): {
   return { goal, todos, gherkinFeatures }
 }
 
+/** Title, unique id and status of a page, whatever the properties are called. */
+function readPageProperties(page: unknown): { title: string; ticketId: string; status: string; statusId: string } {
+  let title = ''
+  let ticketId = ''
+  let status = ''
+  let statusId = ''
+  const properties = (page as { properties?: Record<string, unknown> } | null)?.properties
+  for (const prop of Object.values(properties ?? {})) {
+    const propObj = prop as Record<string, unknown>
+    if (propObj.type === 'title' && Array.isArray(propObj.title)) {
+      title = extractTextFromRichText(propObj.title as unknown[])
+    }
+    if (propObj.type === 'unique_id' && propObj.unique_id) {
+      const uid = propObj.unique_id as Record<string, unknown>
+      const prefix = (uid.prefix as string) ?? ''
+      const number = uid.number as number | undefined
+      if (number !== undefined) {
+        ticketId = prefix ? `${prefix}-${number}` : String(number)
+      }
+    }
+    if (propObj.type === 'status' && propObj.status) {
+      const s = propObj.status as Record<string, unknown>
+      status = (s.name as string) ?? ''
+      statusId = (s.id as string) ?? ''
+    }
+  }
+  return { title, ticketId, status, statusId }
+}
+
+/** Top-level blocks as plain text; nested content and tables are left out. */
+export function blocksToText(blocks: NotionBlock[]): string {
+  const prefixes: Record<string, string> = {
+    heading_1: '# ',
+    heading_2: '## ',
+    heading_3: '### ',
+    bulleted_list_item: '- ',
+    numbered_list_item: '- ',
+    to_do: '- ',
+  }
+  return blocks
+    .map((block) => {
+      const text = extractTextFromRichText(
+        (block[block.type] as { rich_text?: unknown[] } | undefined)?.rich_text ?? [],
+      )
+      return text.trim() ? `${prefixes[block.type] ?? ''}${text}` : ''
+    })
+    .filter(Boolean)
+    .join('\n')
+}
+
 /**
  * Extract content from a Notion page via MCP.
  */
@@ -307,33 +360,7 @@ export async function extractNotionPage(notionUrl: string): Promise<NotionPageCo
     const pageRaw = await callMcpTool(mcpProcess, 'API-retrieve-a-page', { page_id: pageId })
     const pageResult = unwrapMcpResult(pageRaw)
 
-    let title = ''
-    let ticketId = ''
-    let status = ''
-    if (pageResult && typeof pageResult === 'object') {
-      const result = pageResult as Record<string, unknown>
-      const properties = result.properties as Record<string, unknown> | undefined
-      if (properties) {
-        for (const prop of Object.values(properties)) {
-          const propObj = prop as Record<string, unknown>
-          if (propObj.type === 'title' && Array.isArray(propObj.title)) {
-            title = extractTextFromRichText(propObj.title as unknown[])
-          }
-          if (propObj.type === 'unique_id' && propObj.unique_id) {
-            const uid = propObj.unique_id as Record<string, unknown>
-            const prefix = (uid.prefix as string) ?? ''
-            const number = uid.number as number | undefined
-            if (number !== undefined) {
-              ticketId = prefix ? `${prefix}-${number}` : String(number)
-            }
-          }
-          if (propObj.type === 'status' && propObj.status) {
-            const s = propObj.status as Record<string, unknown>
-            status = (s.name as string) ?? ''
-          }
-        }
-      }
-    }
+    const { title, ticketId, status } = readPageProperties(pageResult)
 
     // Retrieve the page blocks (content)
     const blocksRaw = await callMcpTool(mcpProcess, 'API-get-block-children', {
@@ -351,7 +378,137 @@ export async function extractNotionPage(notionUrl: string): Promise<NotionPageCo
 
     const { goal, todos, gherkinFeatures } = parseBlocks(blocks)
 
-    return { title, ticketId, status, goal, todos, gherkinFeatures }
+    return { title, ticketId, status, goal, todos, gherkinFeatures, content: blocksToText(blocks) }
+  } finally {
+    stopMcpProcess(mcpProcess)
+  }
+}
+
+type NotionCall = (tool: string, args: object) => Promise<unknown>
+
+interface NotionPage {
+  object?: string
+  url?: string
+  in_trash?: boolean
+  archived?: boolean
+  parent?: { data_source_id?: string; database_id?: string }
+  properties?: Record<string, { id?: string; type?: string; relation?: Array<{ id: string }>; has_more?: boolean }>
+}
+
+/** A page, or null when it does not exist or is not shared. Any other refusal throws, so nothing goes missing silently. */
+async function readNotionPage(call: NotionCall, pageId: string): Promise<NotionPage | null> {
+  const page = (await call('API-retrieve-a-page', { page_id: pageId })) as (NotionPage & { code?: string }) | null
+  if (page?.object === 'page') return page
+  if (page?.code === 'object_not_found' || page?.code === 'restricted_resource') return null
+  throw new Error(`Notion could not return a page (${page?.code ?? 'invalid response'}); try again`)
+}
+
+/** Every page id of a relation; a page response only carries the first ones. */
+async function readRelationIds(
+  call: NotionCall,
+  pageId: string,
+  property: NonNullable<NotionPage['properties']>[string],
+) {
+  if (!property.has_more) return (property.relation ?? []).map((entry) => entry.id)
+  const ids: string[] = []
+  let cursor: string | undefined
+  do {
+    const page = (await call('API-retrieve-a-page-property', {
+      page_id: pageId,
+      property_id: property.id,
+      page_size: 100,
+      ...(cursor ? { start_cursor: cursor } : {}),
+    })) as { results?: Array<{ relation?: { id?: string } }>; has_more?: boolean; next_cursor?: string | null } | null
+    if (!Array.isArray(page?.results)) throw new Error('Notion returned an invalid relation page')
+    for (const entry of page.results) if (entry.relation?.id) ids.push(entry.relation.id)
+    cursor = page.has_more ? (page.next_cursor ?? undefined) : undefined
+  } while (cursor && ids.length <= MAX_LINKED_TICKETS)
+  return ids
+}
+
+/** Status ids of the "Complete" group. Best effort: without the schema, no ticket is considered done. */
+async function readCompleteStatusIds(call: NotionCall, parent: NotionPage['parent']): Promise<Set<string>> {
+  try {
+    const schema = (await (parent?.data_source_id
+      ? call('API-retrieve-a-data-source', { data_source_id: parent.data_source_id })
+      : call('API-retrieve-a-database', { database_id: parent?.database_id }))) as {
+      properties?: Record<string, { status?: { groups?: Array<{ name: string; option_ids: string[] }> } }>
+    } | null
+    return new Set(
+      Object.values(schema?.properties ?? {}).flatMap(
+        (property) => property.status?.groups?.find((group) => group.name === 'Complete')?.option_ids ?? [],
+      ),
+    )
+  } catch {
+    return new Set()
+  }
+}
+
+/** Read a ticket group, its relation properties, and the tickets linked through the selected ones. */
+export async function readTicketGroup(
+  call: NotionCall,
+  groupUrl: string,
+  selected: string[],
+): Promise<NotionTicketGroup> {
+  const pageId = parseNotionUrl(groupUrl)
+  const group = await readNotionPage(call, pageId)
+  if (!group) throw new Error('Notion page not found or not shared with the integration')
+  const relations = Object.entries(group.properties ?? {}).filter(([, property]) => property.type === 'relation')
+
+  // Saved names are trimmed; a Notion name can carry outer spaces.
+  const names = new Set(selected.map((name) => name.trim()))
+  const applied = relations.filter(([name]) => names.has(name.trim()))
+
+  const ids = new Set<string>()
+  for (const [, property] of applied) {
+    for (const id of await readRelationIds(call, pageId, property)) ids.add(id)
+  }
+  if (ids.size > MAX_LINKED_TICKETS) throw new Error(`This group has more than ${MAX_LINKED_TICKETS} tickets`)
+
+  const schemas = new Map<string, Promise<Set<string>>>()
+  const readTicket = async (id: string): Promise<NotionGroupTicket | 'unreadable' | null> => {
+    const page = await readNotionPage(call, id)
+    if (!page?.url) return 'unreadable'
+    if (page.in_trash || page.archived) return null
+    const { title, status, statusId } = readPageProperties(page)
+    const schemaKey = page.parent?.data_source_id ?? page.parent?.database_id ?? ''
+    if (!schemas.has(schemaKey)) schemas.set(schemaKey, readCompleteStatusIds(call, page.parent))
+    const done = Boolean(statusId) && (await schemas.get(schemaKey)!).has(statusId)
+    return { url: page.url, title: title || page.url, status, done }
+  }
+
+  const results: Array<NotionGroupTicket | 'unreadable' | null> = []
+  const queue = [...ids]
+  // Notion allows about three requests per second.
+  while (queue.length > 0) {
+    const batch = queue.splice(0, 3).map(readTicket)
+    const pause = queue.length > 0 ? new Promise((resolve) => setTimeout(resolve, 1000)) : undefined
+    results.push(...(await Promise.all(batch)))
+    await pause
+  }
+
+  return {
+    title: readPageProperties(group).title,
+    relations: relations.map(([name, property]) => ({
+      name,
+      count: property.relation?.length ?? 0,
+      more: property.has_more === true,
+    })),
+    selected: applied.map(([name]) => name),
+    tickets: results.filter((result): result is NotionGroupTicket => result !== null && result !== 'unreadable'),
+    unreadable: results.filter((result) => result === 'unreadable').length,
+  }
+}
+
+export async function extractNotionTicketGroup(groupUrl: string, selected: string[]): Promise<NotionTicketGroup> {
+  const mcpProcess = spawnNotionMcp(getGlobalSettings().notionMcpKey)
+  try {
+    await initializeMcp(mcpProcess)
+    return await readTicketGroup(
+      async (tool, args) => unwrapMcpResult(await callMcpTool(mcpProcess, tool, args)),
+      groupUrl,
+      selected,
+    )
   } finally {
     stopMcpProcess(mcpProcess)
   }

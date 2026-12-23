@@ -1606,6 +1606,25 @@ where ffmpeg</pre>
               </div>
             </div>
 
+            <!-- Notion ticket groups -->
+            <div v-if="integrationSection === 'notion'" :class="['settings-subcard q-pa-md rounded-borders q-pb-sm q-mb-md', { 'opacity-50': !globalNotionEnabled }]">
+              <div class="text-subtitle2 q-mb-sm">{{ $t('settings.notionTicketGroup') }}</div>
+              <div class="text-caption text-kobo-3 q-mb-sm">{{ $t('settings.notionTicketGroupHint') }}</div>
+              <q-select
+                v-model="globalNotionGroupTicketProperties"
+                :label="$t('ticketGroup.relations')"
+                dark
+                outlined
+                multiple
+                use-input
+                use-chips
+                new-value-mode="add-unique"
+                hide-dropdown-icon
+                input-debounce="0"
+                class="settings-input"
+              />
+            </div>
+
             <div v-if="integrationSection === 'sentry'" :class="['settings-subcard q-pa-md rounded-borders q-pb-sm q-mb-md', { 'opacity-50': !globalSentryEnabled }]">
               <div class="text-subtitle2 q-mb-sm">{{ t('settings.sentryIntegration') }}</div>
               <div class="row items-center q-mb-sm">
@@ -3273,6 +3292,7 @@ const globalPrNotificationSounds = ref<PrNotificationSoundSettingsModel>({
 const globalNotionStatusProperty = ref('')
 const globalNotionStatus = ref('')
 const globalNotionAssigneeProperty = ref('')
+const globalNotionGroupTicketProperties = ref<string[]>([])
 const globalNotionUserId = ref('')
 const globalShowVerboseSystemMessages = ref(false)
 const globalShowThinkingBlocks = ref(true)
@@ -4248,6 +4268,7 @@ function readGlobalForm(): Record<string, unknown> {
     notionStatusProperty: globalNotionStatusProperty.value,
     notionStatus: globalNotionStatus.value,
     notionAssigneeProperty: globalNotionAssigneeProperty.value,
+    notionGroupTicketProperties: globalNotionGroupTicketProperties.value,
     notionUserId: globalNotionUserId.value,
     notionInitialPrompt: globalNotionInitialPrompt.value,
     sentryInitialPrompt: globalSentryInitialPrompt.value,
@@ -4424,6 +4445,7 @@ function syncGlobalForm() {
   globalNotionStatusProperty.value = store.global.notionStatusProperty ?? ''
   globalNotionStatus.value = store.global.notionInProgressStatus ?? ''
   globalNotionAssigneeProperty.value = store.global.notionAssigneeProperty ?? ''
+  globalNotionGroupTicketProperties.value = [...(store.global.notionGroupTicketProperties ?? [])]
   globalNotionUserId.value = store.global.notionUserId ?? ''
   globalNotionInitialPrompt.value = store.global.notionInitialPromptTemplate ?? ''
   globalSentryInitialPrompt.value = store.global.sentryInitialPromptTemplate ?? ''
@@ -4819,6 +4841,7 @@ async function saveGlobal() {
       notionStatusProperty: globalNotionStatusProperty.value,
       notionInProgressStatus: globalNotionStatus.value,
       notionAssigneeProperty: globalNotionAssigneeProperty.value,
+      notionGroupTicketProperties: globalNotionGroupTicketProperties.value,
       notionUserId: globalNotionUserId.value,
       notionInitialPromptTemplate: globalNotionInitialPrompt.value,
       sentryInitialPromptTemplate: globalSentryInitialPrompt.value,

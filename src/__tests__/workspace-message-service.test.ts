@@ -22,6 +22,7 @@ vi.mock('../server/services/workspace-service.js', () => ({
 }))
 vi.mock('../server/services/auto-loop-service.js', () => ({
   getStatus: vi.fn(() => ({ auto_loop: false })),
+  isInitialLaunchQueued: vi.fn(() => false),
   disable: vi.fn(),
 }))
 vi.mock('../server/services/websocket-service.js', () => ({ emit: vi.fn(() => 'event-id'), emitEphemeral: vi.fn() }))
@@ -91,6 +92,12 @@ it.each([
   expect(agent.sendMessage).not.toHaveBeenCalled()
   expect(agent.startAgent).not.toHaveBeenCalled()
   expect(emit).not.toHaveBeenCalled()
+})
+
+it('does not start a queued workspace without its mission', async () => {
+  vi.mocked(autoLoop.isInitialLaunchQueued).mockReturnValueOnce(true)
+  await expect(deliverWorkspaceMessage('ws', { content: 'hello' })).rejects.toThrow('waiting for a free agent slot')
+  expect(agent.startAgent).not.toHaveBeenCalled()
 })
 
 it('rejects a missing workspace', async () => {

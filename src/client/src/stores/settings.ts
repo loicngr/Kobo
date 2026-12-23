@@ -181,6 +181,7 @@ interface GlobalSettings {
   notionStatusProperty: string
   notionInProgressStatus: string
   notionAssigneeProperty: string
+  notionGroupTicketProperties: string[]
   notionUserId: string
   /**
    * Default permission mode per engine, applied at workspace creation when the
@@ -326,6 +327,7 @@ export const useSettingsStore = defineStore('settings', {
       notionStatusProperty: '',
       notionInProgressStatus: '',
       notionAssigneeProperty: '',
+      notionGroupTicketProperties: [],
       notionUserId: '',
       defaultPermissionModeByEngine: { 'claude-code': 'plan', codex: 'plan', 'mistral-vibe': 'interactive' } as Record<
         string,

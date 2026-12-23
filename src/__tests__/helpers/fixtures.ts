@@ -236,6 +236,7 @@ export function makeGlobalSettings(overrides: Partial<GlobalSettings> = {}): Glo
     notionStatusProperty: '',
     notionInProgressStatus: '',
     notionAssigneeProperty: '',
+    notionGroupTicketProperties: [],
     notionUserId: '',
     defaultPermissionModeByEngine: {},
     notionMcpKey: '',

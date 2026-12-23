@@ -13,6 +13,7 @@ vi.mock('../server/services/agent/orchestrator.js', () => ({
 }))
 vi.mock('../server/services/auto-loop-service.js', () => ({
   getStatus: vi.fn(() => ({ auto_loop: false })),
+  isInitialLaunchQueued: vi.fn(() => false),
   disable: vi.fn(),
   queueInstruction: vi.fn((id: string, content: string, clientMessageId: string) => {
     const row = runtime.db.prepare('SELECT auto_loop FROM workspaces WHERE id=?').get(id) as { auto_loop: number }

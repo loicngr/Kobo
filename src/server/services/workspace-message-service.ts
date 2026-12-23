@@ -94,6 +94,10 @@ export async function deliverWorkspaceMessage(
       reason = 'awaiting-user'
       throw new Error('Answer the pending question or permission request before sending a chat message')
     }
+    if (!reviewTarget && autoLoop.isInitialLaunchQueued(workspaceId))
+      throw new Error(
+        'This workspace is waiting for a free agent slot to begin its mission. Send the message once its agent has started, or start it now from Kōbō.',
+      )
     const sourceConfiguration = reviewTarget
       ? null
       : getParallelReviewSourceConfiguration(

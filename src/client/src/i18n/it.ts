@@ -1025,6 +1025,29 @@ export default {
   'createPage.notionPanelOptionDesc': 'La pagina che stavi visualizzando — consigliato',
   'createPage.notionParentOption': 'Pagina principale',
   'createPage.notionParentOptionDesc': "L'epic / database a cui appartiene",
+  'ticketGroup.launch': 'Avvia come gruppo di ticket',
+  'ticketGroup.launchHint':
+    "Per una pagina che raccoglie più ticket, come un'epic o un progetto. Crea un workspace principale che gestisce il gruppo, con un sotto-workspace per ticket.",
+  'ticketGroup.relations': 'Proprietà della pagina che contengono i ticket',
+  'ticketGroup.relationsHint': 'Notion mostra queste relazioni come schede, a volte con un altro nome.',
+  'ticketGroup.saveDefault': 'Usa queste proprietà come predefinite',
+  'ticketGroup.defaultSaved': 'Proprietà dei ticket predefinite salvate',
+  'ticketGroup.loading': 'Lettura della pagina in Notion...',
+  'ticketGroup.loadFailed': 'Impossibile leggere il gruppo di ticket: {error}',
+  'ticketGroup.unreadable': "{count} pagina/e collegata/e non leggibile/i. Condividile con l'integrazione Notion.",
+  'ticketGroup.chooseRelations': 'Scegli almeno una proprietà per elencare i ticket.',
+  'ticketGroup.empty': 'Nessun ticket nelle proprietà selezionate.',
+  'ticketGroup.selected': '{count} ticket selezionati su {total}',
+  'ticketGroup.doneHint': 'I ticket completati non sono selezionati per impostazione predefinita.',
+  'ticketGroup.startWorking': 'Gli agenti iniziano a lavorare subito dopo la creazione',
+  'ticketGroup.startWorkingHint':
+    'Il principale avvia subito la sua missione. Ogni sotto-workspace parte appena si libera un posto per un agente («Agenti automatici simultanei» nelle impostazioni).',
+  'ticketGroup.waitHint':
+    "Ogni agente legge il suo prompt iniziale, poi si ferma e attende il tuo messaggio. L'auto-loop non è disponibile in questa modalità.",
+  'ticketGroup.noTickets': 'Seleziona almeno un ticket del gruppo',
+  'ticketGroup.submit': 'Avvia il gruppo ({count} workspace)',
+  'ticketGroup.created':
+    "Gruppo «{name}» avviato: {count} sotto-workspace in creazione. L'avanzamento è mostrato nel workspace principale.",
   'createPage.importSentry': 'Importa Sentry',
   'createPage.sentryEnabled': 'Sentry attivato',
   'createPage.sentryPlaceholder': 'https://tua-org.sentry.io/issues/123456',
@@ -1615,6 +1638,9 @@ export default {
     "Quando un workspace viene creato con un ticket Notion, l'utente autenticato sull'MCP Notion viene aggiunto a questa proprietà People — solo se non ha già un assegnatario. Lasciare vuoto per disattivare.",
   'settings.notionAssigneeProperty': 'Nome della proprietà',
   'settings.notionAssigneePropertyPlaceholder': 'Sviluppatori, Assignees...',
+  'settings.notionTicketGroup': 'Gruppi di ticket',
+  'settings.notionTicketGroupHint':
+    'Proprietà di relazione che contengono i ticket nelle tue pagine di gruppo (epic, progetto...). Inserisci i nomi Notion esatti; il modulo di creazione li elenca anche per una determinata pagina.',
   'settings.notionUserId': 'Il tuo UUID Notion',
   'settings.notionUserIdPlaceholder': '135d872b-594c-8126-9604-00024ad6e5b5',
   'settings.notionUserIdHint':

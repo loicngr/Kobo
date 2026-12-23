@@ -1,7 +1,7 @@
 import { flushPromises, shallowMount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { Dialog, Notify } from 'quasar'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { Router } from 'vue-router'
 import i18n from '../i18n'
 import createKoboRouter from '../router'
@@ -26,6 +26,12 @@ vi.mock('../router/routes', () => ({
 }))
 
 let testRouter: Router | undefined
+// Loading the whole page is slow on a busy machine; do not charge it to the first test that opens it.
+beforeAll(async () => {
+  await import('../pages/WorkspacePage.vue')
+  await import('../components/ActivityFeed.vue')
+}, 60_000)
+
 async function createTestRouter() {
   testRouter = await createKoboRouter({} as never)
   return testRouter

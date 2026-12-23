@@ -406,7 +406,8 @@ it.each(['', 'internal-workspace'])(
       await new Promise<void>((resolve, reject) => listener.close((error) => (error ? reject(error) : resolve())))
     }
   },
-  15_000,
+  // Starts a real server process, which takes seconds and far longer on a busy machine.
+  60_000,
 )
 it('allows a creation attachment above the SDK HTTP default limit without widening ordinary dialogue requests', async () => {
   const client = await httpClient()

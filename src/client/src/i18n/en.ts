@@ -1013,6 +1013,29 @@ export default {
   'createPage.notionPanelOptionDesc': 'The page you were viewing — recommended',
   'createPage.notionParentOption': 'Parent page',
   'createPage.notionParentOptionDesc': 'The epic / database it belongs to',
+  'ticketGroup.launch': 'Launch as a ticket group',
+  'ticketGroup.launchHint':
+    'For a page that gathers several tickets, such as an epic or a project. Creates a master workspace that manages the group, with one sub-workspace per ticket.',
+  'ticketGroup.relations': 'Page properties that hold the tickets',
+  'ticketGroup.relationsHint': 'Notion shows these relations as tabs, sometimes under another name.',
+  'ticketGroup.saveDefault': 'Use these properties by default',
+  'ticketGroup.defaultSaved': 'Default ticket properties saved',
+  'ticketGroup.loading': 'Reading the page in Notion...',
+  'ticketGroup.loadFailed': 'Could not read the ticket group: {error}',
+  'ticketGroup.unreadable': '{count} linked page(s) could not be read. Share them with the Notion integration.',
+  'ticketGroup.chooseRelations': 'Choose at least one property to list the tickets.',
+  'ticketGroup.empty': 'No ticket in the selected properties.',
+  'ticketGroup.selected': '{count} of {total} tickets selected',
+  'ticketGroup.doneHint': 'Completed tickets are not selected by default.',
+  'ticketGroup.startWorking': 'Agents start working right after creation',
+  'ticketGroup.startWorkingHint':
+    'The master starts its mission immediately. Each sub-workspace starts as soon as an agent slot is free ("Concurrent automatic agents" in Settings).',
+  'ticketGroup.waitHint':
+    'Each agent reads its initial prompt, then stops and waits for your message. Auto-loop is unavailable in this mode.',
+  'ticketGroup.noTickets': 'Select at least one ticket of the group',
+  'ticketGroup.submit': 'Launch the group ({count} workspaces)',
+  'ticketGroup.created':
+    'Group “{name}” launched: {count} sub-workspace(s) are being created. Progress is shown in the master workspace.',
   'createPage.importSentry': 'Import Sentry',
   'createPage.sentryEnabled': 'Sentry enabled',
   'createPage.sentryPlaceholder': 'https://your-org.sentry.io/issues/123456',
@@ -1597,6 +1620,9 @@ export default {
     "When a workspace is created with a Notion ticket, the user authenticated with the Notion MCP is added to this People property — only if it doesn't already have an assignee. Leave empty to disable.",
   'settings.notionAssigneeProperty': 'Property name',
   'settings.notionAssigneePropertyPlaceholder': 'Developers, Assignees...',
+  'settings.notionTicketGroup': 'Ticket groups',
+  'settings.notionTicketGroupHint':
+    'Relation properties that hold the tickets on your group pages (epic, project...). Enter their exact Notion names; the creation form also lists them for a given page.',
   'settings.notionUserId': 'Your Notion UUID',
   'settings.notionUserIdPlaceholder': '135d872b-594c-8126-9604-00024ad6e5b5',
   'settings.notionUserIdHint':

@@ -228,7 +228,7 @@
                   icon="bug_report"
                   :color="useSentry ? 'red-4' : 'kobo-2'"
                   :label="useSentry ? $t('createPage.sentryEnabled') : $t('createPage.importSentry')"
-                  :disable="useExistingWorktree"
+                  :disable="useExistingWorktree || groupActive"
                   @click="toggleSentry"
                 />
                 <q-btn
@@ -310,6 +310,25 @@
                     </div>
                   </div>
                 </div>
+                <template v-if="isValidNotionUrl">
+                  <q-toggle
+                    :model-value="groupActive"
+                    dense
+                    color="primary"
+                    icon="account_tree"
+                    :label="$t('ticketGroup.launch')"
+                    :disable="submitting || useExistingWorktree || useSentry"
+                    @update:model-value="launchGroup = $event"
+                  />
+                  <div class="text-caption text-kobo-3">{{ $t('ticketGroup.launchHint') }}</div>
+                  <template v-if="groupActive">
+                    <TicketGroupPicker v-model="groupTickets" :url="getEffectiveNotionUrl()" :disabled="submitting" />
+                    <q-toggle v-model="groupStartWorking" dense color="primary" icon="play_arrow" :label="$t('ticketGroup.startWorking')" :disable="submitting" />
+                    <div class="text-caption text-kobo-3">
+                      {{ groupStartWorking ? $t('ticketGroup.startWorkingHint') : $t('ticketGroup.waitHint') }}
+                    </div>
+                  </template>
+                </template>
               </div>
             </transition>
 
@@ -646,7 +665,8 @@
               <div class="text-body2 text-kobo-3">{{ $t('createPage.sectionAgentHint') }}</div>
             </div>
             <q-toggle
-              :model-value="autoLoop"
+              :model-value="effectiveAutoLoop"
+              :disable="groupWaits"
               data-tour="create-autoloop"
               dense
               color="amber-6"
@@ -774,7 +794,7 @@
                   option-label="label"
                   :option-disable="isOptionDisabled"
                   :label="$t('agentPermissionMode.label')"
-                  :hint="!permissionModeSupported ? $t('createPage.chooseNativePermissionMode') : autoLoop ? $t('workflow.planExecution') : undefined"
+                  :hint="!permissionModeSupported ? $t('createPage.chooseNativePermissionMode') : effectiveAutoLoop ? $t('workflow.planExecution') : undefined"
                   :rules="[() => permissionModeSupported || $t('createPage.chooseNativePermissionMode')]"
                   @update:model-value="(val) => (agentPermissionMode = val as AgentPermissionMode)"
                 />
@@ -785,7 +805,7 @@
           </q-expansion-item>
 
           <transition name="slide">
-            <q-card-section v-if="autoLoop" class="auto-loop-panel column">
+            <q-card-section v-if="effectiveAutoLoop" class="auto-loop-panel column">
               <div class="text-subtitle2 text-amber-3">{{ $t('autoLoop.startInMode') }}</div>
               <q-btn-toggle
                 v-model="autoLoopSessionMode"
@@ -882,7 +902,7 @@
                 no-caps
                 color="primary"
                 icon-right="arrow_forward"
-                :label="$t('createPage.createWorkspace')"
+                :label="groupActive && groupTickets.length ? $t('ticketGroup.submit', { count: groupTickets.length + 1 }) : $t('createPage.createWorkspace')"
                 :loading="submitting"
                 :disable="submitting || creatingSprint || !permissionModeSupported || (useExistingWorktree && !selectedWorktreePath)"
                 @click="handleCreate"
@@ -920,6 +940,7 @@ import DrawerToggleButton from 'src/components/DrawerToggleButton.vue'
 import PrCheckoutStepper from 'src/components/PrCheckoutStepper.vue'
 import PrPickerDialog, { type PullRequestSummary } from 'src/components/PrPickerDialog.vue'
 import SlashSuggestionsPopup from 'src/components/SlashSuggestionsPopup.vue'
+import TicketGroupPicker from 'src/components/TicketGroupPicker.vue'
 import TourReplayButton from 'src/components/TourReplayButton.vue'
 import WorkflowPolicyEditor from 'src/components/WorkflowPolicyEditor.vue'
 import { useMistralOptions } from 'src/composables/use-mistral-options'
@@ -950,6 +971,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import type { AutoLoopReviewConfiguration } from '../../../shared/auto-loop-review'
+import type { GroupTicketInput } from '../../../shared/ticket-group'
 import { WORKFLOW_ACTIONS, type WorkflowPolicy } from '../../../shared/workflow-policy'
 
 /**
@@ -1539,6 +1561,22 @@ function toggleNotion() {
 }
 
 const useSentry = ref(false)
+// Ticket group launch: the Notion page becomes a master workspace with one sub-workspace per ticket.
+const launchGroup = ref(false)
+const groupTickets = ref<GroupTicketInput[]>([])
+const groupStartWorking = ref(true)
+const groupActive = computed(
+  () =>
+    launchGroup.value &&
+    useNotion.value &&
+    isValidNotionUrl.value &&
+    !useSentry.value &&
+    // Read lazily: declared further down.
+    !useExistingWorktree.value,
+)
+const groupWaits = computed(() => groupActive.value && !groupStartWorking.value)
+// Derived, so waiting never erases the user's auto-loop preference.
+const effectiveAutoLoop = computed(() => autoLoop.value && !groupWaits.value)
 const autoLoopSessionMode = ref<'per_task' | 'continuous'>('per_task')
 const autoLoopFinalReview = ref<AutoLoopReviewConfiguration | null>(null)
 // NOTE: auto-loop no longer mutates `agentPermissionMode` directly. Doing so
@@ -2352,6 +2390,9 @@ function validate(): { field: CreateField; message: string } | null {
   if (useNotion.value && !isValidNotionUrl.value) {
     return { field: 'notionUrl', message: t('createPage.validationNotionUrl') }
   }
+  if (groupActive.value && groupTickets.value.length === 0) {
+    return { field: 'notionUrl', message: t('ticketGroup.noTickets') }
+  }
   if (useSentry.value && !isValidSentryUrl.value) {
     return { field: 'sentryUrl', message: t('createPage.sentryValidation') }
   }
@@ -2439,12 +2480,16 @@ async function handleCreate() {
       sentryUrl,
       useNotion,
       useSentry,
+      launchGroup,
+      groupTickets,
+      groupStartWorking,
     ],
     () => {
       editedWhileSubmitting = true
     },
     { deep: true, flush: 'sync' },
   )
+  const groupSize = groupActive.value ? groupTickets.value.length : 0
   let created: Workspace | undefined
   try {
     created = await createOneWorkspace(
@@ -2506,6 +2551,9 @@ async function handleCreate() {
     sentryUrl.value = ''
     useNotion.value = false
     useSentry.value = false
+    launchGroup.value = false
+    groupTickets.value = []
+    groupStartWorking.value = true
     selectedTemplateId.value = null
     duplicatedFrom.value = null
     if (
@@ -2523,7 +2571,11 @@ async function handleCreate() {
   }
   const workspaceId = created.id
   const setupFailed = created.status === 'error'
-  const message = t('createPage.created', { name: created.name || name })
+  // A failed setup script on the master cancels the sub-workspaces.
+  const message =
+    groupSize && created.status !== 'error'
+      ? t('ticketGroup.created', { name: created.name || name, count: groupSize })
+      : t('createPage.created', { name: created.name || name })
   $q.notify({
     type: setupFailed ? 'warning' : 'positive',
     position: 'top',
@@ -2592,7 +2644,8 @@ async function createOneWorkspace(
       skipSetupScript: resolvedOverrides.value.skipSetupScript,
       ...(description.value.trim() ? { description: description.value.trim() } : {}),
       ...(workspaceTags.value.length > 0 ? { tags: workspaceTags.value } : {}),
-      ...(autoLoop.value
+      ...(groupActive.value ? { groupTickets: groupTickets.value, startWorking: groupStartWorking.value } : {}),
+      ...(effectiveAutoLoop.value
         ? {
             autoLoop: true,
             autoLoopSessionMode: autoLoopSessionMode.value,

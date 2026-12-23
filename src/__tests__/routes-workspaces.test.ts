@@ -134,6 +134,7 @@ vi.mock('../server/services/worktree-service.js', async (importOriginal) => ({
 }))
 
 vi.mock('../server/services/agent/orchestrator.js', () => ({
+  isShuttingDown: vi.fn(() => false),
   assertImmediateMessageSupported: vi.fn(),
   answerPendingQuestion: vi.fn(),
   InterruptAgentError: MockInterruptAgentError,
@@ -1505,6 +1506,131 @@ describe('POST /api/workspaces', () => {
       expect.objectContaining({ workingBranch: 'feature/TK-123--notion-page-title' }),
     )
     expect(workspaceService.updateWorkingBranch).not.toHaveBeenCalled()
+  })
+
+  describe('ticket group launch', () => {
+    const page = (n: number) => `https://www.notion.so/Page-${String(n).padStart(32, '0')}`
+    const post = (body: object) =>
+      app.request('/api/workspaces', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'My group',
+          projectPath: '/tmp/project',
+          sourceBranch: 'main',
+          workingBranch: 'feature/my-group',
+          notionUrl: page(100),
+          ...body,
+        }),
+      })
+    const groupTickets = [
+      { url: page(1), title: 'TK-1 | First' },
+      { url: page(2), title: 'TK-2 | Second' },
+    ]
+    const prompts = () => vi.mocked(workspaceService.setInitialPrompt).mock.calls.map(([, prompt]) => prompt)
+
+    beforeEach(() => {
+      let created = 0
+      vi.mocked(workspaceService.createWorkspace).mockImplementation((data) => ({
+        ...fakeWorkspace,
+        id: `group-${created++}`,
+        name: data.name,
+        parentWorkspaceId: data.parentWorkspaceId ?? null,
+      }))
+      vi.mocked(workspaceService.getWorkspace).mockReturnValue(fakeWorkspace)
+      vi.mocked(workspaceService.listTasks).mockReturnValue([])
+      vi.mocked(workspaceService.getWorkspaceWithTasks).mockReturnValue(fakeWorkspaceWithTasks)
+      vi.mocked(worktreeService.createWorktreeUnlocked).mockResolvedValue({
+        worktreePath: '/tmp/worktree',
+        base: 'origin',
+        branchCreated: true,
+      })
+      vi.mocked(notionService.parseNotionUrl).mockImplementation((url) => url.slice(-32))
+      vi.mocked(notionService.extractNotionPage).mockImplementation(async (url) => ({
+        title: `Title ${url.slice(-3)}`,
+        ticketId: '',
+        status: '',
+        goal: '',
+        todos: [],
+        gherkinFeatures: [],
+        content: `Content ${url.slice(-3)}`,
+      }))
+    })
+
+    it('creates the master, then one child per ticket with the group context', async () => {
+      const res = await post({ groupTickets, autoLoop: true, description: 'Be careful', startWorking: true })
+      expect(res.status).toBe(201)
+      await vi.waitFor(() => expect(agentManager.startAgent).toHaveBeenCalledTimes(3))
+
+      const rows = vi.mocked(workspaceService.createWorkspace).mock.calls.map(([data]) => data)
+      expect(
+        rows.map(({ name, parentWorkspaceId, workingBranch }) => [name, parentWorkspaceId, workingBranch]),
+      ).toEqual([
+        ['My group', undefined, 'feature/my-group'],
+        ['TK-1 | First', 'group-0', 'feature/TK-1--first'],
+        ['TK-2 | Second', 'group-0', 'feature/TK-2--second'],
+      ])
+      const [master, first] = prompts()
+      expect(master).toContain('you are the master workspace')
+      expect(master).not.toContain('Auto-loop mode is active')
+      expect(first).toContain('you are a sub-workspace')
+      expect(first).toContain('Content 100')
+      expect(first).toContain('Auto-loop mode is active')
+      for (const prompt of prompts()) {
+        expect(prompt).toContain('Be careful')
+        expect(prompt).not.toContain('Do not start yet')
+      }
+    })
+
+    it('does not launch the tickets when the setup script fails for the master', async () => {
+      vi.mocked(settingsService.getEffectiveSettings).mockReturnValueOnce({
+        ...settingsService.getEffectiveSettings('/tmp/project'),
+        setupScript: 'exit 1',
+      })
+      vi.mocked(setupScriptService.runSetupScript).mockResolvedValueOnce({ exitCode: 1 } as never)
+      expect((await post({ groupTickets })).status).toBe(201)
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(workspaceService.createWorkspace).toHaveBeenCalledTimes(1)
+      expect(agentManager.startAgent).not.toHaveBeenCalled()
+    })
+
+    it('lets sub-workspaces wait for a free agent slot, then starts their current configuration', async () => {
+      const autoLoop = await import('../server/services/auto-loop-service.js')
+      const starts: Array<(workspace: never) => void> = []
+      const queue = vi.spyOn(autoLoop, 'queueInitialLaunch').mockImplementation((_id, start) => {
+        starts.push(start as never)
+        return true
+      })
+      try {
+        expect((await post({ groupTickets })).status).toBe(201)
+        await vi.waitFor(() => expect(starts).toHaveLength(2))
+        expect(agentManager.startAgent).toHaveBeenCalledTimes(1)
+        expect(workspaceService.updateWorkspaceStatus).toHaveBeenCalledWith('group-1', 'idle')
+        starts[0]({ ...fakeWorkspace, id: 'group-1', model: 'sonnet', initialPrompt: 'Saved mission' } as never)
+        const [id, , prompt, model] = vi.mocked(agentManager.startAgent).mock.calls[1]
+        expect([id, prompt, model]).toEqual(['group-1', 'Saved mission', 'sonnet'])
+      } finally {
+        queue.mockRestore()
+      }
+    })
+
+    it('asks every agent to stop after its initial prompt when work must not start', async () => {
+      expect((await post({ groupTickets, startWorking: false })).status).toBe(201)
+      await vi.waitFor(() => expect(agentManager.startAgent).toHaveBeenCalledTimes(3))
+      for (const prompt of prompts()) expect(prompt).toMatch(/## Do not start yet\n[^#]*$/)
+    })
+
+    it.each([
+      [{ groupTickets: [] }],
+      [{ groupTickets, notionUrl: undefined }],
+      [{ groupTickets, prUrl: 'https://github.com/a/b/pull/1' }],
+      [{ groupTickets, startWorking: false, autoLoop: true }],
+      [{ groupTickets, autoLoop: true, autoLoopFinalReview: { engine: 'nope' } }],
+      [{ startWorking: 'no' }],
+    ])('rejects an invalid launch before creating anything: %j', async (body) => {
+      expect((await post(body)).status).toBe(400)
+      expect(workspaceService.createWorkspace).not.toHaveBeenCalled()
+    })
   })
 
   it('calls fetchSourceBranch before createWorkspace on workspace creation', async () => {

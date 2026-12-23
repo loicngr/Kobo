@@ -1,0 +1,171 @@
+import { type GroupTicketInput, MAX_GROUP_TICKETS } from '../../shared/ticket-group.js'
+import { slugifyBranchSegment } from '../utils/git-ops.js'
+import { deferUntilWorkspaceAvailable, isWorkspaceLifecycleBusy } from '../utils/workspace-lifecycle-guard.js'
+import { isShuttingDown } from './agent/orchestrator.js'
+import type { NotionPageContent } from './notion-service.js'
+import { parseNotionUrl } from './notion-service.js'
+import { beginWorkspaceCreation } from './update-maintenance-service.js'
+import { emit } from './websocket-service.js'
+import { getWorkspace, type Workspace } from './workspace-service.js'
+
+const MAX_GROUP_CONTENT_CHARS = 8000
+
+/** Appended to the initial prompt when the user chose to start the agents later. */
+export const WAIT_BEFORE_WORK_PROMPT = `\n\n## Do not start yet
+
+The user chose not to start the work at creation. Everything above describes the mission for later. In this turn, do not call any tool, read files, plan, delegate, schedule a wakeup or message another workspace: reply with one short message confirming that you have read the mission, then end your turn. Begin only when a later message from the user, or from the parent workspace if there is one, tells you to start.\n`
+
+/** Validate the tickets of a creation request; throws a user-facing message. */
+export function parseGroupTickets(value: unknown): GroupTicketInput[] {
+  if (!Array.isArray(value) || value.length === 0) throw new Error('groupTickets must be a non-empty array')
+  if (value.length > MAX_GROUP_TICKETS)
+    throw new Error(`A ticket group can launch at most ${MAX_GROUP_TICKETS} tickets`)
+  const seen = new Set<string>()
+  return value.map((entry) => {
+    const { url, title } = (entry ?? {}) as Record<string, unknown>
+    if (typeof url !== 'string' || typeof title !== 'string' || !title.trim())
+      throw new Error('Each group ticket needs a url and a title')
+    const id = parseNotionUrl(url)
+    if (seen.has(id)) throw new Error(`Duplicate group ticket: ${title.trim()}`)
+    seen.add(id)
+    return { url, title: title.trim() }
+  })
+}
+
+function groupHeader(
+  group: NotionPageContent,
+  groupUrl: string,
+  tickets: GroupTicketInput[],
+  currentUrl?: string,
+): string {
+  const content = (group.content ?? '').trim()
+  const list = tickets.map(
+    (ticket) => `- ${ticket.title} - ${ticket.url}${ticket.url === currentUrl ? ' (this one)' : ''}`,
+  )
+  return [
+    content &&
+      `### Group content (imported from Notion)\n\nTop-level text only, possibly incomplete. Full page: ${groupUrl}\n\n${content.slice(0, MAX_GROUP_CONTENT_CHARS)}${
+        content.length > MAX_GROUP_CONTENT_CHARS ? '\n\n[Truncated]' : ''
+      }`,
+    `### Tickets of the group\n\n${list.join('\n')}`,
+  ]
+    .filter(Boolean)
+    .join('\n\n')
+}
+
+export function buildGroupMasterContext(
+  group: NotionPageContent,
+  groupUrl: string,
+  tickets: GroupTicketInput[],
+): string {
+  return `## Ticket group: you are the master workspace
+
+This workspace manages the ticket group "${group.title}" (${groupUrl}), for example an epic or a project. Every ticket below gets its own sub-workspace, with its own worktree, branch and agent. The sub-workspaces implement the tickets; you manage them.
+
+${groupHeader(group, groupUrl, tickets)}
+
+### Your role
+
+- Kōbō creates the sub-workspaces in the background, one after another. Find them with \`list_workspaces\`, passing your own workspace ID (from \`get_workspace_info\`) as \`parent_workspace_id\`. Creation can take a while: do not conclude too early that one is missing. Creation errors are shown to the user, not to you: if a ticket still has no sub-workspace once the others are at work, ask the user. Do not create it yourself.
+- Work out the order and dependencies between tickets, settle shared decisions, and give each sub-workspace what it needs with \`send_workspace_message\` when the session permits it.
+- Follow their progress with \`read_workspace_messages\`, check that their results fit together, and report progress, blockers and conflicts to the user. Do not poll repeatedly: only a limited number of agents run at once and yours takes one of the places, so end your turn instead of waiting for them. A sub-workspace whose agent has not started yet refuses messages; send them later.
+- Do not implement the tickets in this worktree. Where a later section asks for a plan or an implementation, it means planning and carrying out this coordination.`
+}
+
+export function buildGroupTicketContext(
+  group: NotionPageContent,
+  groupUrl: string,
+  tickets: GroupTicketInput[],
+  ticket: GroupTicketInput,
+  master: Pick<Workspace, 'id' | 'name'>,
+): string {
+  return `## Ticket group: you are a sub-workspace
+
+This workspace handles one ticket of the ticket group "${group.title}" (${groupUrl}). Its parent, "${master.name}" (workspace ID ${master.id}), is the master workspace that manages every sub-workspace of the group.
+
+${groupHeader(group, groupUrl, tickets, ticket.url)}
+
+### Your role
+
+- Handle only your own ticket. The other tickets have their own sub-workspace.
+- Follow the coordination instructions of the master workspace, within your current permissions and the user's instructions.
+- When the session permits it, tell the master with \`send_workspace_message\` when you are blocked, when you depend on another ticket, when a decision affects the group, and when your ticket is finished.`
+}
+
+/** `feature/TK-12--title`, the format the create page uses for a single Notion ticket. */
+export function groupTicketBranch(title: string, groupBranch: string): string {
+  const slash = groupBranch.indexOf('/')
+  const prefix = slash >= 0 ? groupBranch.slice(0, slash + 1) : 'feature/'
+  const ticketId = title.match(/[A-Z]+-\d+/i)?.[0]
+  const slug = slugifyBranchSegment(ticketId ? title.replace(ticketId, '') : title).toLowerCase()
+  return prefix + ([ticketId?.toUpperCase(), slug].filter(Boolean).join('--') || 'task')
+}
+
+/**
+ * Create one sub-workspace per ticket through the regular creation route, one at a time:
+ * each may run a setup script. Outcomes are stored in the master's conversation.
+ *
+ * shortcut: the queue lives in memory, so a restart drops the tickets not created yet;
+ * persist it if groups regularly outlive a restart.
+ */
+export async function launchGroupTickets(input: {
+  master: Pick<Workspace, 'id' | 'name'>
+  tickets: GroupTicketInput[]
+  create: (ticket: GroupTicketInput) => Promise<Response>
+}): Promise<void> {
+  const { master, tickets, create } = input
+  const report = (text: string): void => {
+    emit(master.id, 'setup:output', { text: `[kobo] ${text}` })
+  }
+  // Held for the whole batch so an update cannot slip in between two tickets.
+  const release = beginWorkspaceCreation()
+  let created = 0
+  let index = 0
+  const stop = (reason: string) =>
+    report(
+      `Ticket group: stopped, ${reason}. Not created: ${tickets
+        .slice(index)
+        .map((ticket) => ticket.title)
+        .join('; ')}`,
+    )
+  // Another operation on the master (handoff, switch) makes the route refuse children for a while.
+  const masterAvailable = () =>
+    new Promise<void>((resolve) => {
+      if (!deferUntilWorkspaceAvailable(master.id, resolve)) resolve()
+    })
+  try {
+    report(`Ticket group: creating ${tickets.length} sub-workspace(s)...`)
+    for (; index < tickets.length; index++) {
+      const ticket = tickets[index]
+      const position = `${index + 1}/${tickets.length}`
+      try {
+        let response: Response
+        do {
+          await masterAvailable()
+          if (isShuttingDown()) return stop('Kōbō is shutting down')
+          const current = getWorkspace(master.id)
+          if (!current) return
+          if (current.archivedAt) return stop('the master workspace is archived')
+          response = await create(ticket)
+        } while (response.status === 409 && isWorkspaceLifecycleBusy(master.id))
+        const payload = (await response.json().catch(() => null)) as { error?: string; status?: string } | null
+        if (!response.ok) throw new Error(payload?.error ?? `HTTP ${response.status}`)
+        created++
+        report(
+          payload?.status === 'error'
+            ? `Ticket group ${position}: "${ticket.title}" created, but its setup script failed; its agent was not started.`
+            : `Ticket group ${position}: "${ticket.title}" created${payload?.status === 'idle' ? ', waiting for a free agent slot' : ''}.`,
+        )
+      } catch (err) {
+        report(
+          `Ticket group ${position}: "${ticket.title}" FAILED: ${err instanceof Error ? err.message : String(err)}`,
+        )
+      }
+    }
+    report(`Ticket group: done, ${created}/${tickets.length} sub-workspace(s) created.`)
+  } catch (err) {
+    console.error(`[ticket-group] launch for master '${master.id}' stopped:`, err)
+  } finally {
+    release?.()
+  }
+}

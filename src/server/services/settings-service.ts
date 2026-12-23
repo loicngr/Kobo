@@ -432,6 +432,8 @@ export interface GlobalSettings {
   notionStatusProperty: string
   notionInProgressStatus: string
   notionAssigneeProperty: string
+  /** Relation properties of a ticket group page that hold its tickets. */
+  notionGroupTicketProperties: string[]
   notionUserId: string
   /**
    * Default permission mode per engine, applied at workspace creation when the
@@ -1484,7 +1486,20 @@ const settingsMigrations: SettingsMigration[] = [
       if (typeof global.sprintsEnabled !== 'boolean') global.sprintsEnabled = true
     },
   },
+  {
+    version: 81,
+    name: 'notion-group-ticket-properties',
+    migrate: ({ global }) => {
+      global.notionGroupTicketProperties = normalizePropertyNames(global.notionGroupTicketProperties)
+    },
+  },
 ]
+
+/** Trimmed, unique, non-empty names; anything malformed is dropped. */
+function normalizePropertyNames(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  return [...new Set(value.map((name) => (typeof name === 'string' ? name.trim() : '')).filter(Boolean))]
+}
 
 const SLACK_MEMBER_ID = /^[UW][A-Z0-9]{2,}$/
 const SLACK_BOT_ID = /^B[A-Z0-9]{2,}$/
@@ -1668,6 +1683,7 @@ function defaultSettings(): Settings {
       notionStatusProperty: '',
       notionInProgressStatus: '',
       notionAssigneeProperty: '',
+      notionGroupTicketProperties: [],
       notionUserId: '',
       defaultPermissionModeByEngine: { 'claude-code': 'plan', codex: 'plan', 'mistral-vibe': 'interactive' },
       notionMcpKey: '',
@@ -1785,6 +1801,7 @@ export function runSettingsMigrations(raw: Record<string, unknown>): Settings {
   current.global.slackNotifyErrors = current.global.slackNotifyErrors === true
   current.global.slackAllowedUserIds = normalizeSlackIds(current.global.slackAllowedUserIds)
   current.global.slackCardBotIds = normalizeSlackIds(current.global.slackCardBotIds, SLACK_BOT_ID)
+  current.global.notionGroupTicketProperties = normalizePropertyNames(current.global.notionGroupTicketProperties)
   current.global.memoryLimits = resolveMemoryLimits(current.global.memoryLimits)
   if (typeof current.global.forceImmediateMessages !== 'boolean') current.global.forceImmediateMessages = false
   if (typeof current.global.showProgressBars !== 'boolean') current.global.showProgressBars = true
@@ -2246,6 +2263,8 @@ export function updateGlobalSettings(input: Partial<GlobalSettings>): GlobalSett
   if ('slackNotifyErrors' in data && typeof data.slackNotifyErrors !== 'boolean') delete data.slackNotifyErrors
   if ('slackAllowedUserIds' in data)
     data.slackAllowedUserIds = parseSlackIds(data.slackAllowedUserIds, SLACK_MEMBER_ID, 'member')
+  if ('notionGroupTicketProperties' in data)
+    data.notionGroupTicketProperties = normalizePropertyNames(data.notionGroupTicketProperties)
   if ('slackCardBotIds' in data) data.slackCardBotIds = parseSlackIds(data.slackCardBotIds, SLACK_BOT_ID, 'bot')
   if ('agentWorkspaceLifecycleEnabled' in data && typeof data.agentWorkspaceLifecycleEnabled !== 'boolean') {
     delete (data as Record<string, unknown>).agentWorkspaceLifecycleEnabled
@@ -2383,6 +2402,7 @@ export function updateGlobalSettings(input: Partial<GlobalSettings>): GlobalSett
     'notionStatusProperty',
     'notionInProgressStatus',
     'notionAssigneeProperty',
+    'notionGroupTicketProperties',
     'notionUserId',
     'defaultPermissionModeByEngine',
     'notionMcpKey',

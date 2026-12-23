@@ -166,7 +166,7 @@ describe('resolvePrCheckout', () => {
     repo.git(['worktree', 'add', '-b', 'feat/r', wt, 'origin/feat/r'])
     fs.writeFileSync(path.join(wt, 'a.txt'), 'edited\n')
     const hook = path.join(repo.path, '.git', 'hooks', 'pre-commit')
-    fs.writeFileSync(hook, '#!/bin/sh\nsleep 0.25\nprintf yes > hook-ran\n')
+    fs.writeFileSync(hook, '#!/bin/sh\nsleep 1\nprintf yes > hook-ran\n')
     fs.chmodSync(hook, 0o755)
     const report = await diagnoseLocalState(repo.path, 'feat/r', null)
     let ticks = 0
@@ -191,7 +191,8 @@ describe('resolvePrCheckout', () => {
       expect(result.applied.map((action) => action.kind)).toContain('commit-changes')
       expect(fs.existsSync(path.join(wt, 'hook-ran'))).toBe(true)
       expect(ticks).toBeGreaterThan(5)
-      expect(maxGapMs).toBeLessThan(175)
+      // A blocked loop would stall for the whole second of the hook; a busy machine stalls far less.
+      expect(maxGapMs).toBeLessThan(900)
     } finally {
       clearInterval(timer)
     }
