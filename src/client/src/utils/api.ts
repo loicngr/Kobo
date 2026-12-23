@@ -56,7 +56,7 @@ export function apiTimeoutForPath(path: string, method = 'GET'): number {
   if (
     pathname.startsWith('/api/git/') ||
     pathname.startsWith('/api/pull-requests') ||
-    /\/(push|force-push|pull|fetch|rebase|merge|git\/[^/]+|change-source-branch|change-pr-base|merge-pr|restore-worktree|purge-worktree|open-pr|rename-branch|resync-branch)$/.test(
+    /\/(push|force-push|pull|fetch|rebase|merge|git\/[^/]+|change-source-branch|change-pr-base|merge-pr|restore-worktree|purge-worktree|open-pr|rename-branch|resync-branch|restore-branch|switch-branch|move-worktree)$/.test(
       pathname,
     )
   )

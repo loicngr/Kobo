@@ -435,6 +435,22 @@ describe('settings drafts', () => {
     expect(control().props('modelValue')).toBe(true)
   })
 
+  it('saves the Claude compaction window and restores the persisted value', async () => {
+    const { wrapper, store, tab, vm } = await setup()
+    await tab('agents')
+    const control = () => wrapper.getComponent<typeof Field>('[data-test="claude-auto-compact-window"]')
+    expect(control().props('modelValue')).toBe(0)
+    control().vm.$emit('update:modelValue', 200_000)
+    await flushPromises()
+    expect(hasUnsavedWork()).toBe(true)
+    await vm.savebarSave()
+    await flushPromises()
+    expect(store.global.claudeAutoCompactWindow).toBe(200_000)
+    vm.syncGlobalForm()
+    await flushPromises()
+    expect(control().props('modelValue')).toBe(200_000)
+  })
+
   it('saves progress visibility and restores the persisted preference', async () => {
     const { wrapper, store, tab, vm } = await setup()
     await tab('agents')

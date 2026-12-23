@@ -164,6 +164,7 @@ proxy authorization in the preview component/service tests. See
 | `slack_unlinked_threads` | Stores the workspace, channel and thread identifiers at unlink so replies cannot start another workspace sharing the channel (v70). Workspace deletion cascades. |
 | `slack_ignored_receipts` | Last 30 ignored addressed messages per linked workspace, storing Slack identifiers, receipt time and reason only (v66). Delivery states come from `slack_messages`. Changing the channel clears both histories. |
 | `slack_questions` | one row per mirrored pending input, keyed `(workspace_id, session_id, tool_call_id)`: `kind` `question \| permission \| secret`, channel/thread, the question message on screen (`message_ts`, `message_text`), `question_index` and collected `answers` (JSON), state `posting \| open \| submitting \| answered \| closed \| notified` (v64); CASCADE DELETE on workspace |
+| `workspaces.ticket_block` | nullable JSON: tickets whose pull requests must be merged before the first launch, its effort and whether setup must run (v73 through `initTicketBlockSchema`); NULL = may start |
 | `workspaces.notification_prefs` | nullable JSON of five booleans (`muteBrowser`, `muteSound`, `muteToast`, `muteDrawer`, `keepQuestions`); NULL = default (nothing muted), stored as NULL when equal to the default; v65 through `initWorkspaceNotificationPrefsSchema` |
 | `workspace_chat_history` | chat-input history per workspace: message text + `created_at`, ordered by autoincrement id, capped at 200 entries by the service; CASCADE DELETE on workspace |
 | `workspace_permission_rules` | remembered per-workspace tool approvals, scoped to an exact operation or every invocation of a tool; CASCADE DELETE on workspace |
@@ -567,6 +568,8 @@ See the "Notion integration" section of the README for the end-user setup guide.
 
 **Ticket groups** (operator guide: [CONFIGURATION.md](./CONFIGURATION.md#launch-a-ticket-group)). "Ticket group" is the neutral product term for an epic, project or any page linked to tickets; do not name code or UI after one team's vocabulary. `POST /api/notion/ticket-group` lists the relation properties of a page and the tickets of the selected ones (`notionGroupTicketProperties`, settings migration v81, when none are sent). `POST /api/workspaces` with `groupTickets` creates the master through the normal path, then `ticket-group-launch-service.ts` creates each sub-workspace sequentially by calling the same route in process, with `managedWorkspaceId` (parent) and `groupContext` (prompt section) passed as trusted bindings, never as body fields. It holds the update-maintenance admission for the whole batch, waits while the master's lifecycle is reserved, stops when Kōbō shuts down or the master is archived or deleted, and reports through persisted `setup:output` events. The queue is in memory only. Nothing is launched when the master's setup script fails. Auto-loop, final review and brainstorm model are validated up front, then apply to sub-workspaces, never to the master. A ticket Notion refuses to serve (rate limit, server error) fails the whole read; only missing or unshared pages count as `unreadable`. The master starts like a manual launch, exempt from `maxConcurrentAgents`; the first launch of a sub-workspace goes through `autoLoopService.queueInitialLaunch`, which waits for a slot ahead of parked loops. That queue is in memory: `initial_prompt` stays saved, a waiting workspace refuses chat messages (they would start it without its mission), and a loop whose workspace has no agent session yet starts from its saved prompt instead of resuming grooming. `startWorking: false` works for any creation: it appends `WAIT_BEFORE_WORK_PROMPT` last and is refused with `autoLoop`. It is an instruction to the agent, not an enforced permission. The MCP `create_workspace` tool does not expose these fields.
 
+**Order between tickets** (`ticket-blocker-service.ts`, migration v73 `workspaces.ticket_block`, settings migration v83 `notionBlockedByProperties`). The "blocked by" relation name differs between Notion databases: never guess it, the operator picks it among the relations pointing to the tickets' own data source. `groupTickets[].blockedBy` is validated for loops (`findTicketLoop`, shared with the form) and reaches the creation route as the trusted binding `groupBlockers`. A blocked sub-workspace is created without setup script or agent; `ticket_block` (JSON, NULL = may start) holds the tickets, the first session's effort and whether setup must run. `getAutomaticAdmissionStatus` (reason `ticket`), `launchAgent`, chat delivery and `/start` all refuse it; only `releaseWorkspace` starts it, from the watcher or from `POST /:id/start-blocked` (operator only, no MCP tool). The pr-watcher records merges from the PR *state*, not from the OPEN → MERGED transition, which is lost on restart, matches blockers by Notion page id within the project, and requires the PR base to be the waiting workspace's source branch. A release fast-forwards only, runs setup on that code, and clears `ticket_block` at the very moment the agent starts, so a restart while preparing or queued prepares again instead of losing the launch. It holds the update-maintenance admission. `workspace:ticket-block` is a global broadcast.
+
 ### Slack integration
 
 Operator guide: [CONFIGURATION.md → Slack integration](./CONFIGURATION.md#slack-integration). Contracts to preserve:
@@ -618,7 +621,7 @@ application readiness, and interrupted reporting from terminated work. Keep
 readiness probes bounded and do not suggest bypassing failed MCP authentication
 or replaying an ambiguous mutation without checking its outcome.
 
-Global `agentWorkspaceLifecycleEnabled` (settings migration v74, default false for fresh and existing installs) gates `create_workspace`, `delete_workspace`, `archive_workspace`, `unarchive_workspace`, `purge_workspace_worktree` and `restore_workspace` for the managed (internal) MCP only. `authorizeInternalMcpTool` enforces it by tool name, after the unknown-tool and read-only/restricted checks and read per call, so the same check hides these tools from the managed listing. Turning it off takes effect at the agent's next call; turning it on takes effect at the agent's next launch or resume, because an agent reads its tool list once at session start. It never widens any other rule. External `/api/mcp` and global stdio credentials keep their own grants and are not affected, and so is any external Kōbō MCP server declared in the operator's own engine configuration: agents load it (Claude Code via `settingSources` user/project/local; Codex and Vibe are not isolated from their native configs, so assume the same), so a credential granting lifecycle tools declared there stays callable in any permission mode. Keep such credentials out of the agent OS account's configuration or restrict them to read-only tools. An agent able to run shell commands is not sandboxed from the local operator API.
+Global `agentWorkspaceLifecycleEnabled` (settings migration v74, default false for fresh and existing installs) gates `create_workspace`, `delete_workspace`, `archive_workspace`, `unarchive_workspace`, `purge_workspace_worktree`, `restore_workspace`, `switch_workspace_branch`, `rename_workspace_branch`, `move_workspace_worktree` and `change_workspace_source_branch` for the managed (internal) MCP only. `authorizeInternalMcpTool` enforces it by tool name, after the unknown-tool and read-only/restricted checks and read per call, so the same check hides these tools from the managed listing. Turning it off takes effect at the agent's next call; turning it on takes effect at the agent's next launch or resume, because an agent reads its tool list once at session start. It never widens any other rule. External `/api/mcp` and global stdio credentials keep their own grants and are not affected, and so is any external Kōbō MCP server declared in the operator's own engine configuration: agents load it (Claude Code via `settingSources` user/project/local; Codex and Vibe are not isolated from their native configs, so assume the same), so a credential granting lifecycle tools declared there stays callable in any permission mode. Keep such credentials out of the agent OS account's configuration or restrict them to read-only tools. An agent able to run shell commands is not sandboxed from the local operator API.
 
 Launch guidance explicitly directs agents to consult injected Kōbō
 memory before targeted retrieval, and to save confirmed reusable facts through
@@ -701,6 +704,11 @@ on every launch/resume for all three engines. Gate stream/tool inactivity, backg
 stall, compaction and failed-result-drain watchdogs; retain normal completion,
 manual stop, protocol/startup deadlines and confirmed-dead-process cleanup.
 The toggle is first in Settings → Agents and does not reconfigure active launches.
+
+Global `claudeAutoCompactWindow` (settings migration v82, `0` = Claude decides, else 100,000 to
+1,000,000) is snapshotted into `StartOptions.autoCompactWindow` and sent as SDK inline `settings`, with
+`autoCompactEnabled: true` so a user file cannot silently cancel it. Send nothing for `0`. Claude ignores
+values below 100,000 without an error, so validation must refuse them.
 
 **Claude Code** (`claude-code/`): consumes the `@anthropic-ai/claude-agent-sdk` async iterator. The SDK manages the Claude runtime; Kōbō does not launch a separate `claude` CLI command. Authentication reuses the user's Claude login or `ANTHROPIC_API_KEY`. A settled result gets a **3 s continuation grace**, then an opt-in **15 s result-drain watchdog**. Trailing metadata and child output must not cancel the parent's drain/grace. When watchdogs are enabled, silence is bounded at **2 minutes** without tools, **30 minutes** for foreground tools and background shell/workflow/MCP jobs, and **10 minutes** for agents. Compaction has an absolute **10-minute** ceiling; repeated status messages cannot extend it. Human questions/permissions pause inactivity; resolution AND SDK cancellation re-evaluate that pause. Watchdogs request abort plus SDK `query.close()`; neither is proof of closure: controller ownership is released only when `EngineProcess.closed` confirms it. Never fake closure or allow a second writer if the SDK ignores termination. End emission is idempotent and timers are cleared on termination and in `finally`.
 
@@ -928,6 +936,40 @@ reuse outside PR import still forces setup off. Worktree ownership is unchanged.
 - **Built-in cherry-pick**: `fetchAllBranches` → `listProperCommits` → `stashPush` (if dirty + aligned) → backup branch (`kobo-backup/<branch>-<unix-ts>`) → `reset --hard origin/<new>` → cherry-pick replay → optional force-push prompt → forge PR-base update via `provider.changePrBase`. Conflicts leave the worktree in a cherry-pick state for the user/agent to resolve via `POST /:id/git/resolve-with-agent`. `GitConflictError` carries an `operation: 'rebase' | 'merge' | 'cherry-pick'` discriminator.
 - **Custom bash override**: if `effective.changeSourceBranchScript` is non-empty (per-project override or global default), the script **replaces** the built-in flow. Spawned with `bash -c`, cwd = worktree, 5 min timeout, stderr captured (last 8 KB). Exit 0 → Kōbō updates the source-branch metadata; any non-zero exit → the stderr tail is propagated as a clean error. The user-facing menu item only shows when the resolved script is non-empty; clearing the effective script hides the action; the global default is the bundled Kōbō script.
 - **Custom-script env vars**: `KOBO_NEW_BASE`, `KOBO_OLD_BASE`, `KOBO_WORKING_BRANCH`, `KOBO_WORKTREE_PATH`, `KOBO_PROJECT_PATH`, `KOBO_PROJECT_NAME`, `KOBO_WORKSPACE_ID`, `KOBO_WORKSPACE_NAME`, `KOBO_FORGE`, `KOBO_PR_NUMBER` (empty when no PR/MR is open). The default script lives in `settings-defaults.ts` and is seeded into `global.changeSourceBranchScript` by settings migration v33; the client reads it through `GET /api/settings/defaults` for the "Reset to Kōbō default" button. See [CONFIGURATION.md → Custom change-source-branch script](CONFIGURATION.md#custom-change-source-branch-script).
+
+### Branch and worktree changes
+
+`workspace-checkout-service.ts` owns switching the branch, moving the folder, renaming on origin and
+putting the recorded branch back; `resync-branch` (adopt) and the local rename stay in the workspace
+routes. Everything runs under `withWorkspaceLifecycleGuard`, then `withGitRepoLock`.
+
+- Switch, restore and move refuse an attached external worktree, an archived workspace, a live agent or
+  reviewer, and an active dev server (Docker instances are found by branch name). Switch and restore also
+  refuse uncommitted changes, a paused Git operation, commits that belong to no branch, and a branch held
+  by another worktree. Never stash, reset or force on the user's behalf.
+- Switching never moves the folder, and `sourceBranch` only records the new source branch:
+  `change-source-branch` is the only path that rewrites commits.
+- Record every branch change through `recordWorkingBranch`: it detaches `pr_url` and invalidates the PR caches,
+  otherwise the previous branch's pull request could archive the workspace when it merges. `publishCheckout`
+  runs after the guard is released (the PR lookup is skipped while it is held): it attaches the OPEN pull
+  request and broadcasts the global `workspace:checkout-updated`. A null lookup can be a failure, so it never
+  detaches. The base of an attached PR wins as source branch.
+- Renaming on origin is one atomic push with leases on both names, after the local rename, which is undone if
+  the push fails. It is refused with an open PR into the branch, which the forge would close, when the
+  forge CLI is unavailable, and when origin has commits missing locally. `followRenamedSource` updates the
+  workspaces built on the branch once the old name is gone. Any rename, local included, is refused with an open PR from the
+  branch, since it is found by branch name. Rename and adopt also refuse an active dev server.
+- Adopt never records a detached `HEAD` as a branch. It finds a folder moved with `git worktree move`, never
+  one recorded by another workspace, and
+  renames the folder only for a real rename (old local branch gone) with no live agent.
+  `resolveSiblingWorkspaceWorktreePath` keeps a folder that does not follow the branch name.
+- `gitStats.currentBranch` is the branch really checked out; the Git panel shows the mismatch banner from it.
+- MCP: `switch_workspace_branch`, `rename_workspace_branch`, `move_workspace_worktree`,
+  `reconcile_workspace_checkout` and `change_workspace_source_branch` are lifecycle tools dispatched to these
+  routes. `agentWorkspaceLifecycleEnabled` gates all but reconcile, which agents need after their own `git switch`.
+- Every folder change goes through `moveConversations`: Vibe's ACP `session/load` ignores the new folder, so its
+  saved conversations are moved with `session/relocate` of `vibe-app-server`. When that fails, the native id is
+  cleared and `workspace:conversation-reset` warns that the next message starts a fresh conversation.
 
 ### Lifecycle hooks
 

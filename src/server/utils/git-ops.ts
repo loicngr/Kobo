@@ -1,6 +1,6 @@
 import { execFile as execFileCb, execFileSync } from 'node:child_process'
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { join, relative, resolve } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join, relative, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { resolvePathInside } from './safe-path.js'
 
@@ -1003,10 +1003,13 @@ export function localBranchExists(repoPath: string, name: string): boolean {
 /**
  * Move a worktree directory on disk via `git worktree move`. Both the
  * filesystem layout and the `worktrees` metadata file are updated atomically.
- * Throws if the destination exists, the worktree is dirty, or the source
+ * Throws if the destination exists, the worktree is locked, or the source
  * is the main working tree.
  */
 export function moveWorktree(projectPath: string, oldPath: string, newPath: string): void {
+  // Git moves INTO an existing directory, which would leave Kōbō with a wrong path.
+  if (existsSync(newPath)) throw new Error(`Destination '${newPath}' already exists`)
+  mkdirSync(dirname(newPath), { recursive: true })
   git(projectPath, ['worktree', 'move', oldPath, newPath])
 }
 
@@ -1488,6 +1491,87 @@ async function resolveBaseAsync(repoPath: string, base: string): Promise<string>
   }
 }
 
+/** Branch checked out in a worktree, or null when HEAD is detached. */
+export async function getCheckedOutBranchAsync(repoPath: string): Promise<string | null> {
+  try {
+    return (await gitAsync(repoPath, ['symbolic-ref', '--quiet', '--short', 'HEAD'])) || null
+  } catch {
+    return null
+  }
+}
+
+/** True when leaving HEAD loses nothing: at least one local or remote branch contains it. */
+export async function isHeadOnABranchAsync(repoPath: string): Promise<boolean> {
+  const refs = await gitAsync(repoPath, ['for-each-ref', '--count=1', '--contains=HEAD', 'refs/heads', 'refs/remotes'])
+  return refs.length > 0
+}
+
+/**
+ * Check out `branch` in a worktree, tracking origin when only origin has it.
+ * `createFrom` creates it from that base instead. Git refuses to overwrite local changes.
+ */
+export async function switchBranchAsync(repoPath: string, branch: string, createFrom?: string): Promise<void> {
+  const args = createFrom
+    ? ['--no-track', '-c', branch, await resolveBaseAsync(repoPath, createFrom)]
+    : localBranchExists(repoPath, branch)
+      ? [branch]
+      : ['--track', '-c', branch, `origin/${branch}`]
+  await gitNetworkAsync(repoPath, ['switch', ...args])
+}
+
+/** Commit of a branch on the remote itself, or null when the remote does not have it. */
+export async function getRemoteBranchShaAsync(
+  repoPath: string,
+  branch: string,
+  remote = 'origin',
+): Promise<string | null> {
+  const output = await gitNetworkAsync(repoPath, ['ls-remote', remote, `refs/heads/${branch}`])
+  return output.split(/\s/)[0] || null
+}
+
+/** True when the local branch contains `sha`, fetching the remote branch first so the commit is known. */
+export async function localBranchContainsRemoteAsync(
+  repoPath: string,
+  branch: string,
+  sha: string,
+  remote = 'origin',
+): Promise<boolean> {
+  await gitNetworkAsync(repoPath, ['fetch', remote, `refs/heads/${branch}`])
+  try {
+    await gitAsync(repoPath, ['merge-base', '--is-ancestor', sha, `refs/heads/${branch}`])
+    return true
+  } catch (err) {
+    if ((err as { code?: unknown }).code === 1) return false
+    throw err
+  }
+}
+
+/**
+ * Publish local `newName` and delete `oldName` on the remote, in one all-or-nothing push.
+ * The leases refuse it if someone moved the old branch after `oldSha`, or already created the new one.
+ */
+export async function renameRemoteBranchAsync(
+  repoPath: string,
+  oldName: string,
+  newName: string,
+  oldSha: string,
+  remote = 'origin',
+): Promise<void> {
+  await gitNetworkAsync(repoPath, [
+    'push',
+    '--atomic',
+    `--force-with-lease=refs/heads/${newName}:`,
+    `--force-with-lease=refs/heads/${oldName}:${oldSha}`,
+    remote,
+    `refs/heads/${newName}:refs/heads/${newName}`,
+    `:refs/heads/${oldName}`,
+  ])
+}
+
+export async function setUpstreamAsync(repoPath: string, branch: string, remote = 'origin'): Promise<void> {
+  await gitAsync(repoPath, ['branch', `--set-upstream-to=${remote}/${branch}`, branch])
+}
+
 /** Non-blocking branch and file discovery for forms, autocomplete and PR diagnosis. */
 export async function listBranchesAsync(repoPath: string): Promise<string[]> {
   return (await gitAsync(repoPath, ['branch', '--format=%(refname:short)']))
@@ -1907,6 +1991,12 @@ export async function fetchSourceBranchOrThrowAsync(
     const message = err instanceof Error ? err.message : String(err)
     throw new Error(`Failed to fetch '${sourceBranch}' from '${remote}': ${message}`)
   }
+}
+
+/** Bring a branch without commits of its own to the current source branch; throws rather than merge or rewrite. */
+export async function fastForwardToSourceAsync(worktreePath: string, sourceBranch: string): Promise<void> {
+  await fetchSourceBranchOrThrowAsync(worktreePath, sourceBranch)
+  await gitAsync(worktreePath, ['merge', '--ff-only', 'FETCH_HEAD'], 60_000)
 }
 
 const missingSourceBranches = new Map<string, number>()

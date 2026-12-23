@@ -2,6 +2,7 @@ import { nanoid } from 'nanoid'
 import type { SessionContextUsage } from '../../shared/session-context-usage.js'
 import { isSlackQuestionMirror, type SlackQuestionMirror } from '../../shared/slack-question-mirror.js'
 import { parseTaskVerification, type TaskRole, type TaskVerification } from '../../shared/task-verification.js'
+import type { TicketBlock } from '../../shared/ticket-group.js'
 import {
   isWorkflowPolicy,
   LEGACY_WORKFLOW_POLICY,
@@ -118,6 +119,8 @@ export interface Workspace {
   slackTriggerText: string | null
   slackQuestionMirror: SlackQuestionMirror
   notificationPrefs: WorkspaceNotificationPrefs
+  /** Tickets to wait for before the first launch; null when the workspace may start. */
+  ticketBlock: TicketBlock | null
   engine: string
   autoLoop: boolean
   autoLoopReady: boolean
@@ -249,6 +252,7 @@ interface WorkspaceRow {
   slack_trigger_text: string | null
   slack_question_mirror?: string | null
   notification_prefs?: string | null
+  ticket_block?: string | null
   created_at: string
   updated_at: string
 }
@@ -335,6 +339,7 @@ function mapWorkspace(row: WorkspaceRow): Workspace {
     slackTriggerText: row.slack_trigger_text ?? null,
     slackQuestionMirror: isSlackQuestionMirror(row.slack_question_mirror) ? row.slack_question_mirror : 'never',
     notificationPrefs: parseNotificationPrefs(row.notification_prefs),
+    ticketBlock: row.ticket_block ? (JSON.parse(row.ticket_block) as TicketBlock) : null,
     engine: row.engine ?? 'claude-code',
     autoLoop: row.auto_loop === 1,
     autoLoopReady: row.auto_loop_ready === 1,
@@ -629,7 +634,12 @@ export function updateWorkspaceSourceBranch(id: string, sourceBranch: string): W
   return getWorkspace(id) as Workspace
 }
 
-/** Update the on-disk worktree path. Used by rename / resync-branch on owned worktrees. */
+/** Attach the pull request of the current branch, or detach the previous one with null. */
+export function updateWorkspacePrUrl(id: string, prUrl: string | null): void {
+  getDb().prepare('UPDATE workspaces SET pr_url = ? WHERE id = ?').run(prUrl, id)
+}
+
+/** Update the on-disk worktree path. Used by rename / resync-branch / move on owned worktrees. */
 export function updateWorktreePath(id: string, newPath: string): Workspace {
   const db = getDb()
   const now = new Date().toISOString()
@@ -1102,6 +1112,24 @@ export function setWorkspaceNotificationPrefs(
   const workspace = getWorkspace(id) as Workspace
   const changed = JSON.stringify(workspace.notificationPrefs) !== JSON.stringify(before.notificationPrefs)
   return { workspace, changed }
+}
+
+/** Leaves `updated_at` alone, like the notification preferences. */
+export function setWorkspaceTicketBlock(id: string, block: TicketBlock | null): void {
+  getDb()
+    .prepare('UPDATE workspaces SET ticket_block = ? WHERE id = ?')
+    .run(block && JSON.stringify(block), id)
+}
+
+/** Workspaces still waiting for a ticket, archived ones left out. */
+export function listTicketBlockedWorkspaces(): Array<Workspace & { ticketBlock: TicketBlock }> {
+  const rows = getDb()
+    .prepare('SELECT id FROM workspaces WHERE ticket_block IS NOT NULL AND archived_at IS NULL ORDER BY created_at')
+    .all() as { id: string }[]
+  return rows.flatMap(({ id }) => {
+    const workspace = getWorkspace(id)
+    return workspace?.ticketBlock ? [{ ...workspace, ticketBlock: workspace.ticketBlock }] : []
+  })
 }
 
 /** Flip the `auto_loop_ready` flag for a workspace. Used by the grooming MCP tool + the "Force ready" override. */

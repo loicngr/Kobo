@@ -776,6 +776,23 @@ Stop the currently running agent session on a workspace, like the Stop action in
 
 ---
 
+#### Branch and worktree tools
+
+They call the same routes as the Git panel, with the same refusals. Agents launched by Kōbō get them, except
+`reconcile_workspace_checkout`, only when **Allow agents to manage workspaces** is on. All require `workspace_id`, a writable
+launch, or an external credential granting the tool and the workspace.
+
+| Tool | Arguments | Effect |
+|---|---|---|
+| `switch_workspace_branch` | `branch`, `create?`, `source_branch?` | Checks out the branch, then attaches its open pull request (`pullRequest`, `null` when there is none). |
+| `rename_workspace_branch` | `new_name`, `rename_remote?` | Renames locally and, on request, on origin. |
+| `move_workspace_worktree` | `path` | Moves the folder on the Kōbō server. |
+| `reconcile_workspace_checkout` | `mode`: `adopt` or `restore` | Follows the branch and folder git really uses, or checks the recorded branch out again. |
+| `change_workspace_source_branch` | `source_branch` | Moves the workspace's own commits onto another source branch. |
+
+An agent cannot switch or move its own workspace, because the agent must be stopped first. It can run
+`git switch` itself, then call `reconcile_workspace_checkout` with `mode: "adopt"`.
+
 ## Persistent memory tools
 
 The same six memory tools are available on a workspace-bound agent server and on the global external MCP server: `list_memory_scopes`, `list_memories`, `read_memory`, `search_memories`, `list_memory_operations`, and `remember`. They call Kōbō's shared memory service; HTTP and stdio clients see the same stored scopes and entries. External calls do not create or resume a workspace, agent session, or native engine conversation.

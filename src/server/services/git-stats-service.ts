@@ -16,6 +16,8 @@ export interface GitStatsResult {
   prState: 'OPEN' | 'CLOSED' | 'MERGED' | null
   unpushedCount: number
   workingTree: { staged: number; modified: number; untracked: number }
+  /** Branch really checked out in the worktree, null when HEAD is detached. May differ from the recorded one. */
+  currentBranch: string | null
   /** Git operation left in flight on the worktree (conflict or paused
    *  rebase). Lets the client disable push while the branch ref cannot move. */
   ongoingOperation: 'merge' | 'rebase' | 'cherry-pick' | null
@@ -46,14 +48,16 @@ export async function computeGitStats(
 ): Promise<GitStatsResult> {
   const { worktreePath, sourceBranch, workingBranch, projectPath } = workspace
   const forgeProvider = getForgeProvider(resolveForge(projectPath))
-  const [commitCount, behindCount, diffStats, unpushedCount, workingTree, availability] = await Promise.all([
-    gitOps.getCommitCountAsync(worktreePath, sourceBranch, workingBranch),
-    gitOps.getCommitsBehindAsync(worktreePath, sourceBranch, workingBranch),
-    gitOps.getStructuredDiffStatsBetweenAsync(worktreePath, sourceBranch, workingBranch),
-    gitOps.getUnpushedCountAsync(worktreePath, workingBranch),
-    gitOps.getWorkingTreeStatusAsync(worktreePath),
-    forgeProvider.isAvailable(worktreePath),
-  ])
+  const [commitCount, behindCount, diffStats, unpushedCount, workingTree, currentBranch, availability] =
+    await Promise.all([
+      gitOps.getCommitCountAsync(worktreePath, sourceBranch, workingBranch),
+      gitOps.getCommitsBehindAsync(worktreePath, sourceBranch, workingBranch),
+      gitOps.getStructuredDiffStatsBetweenAsync(worktreePath, sourceBranch, workingBranch),
+      gitOps.getUnpushedCountAsync(worktreePath, workingBranch),
+      gitOps.getWorkingTreeStatusAsync(worktreePath),
+      gitOps.getCheckedOutBranchAsync(worktreePath),
+      forgeProvider.isAvailable(worktreePath),
+    ])
   return {
     commitCount,
     behindCount,
@@ -64,6 +68,7 @@ export async function computeGitStats(
     prState: prSnapshot?.state ?? null,
     unpushedCount,
     workingTree,
+    currentBranch,
     // Sync and local (a few stat calls); not worth a slot in the Promise.all.
     ongoingOperation: gitOps.getOngoingGitOperation(worktreePath),
     forge: { id: forgeProvider.id, capabilities: forgeProvider.capabilities, availability },

@@ -15,6 +15,7 @@ export interface BuildClaudeOptionsInput {
   agentPermissionMode: AgentPermissionMode
   readOnly?: boolean
   autoLoop?: boolean
+  autoCompactWindow?: number
   resumeFromEngineSessionId?: string
   workingDir: string
   mcpServers?: Options['mcpServers']
@@ -89,6 +90,9 @@ export function buildClaudeOptions(input: BuildClaudeOptionsInput): BuildClaudeO
   if (input.mcpServers && Object.keys(input.mcpServers).length > 0) {
     options.mcpServers = input.mcpServers
   }
+  // Overrides the user's own settings files, where compaction may also be turned off.
+  if (input.autoCompactWindow)
+    options.settings = { autoCompactWindow: input.autoCompactWindow, autoCompactEnabled: true }
   if (input.resumeFromEngineSessionId) options.resume = input.resumeFromEngineSessionId
   if (input.hooks) options.hooks = input.hooks
   if (input.canUseTool) options.canUseTool = input.canUseTool

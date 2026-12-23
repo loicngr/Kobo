@@ -196,8 +196,27 @@
       />
     </div>
 
+    <div v-if="ticketBlock" class="wp-pending-prompt-banner row items-center q-px-md q-py-sm">
+      <q-icon name="hourglass_empty" size="16px" color="amber-5" class="q-mr-sm" aria-hidden="true" />
+      <span class="text-caption text-kobo-1">
+        {{ waitsFor ? $t('ticketGroup.blockedBanner', { tickets: waitsFor }) : $t('ticketGroup.releasingBanner') }}
+      </span>
+      <q-space />
+      <q-btn
+        unelevated
+        dense
+        size="sm"
+        no-caps
+        color="primary"
+        icon="play_arrow"
+        :label="$t('ticketGroup.startAnyway')"
+        :loading="starting"
+        :disable="starting"
+        @click="handleStart"
+      />
+    </div>
     <div
-      v-if="hasPendingInitialPrompt"
+      v-else-if="hasPendingInitialPrompt"
       class="wp-pending-prompt-banner row items-center q-px-md q-py-sm"
     >
       <q-icon name="warning" size="16px" color="amber-5" class="q-mr-sm" />
@@ -396,6 +415,7 @@ import WorkspaceSlackChannel from 'src/components/WorkspaceSlackChannel.vue'
 import WorkspaceToolbarSelectors from 'src/components/WorkspaceToolbarSelectors.vue'
 import WorkspaceWhipControl from 'src/components/WorkspaceWhipControl.vue'
 import WorktreeKeptAiNotice from 'src/components/WorktreeKeptAiNotice.vue'
+import { pendingTickets } from '../../../shared/ticket-group'
 
 const $q = useQuasar()
 const { isMobile } = useIsMobile()
@@ -585,6 +605,12 @@ function runCommand(command: PaletteEntry): void {
   command.run()
 }
 
+// Set while the workspace waits for the pull requests of other tickets.
+const ticketBlock = computed(() =>
+  store.selectedWorkspace?.archivedAt ? null : (store.selectedWorkspace?.ticketBlock ?? null),
+)
+const waitsFor = computed(() => pendingTickets(ticketBlock.value))
+
 // True when the workspace has a brainstorm prompt waiting to be replayed —
 // happens when the setup script crashed at creation time and the agent
 // never received the original instructions. Surfacing the banner gives the
@@ -671,7 +697,8 @@ async function handleStart() {
   starting.value = true
   try {
     await waitForPendingWorkspaceUpdates()
-    await store.startWorkspace(store.selectedWorkspaceId)
+    if (ticketBlock.value) await store.startBlockedWorkspace(store.selectedWorkspaceId)
+    else await store.startWorkspace(store.selectedWorkspaceId)
   } catch (e) {
     const msg = e instanceof Error ? e.message : t('workspacePage.startFailed')
     $q.notify({ type: 'negative', message: msg, position: 'top', timeout: 0 })

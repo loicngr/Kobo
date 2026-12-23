@@ -98,6 +98,10 @@ export async function deliverWorkspaceMessage(
       throw new Error(
         'This workspace is waiting for a free agent slot to begin its mission. Send the message once its agent has started, or start it now from Kōbō.',
       )
+    if (!reviewTarget && workspace.ticketBlock)
+      throw new Error(
+        'This workspace waits for another ticket before it begins its mission. Send the message once its agent has started, or start it now from Kōbō.',
+      )
     const sourceConfiguration = reviewTarget
       ? null
       : getParallelReviewSourceConfiguration(

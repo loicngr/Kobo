@@ -62,17 +62,20 @@ app.post('/extract', async (c) => {
 // POST /api/notion/ticket-group - list the relations of a ticket group page and the tickets of the selected ones
 app.post('/ticket-group', async (c) => {
   try {
-    const { notionEnabled, notionGroupTicketProperties } = getGlobalSettings()
+    const { notionEnabled, notionGroupTicketProperties, notionBlockedByProperties } = getGlobalSettings()
     if (!notionEnabled) return c.json({ error: 'Notion integration is disabled in Settings' }, 403)
-    const body = await c.req.json<{ url?: unknown; properties?: unknown }>().catch(() => null)
+    const body = await c.req.json<{ url?: unknown; properties?: unknown; blockedBy?: unknown }>().catch(() => null)
     if (typeof body?.url !== 'string' || !body.url) return c.json({ error: 'Missing required field: url' }, 400)
-    if (
-      body.properties !== undefined &&
-      (!Array.isArray(body.properties) || body.properties.some((name) => typeof name !== 'string'))
-    )
-      return c.json({ error: 'properties must be an array of strings' }, 400)
+    const isNames = (value: unknown) =>
+      value === undefined || (Array.isArray(value) && value.every((name) => typeof name === 'string'))
+    if (!isNames(body.properties)) return c.json({ error: 'properties must be an array of strings' }, 400)
+    if (!isNames(body.blockedBy)) return c.json({ error: 'blockedBy must be an array of strings' }, 400)
     return c.json(
-      await extractNotionTicketGroup(body.url, (body.properties as string[]) ?? notionGroupTicketProperties),
+      await extractNotionTicketGroup(
+        body.url,
+        (body.properties as string[]) ?? notionGroupTicketProperties,
+        (body.blockedBy as string[]) ?? notionBlockedByProperties,
+      ),
     )
   } catch (err) {
     return c.json({ error: err instanceof Error ? err.message : String(err) }, 500)

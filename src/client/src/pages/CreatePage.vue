@@ -971,7 +971,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import type { AutoLoopReviewConfiguration } from '../../../shared/auto-loop-review'
-import type { GroupTicketInput } from '../../../shared/ticket-group'
+import { findTicketLoop, type GroupTicketInput, ticketLabel } from '../../../shared/ticket-group'
 import { WORKFLOW_ACTIONS, type WorkflowPolicy } from '../../../shared/workflow-policy'
 
 /**
@@ -2392,6 +2392,11 @@ function validate(): { field: CreateField; message: string } | null {
   }
   if (groupActive.value && groupTickets.value.length === 0) {
     return { field: 'notionUrl', message: t('ticketGroup.noTickets') }
+  }
+  const ticketLoop = groupActive.value ? findTicketLoop(groupTickets.value) : null
+  if (ticketLoop) {
+    const tickets = ticketLoop.map((ticket) => ticketLabel(ticket.title)).join(' → ')
+    return { field: 'notionUrl', message: t('ticketGroup.loop', { tickets }) }
   }
   if (useSentry.value && !isValidSentryUrl.value) {
     return { field: 'sentryUrl', message: t('createPage.sentryValidation') }

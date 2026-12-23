@@ -407,3 +407,27 @@ describe('WorkspaceCard.vue', () => {
     expect(mountCard({ showProjectChip: true }).find('.q-chip').exists()).toBe(true)
   })
 })
+
+it('names the tickets a workspace still waits for, whatever its group in the drawer', () => {
+  setActivePinia(createPinia())
+  const ticketBlock = {
+    tickets: [
+      { url: 'u1', title: 'TK-1 | First', merged: true },
+      { url: 'u2', title: 'TK-2 | Second', merged: false },
+    ],
+    effort: null,
+    runSetup: true,
+  }
+  const wrapper = mount(WorkspaceCard, {
+    props: {
+      workspace: makeWorkspace({ ticketBlock }),
+      variant: 'idle',
+      selected: false,
+      showProjectChip: false,
+      borderColor: 'grey',
+    },
+    global: { plugins: [i18n], stubs, provide: { _q_: { platform: { has: { touch: false } } } } },
+  })
+  expect(wrapper.text()).toContain('Waits for TK-2')
+  expect(wrapper.text()).not.toContain('TK-1')
+})

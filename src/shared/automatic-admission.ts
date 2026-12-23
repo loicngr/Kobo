@@ -10,6 +10,7 @@ export type AutomaticAdmissionReason =
   | 'compacting'
   | 'quota'
   | 'blocked'
+  | 'ticket'
   | 'capacity'
 export interface AutomaticAdmissionStatus {
   allowed: boolean

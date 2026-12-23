@@ -53,8 +53,8 @@ Plan and read-only review launches cannot invoke mutating managed tools even if 
 provider approves a tool. Launch capabilities are revoked when stopping begins.
 Operational progress and narrowly scoped review/handoff reports retain their own
 capabilities. The global `agentWorkspaceLifecycleEnabled` switch (off by default)
-additionally withholds workspace create, delete, archive, unarchive, purge and
-restore from the managed MCP given to agents Kōbō launches, in every permission
+additionally withholds workspace create, delete, archive, unarchive, purge,
+restore and branch or folder changes from the managed MCP given to agents Kōbō launches, in every permission
 mode. It does not cover external MCP credentials: an agent also loads the MCP
 servers declared in the operator's own engine configuration (for Claude Code the
 user, project and local settings; Codex and Mistral Vibe run under the same OS

@@ -1,6 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
-import { beforeEach, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createI18n } from 'vue-i18n'
 import en from '../i18n/en'
 
@@ -20,8 +20,10 @@ const group = (tickets: object[], selected: string[] = []) => ({
     { name: 'Ticket', count: 2, more: false },
     { name: 'TicketV2', count: 25, more: true },
   ],
-  tickets,
+  tickets: tickets.map((ticket) => ({ blockedBy: [], ...ticket })),
   unreadable: 0,
+  ticketRelations: ['Blocks', 'Blocked by'],
+  blockedBySelected: [] as string[],
 })
 
 function mountPicker() {
@@ -89,7 +91,10 @@ it('saves the selection without dropping names that belong to other groups', asy
     .findAll('button')
     .find((button) => button.text().includes('by default'))
     ?.trigger('click')
-  expect(save).toHaveBeenCalledWith({ notionGroupTicketProperties: ['Project tasks', 'TicketV2'] })
+  expect(save).toHaveBeenCalledWith({
+    notionGroupTicketProperties: ['Project tasks', 'TicketV2'],
+    notionBlockedByProperties: [],
+  })
 })
 
 it('shows the reason when the group cannot be read', async () => {
@@ -98,4 +103,71 @@ it('shows the reason when the group cannot be read', async () => {
   await flushPromises()
   expect(wrapper.get('[role="alert"]').text()).toContain('not shared')
   expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual([[]])
+})
+
+describe('order between tickets', () => {
+  const first = { url: 'u1', title: 'TK-1 | First', status: 'To do', done: false }
+  const second = {
+    url: 'u2',
+    title: 'TK-2 | Second',
+    status: 'To do',
+    done: false,
+    blockedBy: [first, { url: 'u9', title: 'TK-9 | Elsewhere' }],
+  }
+  const ordered = { ...group([first, second], ['Ticket']), blockedBySelected: ['Blocked by'] }
+
+  it('shows who waits for whom, points out blockers that are not launched, and passes the order on', async () => {
+    apiFetch.mockResolvedValue(ordered)
+    const wrapper = mountPicker()
+    await flushPromises()
+    expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toEqual([
+      { url: 'u1', title: first.title },
+      { url: 'u2', title: second.title, blockedBy: second.blockedBy },
+    ])
+    await wrapper.setProps({ modelValue: wrapper.emitted('update:modelValue')!.at(-1)![0] as never })
+    expect(wrapper.text()).toContain('Waits for TK-1, TK-9')
+    expect(wrapper.text()).toContain('Not in this launch: TK-9.')
+  })
+
+  it('asks which property to use, keeps the ticked tickets and remembers the choice', async () => {
+    const settings = useSettingsStore()
+    settings.global.notionGroupTicketProperties = ['Ticket']
+    settings.global.notionBlockedByProperties = ['Depends on']
+    const save = vi.spyOn(settings, 'updateGlobal').mockResolvedValue()
+    apiFetch.mockResolvedValueOnce(group([first, second], ['Ticket'])).mockResolvedValueOnce(ordered)
+    const wrapper = mountPicker()
+    await flushPromises()
+    await wrapper.setProps({ modelValue: [{ url: 'u2', title: second.title }] })
+    const select = wrapper.findAllComponents({ name: 'QSelect' })[1]
+    expect(select?.props('options')).toEqual(['Blocks', 'Blocked by'])
+    select?.vm.$emit('update:modelValue', ['Blocked by'])
+    await flushPromises()
+    expect(apiFetch.mock.calls[1]?.[1].body).toEqual({
+      url: 'https://notion.so/group',
+      properties: ['Ticket'],
+      blockedBy: ['Blocked by'],
+    })
+    expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toMatchObject([{ url: 'u2' }])
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text().includes('by default'))
+      ?.trigger('click')
+    expect(save).toHaveBeenCalledWith({
+      notionGroupTicketProperties: ['Ticket'],
+      notionBlockedByProperties: ['Depends on', 'Blocked by'],
+    })
+  })
+
+  it('names the tickets that block each other', async () => {
+    apiFetch.mockResolvedValue(ordered)
+    const wrapper = mountPicker()
+    await flushPromises()
+    await wrapper.setProps({
+      modelValue: [
+        { ...first, blockedBy: [second] },
+        { ...second, blockedBy: [first] },
+      ],
+    })
+    expect(wrapper.get('[role="alert"]').text()).toContain('TK-1 → TK-2 → TK-1')
+  })
 })

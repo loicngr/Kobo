@@ -1044,6 +1044,18 @@ export default {
     'El maestro inicia su misión de inmediato. Cada subworkspace empieza en cuanto queda una plaza de agente libre («Agentes automáticos simultáneos» en los ajustes).',
   'ticketGroup.waitHint':
     'Cada agente lee su prompt inicial, luego se detiene y espera tu mensaje. Auto-loop no está disponible en este modo.',
+  'ticketGroup.blockedBy': 'Propiedad con los tickets que hay que esperar',
+  'ticketGroup.blockedByHint':
+    'Por ejemplo «Bloqueado por». La propiedad inversa («Bloquea») invertiría el orden: comprueba la lista de abajo. Déjala vacía para iniciar todos los tickets a la vez.',
+  'ticketGroup.waitsFor': 'Espera a {tickets}',
+  'ticketGroup.outsideBlockers':
+    'Fuera de este lanzamiento: {tickets}. Los tickets que los esperan se inician cuando se fusiona su pull request, si Kōbō tiene un workspace para ellos; si no, inícialos tú.',
+  'ticketGroup.loop': 'Estos tickets se bloquean entre sí: {tickets}. Desmarca uno o corrige el orden en Notion.',
+  'ticketGroup.blockedBanner':
+    'A la espera de que se fusione la pull request de {tickets}. Después, el agente empieza solo con el código actualizado.',
+  'ticketGroup.releasingBanner': 'Los tickets esperados están fusionados. Kōbō está preparando este workspace.',
+  'ticketGroup.startAnyway': 'Iniciar de todos modos',
+  'ticketGroup.blockerClosed': 'La pull request de {ticket} se cerró sin fusionarse. «{name}» sigue esperando.',
   'ticketGroup.noTickets': 'Selecciona al menos un ticket del grupo',
   'ticketGroup.submit': 'Lanzar el grupo ({count} workspaces)',
   'ticketGroup.created':
@@ -1835,10 +1847,55 @@ export default {
   'git.branchPulled': 'Rama actualizada',
   'git.pullFailed': 'Error al hacer pull',
   'git.renameBranch': 'Renombrar rama',
-  'git.renameBranchPrompt': 'Renombrar `{branch}` a:',
+  'checkout.switch.title': 'Cambiar de rama',
+  'checkout.switch.intro': 'Pasa la carpeta de este workspace a otra rama. Su PR abierta se vincula automáticamente.',
+  'checkout.switch.submit': 'Cambiar',
+  'checkout.switch.done': 'Ahora en `{branch}`',
+  'checkout.switch.donePr': 'Ahora en `{branch}`, vinculado a la PR #{n}',
+  'checkout.rename.title': 'Renombrar la rama',
+  'checkout.rename.intro': 'La carpeta también se renombra cuando sigue el nombre de la rama.',
+  'checkout.rename.submit': 'Renombrar',
+  'checkout.move.title': 'Mover el worktree',
+  'checkout.move.intro':
+    'Mueve la carpeta con sus archivos sin commit. Las conversaciones se conservan y se cierra el terminal del workspace.',
+  'checkout.move.submit': 'Mover',
+  'checkout.move.done': 'Worktree movido a {path}',
+  'checkout.create': 'Crear una rama nueva',
+  'checkout.branch': 'Rama',
+  'checkout.newBranch': 'Nombre de la nueva rama',
+  'checkout.sourceHint': 'Registra la rama de origen sin hacer rebase de esta',
+  'checkout.sourceHintCreate': 'La nueva rama parte de aquí',
+  'checkout.renameRemote': 'Renombrarla también en origin',
+  'checkout.path': 'Nueva ruta',
+  'checkout.pathHint': 'Absoluta, que empiece por ~, o relativa al proyecto. No debe existir todavía.',
+  'checkout.branchesFailed': 'No se pudieron cargar las ramas',
+  'checkout.reconciled': 'El worktree y el workspace están sincronizados',
+  'checkout.findFolder': 'Encontrar la carpeta movida',
+  'checkout.mismatch': 'El worktree está en `{actual}`',
+  'checkout.detached': 'El worktree no está en ninguna rama',
+  'checkout.adopt': 'Usar {branch}',
+  'checkout.restore': 'Volver a {branch}',
+  'checkout.error.agent_running': 'Detén primero el agente',
+  'checkout.error.dev_server_running': 'Detén primero el servidor de desarrollo',
+  'checkout.error.dirty_worktree': 'Haz primero commit o stash de tus cambios',
+  'checkout.error.operation_in_progress': 'Termina o cancela primero la operación Git en curso',
+  'checkout.error.detached_commits':
+    'El worktree tiene commits que no pertenecen a ninguna rama. Crea primero una rama allí o se perderían.',
+  'checkout.error.detached_head': 'El worktree no está en ninguna rama',
+  'checkout.error.branch_exists': 'Esta rama ya existe (local o en origin)',
+  'checkout.error.branch_not_found': 'Esta rama no existe',
+  'checkout.conversationReset':
+    '{name}: Vibe no pudo mover su conversación a la nueva carpeta. El próximo mensaje inicia una nueva.',
+  'checkout.error.open_pull_request':
+    'Hay una PR abierta desde o hacia esta rama: renombrarla la cerraría o la desvincularía. Fusiónala o ciérrala primero.',
+  'checkout.error.pull_request_unknown':
+    'La CLI de la forja no está disponible: no se pueden comprobar las PR abiertas y renombrar en origin podría cerrar una.',
+  'checkout.error.folder_not_found':
+    'Git no conoce otra carpeta para esta rama. Si la moviste a mano, ejecuta `git worktree repair <nueva ruta>` en el proyecto y reinténtalo.',
+  'checkout.error.remote_ahead': 'origin tiene commits que no tienes en local. Haz primero un pull.',
+  'checkout.error.path_exists': 'Esta ruta ya existe',
+  'checkout.error.same_as_source': 'Es la rama de origen del workspace',
   'git.renameBranchSuccess': 'Rama renombrada a `{branch}`',
-  'git.renameBranchFailed': 'Error al renombrar la rama',
-  'git.renameBranchExists': 'La rama `{branch}` ya existe localmente o en origin',
   'git.diff': 'Cambios',
   'git.diffReview': 'Cambios',
   'git.diffReviewTooltip': 'Abre el visor de diff en modo Review — comentarios en línea + envío por lotes al agente',
@@ -2356,7 +2413,7 @@ export default {
     'Al llamar a ExitPlanMode, pasar al modo interactivo con las solicitudes de permiso habituales. Desactivado: rechazar la salida. Las revisiones de solo lectura siguen protegidas. Los cambios guardados se aplican a la siguiente llamada.',
   'settings.agentWorkspaceLifecycle': 'Permitir que los agentes gestionen workspaces',
   'settings.agentWorkspaceLifecycleHint':
-    'Activado: los agentes lanzados por Kōbō pueden crear, eliminar, archivar, desarchivar, purgar o restaurar workspaces mediante el MCP gestionado, en cualquier modo de permisos. Desactivado por defecto. Los clientes MCP externos no se ven afectados. Desactivarlo se aplica en la siguiente llamada de herramienta; activarlo, en el siguiente lanzamiento o reanudación de un agente. No cubre los servidores MCP externos configurados en esta máquina.',
+    'Activado: los agentes lanzados por Kōbō pueden crear, eliminar, archivar, desarchivar, purgar o restaurar workspaces, o cambiar su rama o su carpeta, mediante el MCP gestionado, en cualquier modo de permisos. Desactivado por defecto. Los clientes MCP externos no se ven afectados. Desactivarlo se aplica en la siguiente llamada de herramienta; activarlo, en el siguiente lanzamiento o reanudación de un agente. No cubre los servidores MCP externos configurados en esta máquina.',
   'settings.showProgressBars': 'Mostrar barras de progreso',
   'settings.showProgressBarsHint':
     'Activado de forma predeterminada. Ocultar las barras no cierra las actividades ni detiene su seguimiento. Los cambios se aplican al guardar.',
@@ -2372,6 +2429,11 @@ export default {
   'tours.settings.agentWatchdog.title': 'Watchdogs de inactividad',
   'tours.settings.agentWatchdog.description':
     'Deja esta opción desactivada para permitir esperas largas sin actividad visible. Actívala para cerrar automáticamente sesiones bloqueadas. Se aplica al iniciar o reanudar el agente.',
+  'settings.claudeAutoCompactWindow': 'Compactación automática',
+  'settings.claudeAutoCompactWindowHint':
+    'Tamaño del contexto a partir del cual Claude resume la conversación. Empieza unos 33 000 tokens antes. Un tamaño menor compacta más a menudo. Sustituye el valor de ~/.claude/settings.json y se aplica en el próximo inicio o reanudación del agente.',
+  'settings.claudeAutoCompactWindowDefault': 'Valor predeterminado de Claude',
+  'settings.claudeAutoCompactWindowTokens': '{count} tokens',
   'settings.executionLimitsSection': 'Límites de ejecución',
   'settings.maxConcurrentAgents': 'Agentes automáticos simultáneos',
   'settings.maxConcurrentAgentsHint':
@@ -2715,6 +2777,7 @@ export default {
   'schedule.admission.compacting': 'Compactación del contexto en curso.',
   'schedule.admission.quota': 'Esperando la recuperación de la cuota.',
   'schedule.admission.blocked': 'Bucle bloqueado; resuelve la causa indicada.',
+  'schedule.admission.ticket': 'Este workspace espera a otro ticket.',
   'schedule.admission.capacity': 'Límite de concurrencia alcanzado: {running}/{limit} sesiones.',
   'schedule.panelTitle': 'Automatización',
   'schedule.panelDescription': 'Despertar este workspace más tarde o ejecutar instrucciones según una programación.',

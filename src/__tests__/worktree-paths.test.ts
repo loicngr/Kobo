@@ -126,9 +126,9 @@ describe('worktree path helpers', () => {
     ).toBe(path.win32.join('D:\\kobo\\worktrees', 'feature/new-name'))
   })
 
-  it('falls back to the default root when the current path no longer matches the branch', () => {
-    expect(resolveSiblingWorkspaceWorktreePath('/repo', '/tmp/already-renamed', 'feature/old', 'feature/new')).toBe(
-      path.resolve('/repo', '.worktrees', 'feature/new'),
+  it('keeps a folder that does not follow the branch name', () => {
+    expect(resolveSiblingWorkspaceWorktreePath('/repo', '/tmp/chosen', 'feature/old', 'feature/new')).toBe(
+      '/tmp/chosen',
     )
   })
 

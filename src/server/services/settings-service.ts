@@ -325,6 +325,8 @@ export interface GlobalSettings {
   autoLoopMaxRetries: number
   /** Opt-in agent inactivity watchdogs, captured at each launch/resume. */
   agentWatchdogEnabled: boolean
+  /** Tokens at which Claude Code measures its context as full; 0 leaves the decision to Claude. */
+  claudeAutoCompactWindow: number
   forceImmediateMessages: boolean
   autoExitPlanMode?: boolean
   /** Lets managed agents call the workspace lifecycle MCP tools (create, delete, archive, purge...). Off by default. */
@@ -434,6 +436,8 @@ export interface GlobalSettings {
   notionAssigneeProperty: string
   /** Relation properties of a ticket group page that hold its tickets. */
   notionGroupTicketProperties: string[]
+  /** Relations of a ticket page listing the tickets it waits for. */
+  notionBlockedByProperties: string[]
   notionUserId: string
   /**
    * Default permission mode per engine, applied at workspace creation when the
@@ -1493,7 +1497,26 @@ const settingsMigrations: SettingsMigration[] = [
       global.notionGroupTicketProperties = normalizePropertyNames(global.notionGroupTicketProperties)
     },
   },
+  {
+    version: 82,
+    name: 'claude-auto-compact-window',
+    migrate: ({ global }) => {
+      if (!isClaudeAutoCompactWindow(global.claudeAutoCompactWindow)) global.claudeAutoCompactWindow = 0
+    },
+  },
+  {
+    version: 83,
+    name: 'notion-blocked-by-properties',
+    migrate: ({ global }) => {
+      global.notionBlockedByProperties = normalizePropertyNames(global.notionBlockedByProperties)
+    },
+  },
 ]
+
+/** Claude silently ignores a window below 100000 tokens. */
+function isClaudeAutoCompactWindow(value: unknown): value is number {
+  return Number.isInteger(value) && (value === 0 || ((value as number) >= 100_000 && (value as number) <= 1_000_000))
+}
 
 /** Trimmed, unique, non-empty names; anything malformed is dropped. */
 function normalizePropertyNames(value: unknown): string[] {
@@ -1621,6 +1644,7 @@ function defaultSettings(): Settings {
       cascadeOnPrMerged: true,
       autoLoopMaxRetries: 5,
       agentWatchdogEnabled: false,
+      claudeAutoCompactWindow: 0,
       forceImmediateMessages: false,
       autoExitPlanMode: false,
       agentWorkspaceLifecycleEnabled: false,
@@ -1684,6 +1708,7 @@ function defaultSettings(): Settings {
       notionInProgressStatus: '',
       notionAssigneeProperty: '',
       notionGroupTicketProperties: [],
+      notionBlockedByProperties: [],
       notionUserId: '',
       defaultPermissionModeByEngine: { 'claude-code': 'plan', codex: 'plan', 'mistral-vibe': 'interactive' },
       notionMcpKey: '',
@@ -1802,6 +1827,7 @@ export function runSettingsMigrations(raw: Record<string, unknown>): Settings {
   current.global.slackAllowedUserIds = normalizeSlackIds(current.global.slackAllowedUserIds)
   current.global.slackCardBotIds = normalizeSlackIds(current.global.slackCardBotIds, SLACK_BOT_ID)
   current.global.notionGroupTicketProperties = normalizePropertyNames(current.global.notionGroupTicketProperties)
+  current.global.notionBlockedByProperties = normalizePropertyNames(current.global.notionBlockedByProperties)
   current.global.memoryLimits = resolveMemoryLimits(current.global.memoryLimits)
   if (typeof current.global.forceImmediateMessages !== 'boolean') current.global.forceImmediateMessages = false
   if (typeof current.global.showProgressBars !== 'boolean') current.global.showProgressBars = true
@@ -1814,6 +1840,7 @@ export function runSettingsMigrations(raw: Record<string, unknown>): Settings {
     current.global.maxRunningDevServers = 0
   if (typeof current.global.shutdownScript !== 'string') current.global.shutdownScript = ''
   if (typeof current.global.agentWatchdogEnabled !== 'boolean') current.global.agentWatchdogEnabled = false
+  if (!isClaudeAutoCompactWindow(current.global.claudeAutoCompactWindow)) current.global.claudeAutoCompactWindow = 0
   for (const project of current.projects as Array<Record<string, unknown>>) {
     if (typeof project.shutdownScript !== 'string') project.shutdownScript = ''
     if (!isWorkflowPolicy(project.workflowPolicy)) project.workflowPolicy = {}
@@ -2265,6 +2292,8 @@ export function updateGlobalSettings(input: Partial<GlobalSettings>): GlobalSett
     data.slackAllowedUserIds = parseSlackIds(data.slackAllowedUserIds, SLACK_MEMBER_ID, 'member')
   if ('notionGroupTicketProperties' in data)
     data.notionGroupTicketProperties = normalizePropertyNames(data.notionGroupTicketProperties)
+  if ('notionBlockedByProperties' in data)
+    data.notionBlockedByProperties = normalizePropertyNames(data.notionBlockedByProperties)
   if ('slackCardBotIds' in data) data.slackCardBotIds = parseSlackIds(data.slackCardBotIds, SLACK_BOT_ID, 'bot')
   if ('agentWorkspaceLifecycleEnabled' in data && typeof data.agentWorkspaceLifecycleEnabled !== 'boolean') {
     delete (data as Record<string, unknown>).agentWorkspaceLifecycleEnabled
@@ -2276,6 +2305,9 @@ export function updateGlobalSettings(input: Partial<GlobalSettings>): GlobalSett
     delete (data as Record<string, unknown>).showProgressBars
   }
   if ('sprintsEnabled' in data && typeof data.sprintsEnabled !== 'boolean') delete data.sprintsEnabled
+  if ('claudeAutoCompactWindow' in data && !isClaudeAutoCompactWindow(data.claudeAutoCompactWindow)) {
+    delete (data as Record<string, unknown>).claudeAutoCompactWindow
+  }
   if ('agentWatchdogEnabled' in data && typeof data.agentWatchdogEnabled !== 'boolean') {
     delete (data as Record<string, unknown>).agentWatchdogEnabled
   }
@@ -2345,6 +2377,7 @@ export function updateGlobalSettings(input: Partial<GlobalSettings>): GlobalSett
     'cascadeOnPrMerged',
     'autoLoopMaxRetries',
     'agentWatchdogEnabled',
+    'claudeAutoCompactWindow',
     'forceImmediateMessages',
     'autoExitPlanMode',
     'agentWorkspaceLifecycleEnabled',
@@ -2403,6 +2436,7 @@ export function updateGlobalSettings(input: Partial<GlobalSettings>): GlobalSett
     'notionInProgressStatus',
     'notionAssigneeProperty',
     'notionGroupTicketProperties',
+    'notionBlockedByProperties',
     'notionUserId',
     'defaultPermissionModeByEngine',
     'notionMcpKey',

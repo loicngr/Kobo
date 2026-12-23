@@ -21,6 +21,7 @@ const branch = {
   description:
     'Current exact working branch name, from get_workspace. Required for every deletion, like the UI confirmation.',
 }
+const gitBranch = { type: 'string', minLength: 1, maxLength: 1024 }
 
 export const SET_WORKSPACE_LLM_TOOL: Tool = {
   name: 'set_workspace_llm',
@@ -174,6 +175,78 @@ export const WORKSPACE_LIFECYCLE_TOOLS: Tool[] = [
   },
   SET_WORKSPACE_STATUS_TOOL,
   SET_WORKSPACE_LLM_TOOL,
+  {
+    name: 'switch_workspace_branch',
+    description:
+      "Check out another branch in a workspace's worktree and make it the working branch. Omit create for a branch that exists locally or on origin; set create=true to start a new branch from the source branch. source_branch also changes the source branch of the workspace, for example after its work was merged into another workspace's branch; it does not rebase an existing branch (use change_workspace_source_branch for that). Kōbō then looks for the open pull request of the branch and attaches it: pullRequest is null when there is none, and an attached pull request imposes its own base as source branch. The folder does not move. Refused while the agent or development server runs, with uncommitted changes, during a rebase or merge, and when another worktree holds the branch. An agent cannot switch its own running workspace this way: use git switch, then reconcile_workspace_checkout.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workspace_id: workspaceId,
+        branch: { ...gitBranch, description: 'Branch to check out, without origin/.' },
+        create: { type: 'boolean', default: false },
+        source_branch: {
+          ...gitBranch,
+          description: 'New source branch, without origin/. Omit to keep the current one.',
+        },
+      },
+      required: ['workspace_id', 'branch'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+  },
+  {
+    name: 'rename_workspace_branch',
+    description:
+      'Rename the working branch of a workspace locally, and its folder when the folder follows the branch name. rename_remote=true also renames it on origin: the new name is pushed and the old one deleted in a single all-or-nothing push. Workspaces built on the branch follow its new name. Refused while a pull request is open from the branch, because it is found by branch name and would be closed or detached; a remote rename is also refused while one targets the branch, and when origin has commits missing locally. Refused while the development server runs.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workspace_id: workspaceId,
+        new_name: gitBranch,
+        rename_remote: { type: 'boolean', default: false },
+      },
+      required: ['workspace_id', 'new_name'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
+  },
+  {
+    name: 'move_workspace_worktree',
+    description:
+      "Move a workspace's worktree folder to another path on the Kōbō server. The branch, uncommitted files and conversations are kept. path is absolute, starts with ~, or is relative to the project, and must not exist yet. Closes the workspace terminal. Refused while the agent or development server runs. Tools that recorded absolute paths (virtual environments, containers) may need the setup script again.",
+    inputSchema: {
+      type: 'object',
+      properties: { workspace_id: workspaceId, path: { type: 'string', minLength: 1, maxLength: 4096 } },
+      required: ['workspace_id', 'path'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  },
+  {
+    name: 'reconcile_workspace_checkout',
+    description:
+      'Fix a workspace whose worktree is not on the branch Kōbō has recorded. Never rename a branch that has an open pull request. mode=adopt makes Kōbō follow the branch checked out in the worktree, and finds a folder moved with git worktree move; it is allowed while the agent runs, so call it after your own git switch or git branch -m; stop the development server first. mode=restore checks the recorded branch out again, under the same refusals as switch_workspace_branch.',
+    inputSchema: {
+      type: 'object',
+      properties: { workspace_id: workspaceId, mode: { type: 'string', enum: ['adopt', 'restore'] } },
+      required: ['workspace_id', 'mode'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  },
+  {
+    name: 'change_workspace_source_branch',
+    description:
+      "Move a workspace's own commits onto another source branch, exactly like the UI action: runs the configured script or the built-in cherry-pick, then updates the base of the open pull request. Rewrites the working branch; a backup branch is kept by the built-in strategy. Inspect status: done, aligned (no own commits) or conflict (a cherry-pick is left in progress to resolve). forcePushNeeded=true means origin still has the previous history. Refused while the agent runs and with uncommitted changes.",
+    inputSchema: {
+      type: 'object',
+      properties: { workspace_id: workspaceId, source_branch: gitBranch },
+      required: ['workspace_id', 'source_branch'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
+  },
 ]
 
 export function isWorkspaceLifecycleTool(name: string): boolean {

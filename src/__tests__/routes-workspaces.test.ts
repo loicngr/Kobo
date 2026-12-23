@@ -81,6 +81,10 @@ const { MockInterruptAgentError, MockStopSubagentsError } = vi.hoisted(() => ({
   },
 }))
 
+vi.mock('../server/services/ticket-blocker-service.js', async (original) => ({
+  ...(await original<object>()),
+  releaseWorkspace: vi.fn(),
+}))
 vi.mock('../server/services/workspace-service.js', () => ({
   createWorkspace: vi.fn(),
   getWorkspace: vi.fn(),
@@ -88,8 +92,11 @@ vi.mock('../server/services/workspace-service.js', () => ({
   listWorkspaces: vi.fn(),
   updateWorkspaceStatus: vi.fn(),
   updateWorkspaceName: vi.fn(),
+  setWorkspaceTicketBlock: vi.fn(),
+  listTicketBlockedWorkspaces: vi.fn(() => []),
   updateWorkingBranch: vi.fn(),
   updateWorktreePath: vi.fn(),
+  updateWorkspacePrUrl: vi.fn(),
   updateWorkspaceModel: vi.fn(),
   updateWorkspaceReasoningEffort: vi.fn(),
   updateWorkspaceDescription: vi.fn(),
@@ -314,6 +321,8 @@ vi.mock('../server/utils/git-ops.js', async (importOriginal) => ({
   listCommitsBehind: vi.fn().mockReturnValue([]),
   fetchSourceBranchAsync: vi.fn().mockResolvedValue(undefined),
   getCurrentBranch: vi.fn(),
+  getCheckedOutBranchAsync: vi.fn().mockResolvedValue('feature/test'),
+  setUpstreamAsync: vi.fn().mockResolvedValue(undefined),
   moveWorktree: vi.fn(),
   renameBranch: vi.fn(),
   branchExists: vi.fn().mockReturnValue(false),
@@ -349,11 +358,23 @@ vi.mock('../server/services/cron-service.js', () => ({
   cancelAllForWorkspace: vi.fn(),
 }))
 
+vi.mock('../server/services/workspace-checkout-service.js', async (importOriginal) => {
+  const actualCheckout = await importOriginal<typeof import('../server/services/workspace-checkout-service.js')>()
+  return {
+    ...actualCheckout,
+    publishCheckout: vi.fn().mockResolvedValue(undefined),
+    findMovedWorktree: vi.fn().mockResolvedValue(null),
+    renameGitBranch: vi.fn(actualCheckout.renameGitBranch),
+    assertDevServerStopped: vi.fn(),
+  }
+})
+
 vi.mock('../server/services/pr-watcher-service.js', () => ({
   getAllPrSnapshots: vi.fn(),
   getAllGitStats: vi.fn(() => ({})),
   refreshPrSnapshot: vi.fn(),
   clearPrSnapshotCache: vi.fn(),
+  invalidateWorkspacePrCaches: vi.fn(),
   startPrWatcher: vi.fn(),
   stopPrWatcher: vi.fn(),
 }))
@@ -472,8 +493,10 @@ import * as prWatcher from '../server/services/pr-watcher-service.js'
 import type { EffectiveSettings } from '../server/services/settings-service.js'
 import * as settingsService from '../server/services/settings-service.js'
 import * as setupScriptService from '../server/services/setup-script-service.js'
+import { releaseWorkspace } from '../server/services/ticket-blocker-service.js'
 import * as wakeupService from '../server/services/wakeup-service.js'
 import * as wsService from '../server/services/websocket-service.js'
+import * as checkoutService from '../server/services/workspace-checkout-service.js'
 import * as workspaceService from '../server/services/workspace-service.js'
 import * as worktreeService from '../server/services/worktree-service.js'
 import * as gitOps from '../server/utils/git-ops.js'
@@ -1580,6 +1603,22 @@ describe('POST /api/workspaces', () => {
         expect(prompt).toContain('Be careful')
         expect(prompt).not.toContain('Do not start yet')
       }
+    })
+
+    it('parks a ticket with blockers: no setup script, no agent, and what it needs to start later', async () => {
+      const [first, second] = groupTickets as [(typeof groupTickets)[0], (typeof groupTickets)[0]]
+      const res = await post({ groupTickets: [first, { ...second, blockedBy: [first] }], skipSetupScript: true })
+      expect(res.status).toBe(201)
+      await vi.waitFor(() =>
+        expect(workspaceService.setWorkspaceTicketBlock).toHaveBeenCalledWith('group-2', {
+          tickets: [{ ...first, merged: false }],
+          effort: null,
+          runSetup: false,
+        }),
+      )
+      expect(vi.mocked(agentManager.startAgent).mock.calls.map(([id]) => id)).toEqual(['group-0', 'group-1'])
+      expect(prompts()[2]).toContain('This ticket waited for: TK-1 | First')
+      expect(prompts()[0]).toContain('TK-2 | Second waits for TK-1 | First')
     })
 
     it('does not launch the tickets when the setup script fails for the master', async () => {
@@ -3665,6 +3704,21 @@ describe('POST /api/workspaces/:id/start', () => {
       undefined,
       { persistInitialPrompt: false },
     )
+  })
+
+  it('leaves a workspace that waits for a ticket to its own route', async () => {
+    vi.mocked(workspaceService.getWorkspace).mockReturnValue({
+      ...fakeWorkspace,
+      ticketBlock: { tickets: [], effort: null, runSetup: true },
+    } as never)
+    expect((await app.request('/api/workspaces/ws-1/start', { method: 'POST' })).status).toBe(409)
+    expect(agentManager.startAgent).not.toHaveBeenCalled()
+
+    vi.mocked(releaseWorkspace).mockResolvedValueOnce()
+    expect((await app.request('/api/workspaces/ws-1/start-blocked', { method: 'POST' })).status).toBe(200)
+    expect(releaseWorkspace).toHaveBeenCalledWith('ws-1', { byUser: true })
+    vi.mocked(workspaceService.getWorkspace).mockReturnValue(null)
+    expect((await app.request('/api/workspaces/ws-1/start-blocked', { method: 'POST' })).status).toBe(404)
   })
 
   it('falls back to pending initial_prompt when no body.prompt is provided', async () => {
@@ -6439,6 +6493,8 @@ describe('POST /api/workspaces/:id/pending-wakeup', () => {
 
 describe('POST /api/workspaces/:id/resync-branch', () => {
   beforeEach(() => {
+    // An earlier test leaves an agent running.
+    vi.mocked(agentManager.getAgentStatus).mockReturnValue(null)
     vi.mocked(workspaceService.getWorkspace).mockReturnValue({
       id: 'w1',
       name: 'test',
@@ -6538,6 +6594,51 @@ describe('POST /api/workspaces/:id/resync-branch', () => {
     expect(vi.mocked(workspaceService.updateWorktreePath)).not.toHaveBeenCalled()
   })
 
+  it.each([
+    [
+      'the old branch still exists (a switch, not a rename)',
+      () => vi.mocked(gitOps.localBranchExists).mockReturnValueOnce(true),
+    ],
+    [
+      'an agent is using the folder',
+      () => vi.mocked(agentManager.getAgentStatus).mockReturnValueOnce('running' as never),
+    ],
+  ])('follows the branch without moving the folder when %s', async (_label, arrange) => {
+    arrange()
+    vi.mocked(gitOps.getCurrentBranch).mockReturnValue('feature/other')
+    vi.mocked(workspaceService.updateWorkingBranch).mockReturnValue({ workingBranch: 'feature/other' } as never)
+    const res = await app.request('/api/workspaces/w1/resync-branch', { method: 'POST' })
+    expect(await res.json()).toMatchObject({ changed: true, workingBranch: 'feature/other' })
+    expect(vi.mocked(gitOps.moveWorktree)).not.toHaveBeenCalled()
+    expect(checkoutService.publishCheckout).toHaveBeenCalledWith('w1')
+  })
+
+  it('never records a detached HEAD as a branch', async () => {
+    vi.mocked(gitOps.getCurrentBranch).mockReturnValue('HEAD')
+    const res = await app.request('/api/workspaces/w1/resync-branch', { method: 'POST' })
+    expect(res.status).toBe(409)
+    expect(vi.mocked(workspaceService.updateWorkingBranch)).not.toHaveBeenCalled()
+  })
+
+  it('explains how to recover a folder git cannot find', async () => {
+    vi.mocked(gitOps.getCurrentBranch).mockImplementationOnce(() => {
+      throw new Error('ENOENT')
+    })
+    const res = await app.request('/api/workspaces/w1/resync-branch', { method: 'POST' })
+    expect(res.status).toBe(404)
+    expect(await res.json()).toMatchObject({ code: 'folder_not_found' })
+  })
+
+  it('follows a folder moved outside Kōbō', async () => {
+    vi.mocked(gitOps.getCurrentBranch).mockImplementationOnce(() => {
+      throw new Error('ENOENT')
+    })
+    vi.mocked(checkoutService.findMovedWorktree).mockResolvedValueOnce('/tmp/moved')
+    const res = await app.request('/api/workspaces/w1/resync-branch', { method: 'POST' })
+    expect(await res.json()).toMatchObject({ changed: true, worktreePath: '/tmp/moved' })
+    expect(vi.mocked(workspaceService.updateWorktreePath)).toHaveBeenCalledWith('w1', '/tmp/moved')
+  })
+
   it('does NOT move the worktree when the branch name is unchanged', async () => {
     vi.mocked(gitOps.getCurrentBranch).mockReturnValue('feature/old-name')
 
@@ -6571,6 +6672,8 @@ describe('POST /api/workspaces/:id/resync-branch', () => {
 
 describe('POST /api/workspaces/:id/rename-branch', () => {
   beforeEach(() => {
+    // An earlier test leaves an agent running.
+    vi.mocked(agentManager.getAgentStatus).mockReturnValue(null)
     vi.mocked(workspaceService.getWorkspace).mockReturnValue(fakeWorkspace)
     // Reset mocks whose implementations may have been overridden by earlier
     // tests (clearAllMocks only resets call history, not implementations).
@@ -6629,6 +6732,22 @@ describe('POST /api/workspaces/:id/rename-branch', () => {
       '/tmp/project/.worktrees/feature/new',
     )
     expect(vi.mocked(workspaceService.updateWorkingBranch)).toHaveBeenCalledWith('ws-1', 'feature/new')
+  })
+
+  it.each([
+    ['origin refuses', 'open_pull_request', () => vi.mocked(checkoutService.renameGitBranch)],
+    ['the dev server runs', 'dev_server_running', () => vi.mocked(checkoutService.assertDevServerStopped)],
+  ])('records nothing when %s', async (_label, code, step) => {
+    step().mockRejectedValueOnce(new checkoutService.WorkspaceCheckoutError(code, code))
+    const res = await app.request('/api/workspaces/ws-1/rename-branch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ newName: 'feature/new', renameRemote: true }),
+    })
+    expect(res.status).toBe(409)
+    expect(await res.json()).toMatchObject({ code })
+    expect(vi.mocked(workspaceService.updateWorkingBranch)).not.toHaveBeenCalled()
+    expect(vi.mocked(gitOps.moveWorktree)).not.toHaveBeenCalled()
   })
 
   it('keeps worktreePath unchanged when moveWorktree fails for owned workspaces', async () => {

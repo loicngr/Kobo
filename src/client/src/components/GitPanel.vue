@@ -37,6 +37,17 @@
           :label="$t('common.retry')"
           @click="loadGitStats({ freshFetch: true })"
         />
+        <q-btn
+          v-if="canRenameBranch && !isArchived"
+          dense
+          flat
+          no-caps
+          class="q-mt-xs"
+          icon="travel_explore"
+          :loading="reconciling"
+          :label="$t('checkout.findFolder')"
+          @click="reconcile('adopt')"
+        />
       </div>
 
       <!-- Only a first visit without cached values needs the full loader. -->
@@ -65,6 +76,29 @@
           <span class="text-caption text-kobo-2" style="font-family: var(--kobo-font-mono); font-size: 11px;">
             {{ workspace.workingBranch }}
           </span>
+        </div>
+
+        <div v-if="branchMismatch" role="status" class="text-caption text-warning q-mb-xs" data-testid="branch-mismatch">
+          <div>
+            {{
+              gitStats?.currentBranch
+                ? $t('checkout.mismatch', { actual: gitStats.currentBranch })
+                : $t('checkout.detached')
+            }}
+          </div>
+          <q-btn
+            v-if="gitStats?.currentBranch"
+            dense flat no-caps size="sm" color="kobo-2"
+            :disable="reconciling || isArchived"
+            :label="$t('checkout.adopt', { branch: gitStats.currentBranch })"
+            @click="reconcile('adopt')"
+          />
+          <q-btn
+            dense flat no-caps size="sm" color="kobo-2"
+            :disable="reconciling || isArchived"
+            :label="$t('checkout.restore', { branch: workspace.workingBranch })"
+            @click="reconcile('restore')"
+          />
         </div>
 
         <!-- Source branch info — 1 line, no "from" prefix (section title is enough) -->
@@ -406,13 +440,35 @@
                   <q-item
                     v-if="canRenameBranch"
                     clickable v-close-popup
-                    :disable="renamingBranch || isArchived"
-                    @click="openRenameBranchDialog"
+                    :disable="isArchived"
+                    @click="openCheckout('switch')"
+                  >
+                    <q-item-section avatar style="min-width: 28px;">
+                      <q-icon name="call_split" size="16px" color="kobo-2" />
+                    </q-item-section>
+                    <q-item-section>{{ $t('checkout.switch.title') }}</q-item-section>
+                  </q-item>
+                  <q-item
+                    v-if="canRenameBranch"
+                    clickable v-close-popup
+                    :disable="isArchived"
+                    @click="openCheckout('rename')"
                   >
                     <q-item-section avatar style="min-width: 28px;">
                       <q-icon name="edit" size="16px" color="kobo-2" />
                     </q-item-section>
                     <q-item-section>{{ $t('git.renameBranch') }}</q-item-section>
+                  </q-item>
+                  <q-item
+                    v-if="canRenameBranch"
+                    clickable v-close-popup
+                    :disable="isArchived"
+                    @click="openCheckout('move')"
+                  >
+                    <q-item-section avatar style="min-width: 28px;">
+                      <q-icon name="drive_file_move" size="16px" color="kobo-2" />
+                    </q-item-section>
+                    <q-item-section>{{ $t('checkout.move.title') }}</q-item-section>
                   </q-item>
                   <q-item
                     v-if="gitStats?.prUrl && gitStats.prState === 'OPEN'"
@@ -755,6 +811,14 @@
       />
     </q-dialog>
 
+    <WorkspaceCheckoutDialog
+      v-if="workspace"
+      v-model="checkoutOpen"
+      :mode="checkoutMode"
+      :workspace="workspace"
+      @done="loadGitStats()"
+    />
+
     <CompareCommitsDialog
       v-if="workspace"
       v-model="showCompareDialog"
@@ -794,6 +858,7 @@ import { useTours } from 'src/composables/use-tours'
 import { useSettingsStore } from 'src/stores/settings'
 import type { BranchCommit, ForgeInfo, GitStats, Workspace } from 'src/stores/workspace'
 import { type PushResult, useWorkspaceStore, WorkspaceActionError } from 'src/stores/workspace'
+import { checkoutErrorMessage } from 'src/utils/checkout-error'
 import { copyToClipboard } from 'src/utils/clipboard'
 import { needsScrollableOutput } from 'src/utils/git-output'
 import { pushFailureNotification } from 'src/utils/git-push-error'
@@ -801,6 +866,7 @@ import { DEFAULT_TOAST_TIMEOUT_MS } from 'src/utils/notification-timeout'
 import { notifyRetryableError } from 'src/utils/notifications'
 import { computed, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import CompareCommitsDialog from './CompareCommitsDialog.vue'
+import WorkspaceCheckoutDialog from './WorkspaceCheckoutDialog.vue'
 
 const props = defineProps<{
   workspace: Workspace | null
@@ -884,7 +950,6 @@ function openCommitDiff(from: string, to: string) {
 function onCompareConfirmed(payload: { from: string; to: string }) {
   openCommitDiff(payload.from, payload.to)
 }
-const renamingBranch = ref(false)
 
 // Commit list expand state + cache per workspace
 const showCommits = ref(false)
@@ -1028,6 +1093,7 @@ const { showWorkingTreeFiles, loadingWorkingTreeFiles, workingTreeFiles, toggleW
   () => gitStats.value?.workingTree,
 )
 const loadingStats = ref(false)
+const checkoutOpen = ref(false)
 const statsError = ref<string | null>(null)
 const statsReadOnly = computed(() => statsError.value !== null)
 
@@ -1299,6 +1365,7 @@ watch(
       gitStats.value = newId ? (store.gitStatsCache[newId] ?? null) : null
       statsError.value = null
       commits.value = []
+      checkoutOpen.value = false
       showCommits.value = false
       showCommitDialog.value = false
       showCompareDialog.value = false
@@ -1352,37 +1419,41 @@ onMounted(() => {
   window.addEventListener('kobo:select-diff', onSelectDiff)
 })
 
-function openRenameBranchDialog() {
-  const ws = props.workspace
-  if (!ws) return
-  $q.dialog({
-    title: t('git.renameBranch'),
-    message: t('git.renameBranchPrompt', { branch: ws.workingBranch }),
-    prompt: { model: ws.workingBranch, type: 'text' },
-    dark: true,
-    cancel: { flat: true, label: t('common.cancel'), color: 'kobo-2' },
-    ok: { flat: true, label: t('git.renameBranch'), color: 'primary' },
-  }).onOk(async (newName: string) => {
-    if (statsReadOnly.value || props.workspace?.id !== ws.id) return
-    const trimmed = (newName ?? '').trim()
-    if (!trimmed || trimmed === ws.workingBranch) return
-    renamingBranch.value = true
-    try {
-      await store.renameWorkspaceBranch(ws.id, trimmed)
-      $q.notify({ type: 'positive', message: t('git.renameBranchSuccess', { branch: trimmed }), position: 'top' })
-      loadGitStats()
-    } catch (e) {
-      const msg =
-        e instanceof WorkspaceActionError && e.code === 'branch_exists'
-          ? t('git.renameBranchExists', { branch: trimmed })
-          : e instanceof Error
-            ? e.message
-            : t('git.renameBranchFailed')
-      $q.notify({ type: 'negative', message: msg, position: 'top', timeout: 0 })
-    } finally {
-      renamingBranch.value = false
-    }
-  })
+type CheckoutMode = 'switch' | 'rename' | 'move'
+const checkoutMode = ref<CheckoutMode>('switch')
+const reconciling = ref(false)
+
+function openCheckout(mode: CheckoutMode) {
+  checkoutMode.value = mode
+  checkoutOpen.value = true
+}
+
+/** True when the worktree is not on the recorded branch. A paused rebase detaches HEAD on purpose. */
+const branchMismatch = computed<boolean>(() => {
+  const stats = gitStats.value
+  return (
+    canRenameBranch.value &&
+    !loadingStats.value &&
+    stats?.currentBranch !== undefined &&
+    !stats.ongoingOperation &&
+    stats.currentBranch !== props.workspace?.workingBranch
+  )
+})
+
+async function reconcile(mode: 'adopt' | 'restore') {
+  const id = props.workspace?.id
+  if (!id) return
+  reconciling.value = true
+  try {
+    if (mode === 'adopt') await store.resyncWorkspaceBranch(id)
+    else await store.restoreWorkspaceBranch(id)
+    $q.notify({ type: 'positive', message: t('checkout.reconciled'), position: 'top' })
+  } catch (e) {
+    $q.notify({ type: 'negative', message: checkoutErrorMessage(e, t), position: 'top', timeout: 0 })
+  } finally {
+    reconciling.value = false
+    if (props.workspace?.id === id) void loadGitStats()
+  }
 }
 
 // HTML-escape a branch name before it lands in an `html: true` dialog message.

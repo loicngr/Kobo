@@ -173,6 +173,10 @@ describe('agent workspace lifecycle switch', () => {
     'unarchive_workspace',
     'purge_workspace_worktree',
     'restore_workspace',
+    'switch_workspace_branch',
+    'rename_workspace_branch',
+    'move_workspace_worktree',
+    'change_workspace_source_branch',
   ]
   const MESSAGE = 'Workspace lifecycle tools are disabled for agents. An operator can enable them in Settings.'
   let dir: string
@@ -206,6 +210,7 @@ describe('agent workspace lifecycle switch', () => {
     for (const enabled of [false, true]) {
       updateGlobalSettings({ agentWorkspaceLifecycleEnabled: enabled })
       for (const name of [
+        'reconcile_workspace_checkout',
         'add_workspace_tags',
         'set_workspace_status',
         'run_setup_script',

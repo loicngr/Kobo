@@ -7,7 +7,7 @@ import { codexEffortAllowed } from '../../shared/codex-models.js'
 import { isMergeMethod } from '../../shared/forge-merge.js'
 import { FRESH_MODEL_BY_ENGINE } from '../../shared/models.js'
 import type { HandoffDecision } from '../../shared/session-handoff.js'
-import type { GroupTicketInput } from '../../shared/ticket-group.js'
+import type { GroupTicketInput, TicketRef } from '../../shared/ticket-group.js'
 import {
   isWorkflowPolicy,
   resolveWorkflowPolicy,
@@ -47,7 +47,7 @@ const execFileAsync = promisify(execFileCb)
 
 import fs from 'node:fs'
 import path from 'node:path'
-import { Hono } from 'hono'
+import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { MAX_ATTACHMENT_REQUEST_BYTES } from '../../shared/attachments.js'
 import { AUTO_LOOP_HARD_RULES, buildAutoLoopGroomingSteps, buildGroomingIntro } from '../../shared/auto-loop-prompts.js'
@@ -107,6 +107,7 @@ import { runSetupScript } from '../services/setup-script-service.js'
 import { getSuitePrompts } from '../services/skill-suite-prompts.js'
 import { TaskValidationError, type UpdateTaskMutation } from '../services/task-mutations.js'
 import * as terminalService from '../services/terminal-service.js'
+import { releaseWorkspace, startInitialAgent } from '../services/ticket-blocker-service.js'
 import {
   buildGroupMasterContext,
   buildGroupTicketContext,
@@ -117,6 +118,19 @@ import {
 } from '../services/ticket-group-launch-service.js'
 import * as wakeupService from '../services/wakeup-service.js'
 import * as wsService from '../services/websocket-service.js'
+import {
+  assertDevServerStopped,
+  findMovedWorktree,
+  followRenamedSource,
+  moveConversations,
+  moveWorkspaceWorktree,
+  publishCheckout,
+  recordWorkingBranch,
+  renameGitBranch,
+  restoreWorkspaceBranch,
+  switchWorkspaceBranch,
+  WorkspaceCheckoutError,
+} from '../services/workspace-checkout-service.js'
 import {
   getWorkspaceFamily,
   validFamilyMutation,
@@ -166,6 +180,8 @@ const app = new Hono<{
     visibleWorkspaceIds?: string[]
     /** In-process ticket group launches only: prompt section of a sub-workspace. */
     groupContext?: string
+    /** In-process ticket group launches only: tickets to wait for before the first launch. */
+    groupBlockers?: TicketRef[]
   }
 }>()
 
@@ -240,6 +256,11 @@ for (const route of [
       return c.json({ error: 'Stop the parallel reviewer before changing the checkout' }, 409)
     try {
       await withWorkspaceLifecycleGuard(c.req.param('id')!, next)
+      // Outside the guard, which a pull request lookup respects. The response does not wait for the forge.
+      if (c.res.ok && ['/:id/rename-branch', '/:id/resync-branch'].includes(route))
+        void publishCheckout(c.req.param('id')!).catch((err) =>
+          console.error('[workspaces] Failed to publish the checkout:', err),
+        )
     } catch (err) {
       if (err instanceof WorkspaceLifecycleBusyError) return c.json({ error: err.message, code: err.code }, 409)
       throw err
@@ -1640,10 +1661,12 @@ app.post('/', workspaceCreationMaintenance, migrationGuard, creationBodyLimit, a
     }
     // ------------------------------------------------------------------------
 
-    // Update Notion status if both property name and value are configured
+    // Update Notion status if both property name and value are configured. A ticket that waits for
+    // others is not in progress yet: ticket-blocker-service does it when its agent starts.
     const notionStatusProp = effectiveSettings.notionStatusProperty
     const notionTargetStatus = effectiveSettings.notionInProgressStatus
     if (
+      !c.env?.groupBlockers?.length &&
       notionContent &&
       body.notionUrl &&
       notionStatusProp &&
@@ -1828,7 +1851,9 @@ Once the brainstorming + planning steps above are complete and you have a saved 
       // a retry via POST /:id/start. PR imports require an explicit false to
       // run setup; ordinary worktree reuse continues to skip it unconditionally.
       const allowSetupScript = prContent ? body.skipSetupScript === false : !useReusedWorktree && !body.skipSetupScript
-      setupScriptConfigured = Boolean(effectiveSettings.setupScript) && allowSetupScript
+      // A ticket that waits runs it later, on the code of the tickets it waits for.
+      const blockers = c.env?.groupBlockers ?? []
+      setupScriptConfigured = Boolean(effectiveSettings.setupScript) && allowSetupScript && !blockers.length
       if (setupScriptConfigured) {
         currentStep = 'setup-script'
         emitCreateProgress(creationId, currentStep)
@@ -1886,32 +1911,30 @@ Once the brainstorming + planning steps above are complete and you have a saved 
           const initialSessionEffort = body.autoLoop === true ? body.brainstormReasoningEffort : undefined
           // Handoff is synchronous: no automatic retry can run before the controller is registered.
           creationReservation?.release()
-          const startInitialAgent = (target: Workspace, path: string, prompt: string) =>
-            agentManager.startAgent(
-              target.id,
-              path,
-              prompt,
-              target.autoLoop && target.brainstormModel ? target.brainstormModel : target.model,
-              false,
-              target.agentPermissionMode,
-              undefined,
-              initialSessionEffort || target.reasoningEffort,
-              undefined,
-              { persistInitialPrompt: true },
-            )
           // A group can create many workspaces at once: only its master starts like a manual launch.
           const queued =
+            !blockers.length &&
             c.env?.groupContext !== undefined &&
             autoLoopService.queueInitialLaunch(workspace.id, (current) => {
               markBrainstormingBestEffort(current.id)
-              startInitialAgent(current, current.worktreePath, current.initialPrompt ?? brainstormPrompt)
+              startInitialAgent(current, current.initialPrompt ?? brainstormPrompt, initialSessionEffort)
             })
-          if (queued) {
+          if (blockers.length) {
+            workspaceService.setWorkspaceTicketBlock(workspace.id, {
+              tickets: blockers.map((blocker) => ({ ...blocker, merged: false })),
+              effort: initialSessionEffort || null,
+              runSetup: allowSetupScript,
+            })
+            workspaceService.updateWorkspaceStatus(workspace.id, 'idle')
+            wsService.emit(workspace.id, 'setup:output', {
+              text: `[kobo] Waiting for the pull request of ${blockers.map(({ title }) => `"${title}"`).join(', ')} to be merged. The agent will start by itself.`,
+            })
+          } else if (queued) {
             workspaceService.updateWorkspaceStatus(workspace.id, 'idle')
             wsService.emit(workspace.id, 'setup:output', {
               text: '[kobo] Waiting for a free agent slot (Settings → Agents). The agent will start by itself; click Start to launch it now.',
             })
-          } else startInitialAgent(workspace, worktreePath, brainstormPrompt)
+          } else startInitialAgent({ ...workspace, worktreePath }, brainstormPrompt, initialSessionEffort)
           // The asynchronous engine builder records the prepared instructions
           // and clears this pending prompt only after that record is durable.
         } catch (err) {
@@ -1992,6 +2015,7 @@ Once the brainstorming + planning steps above are complete and you have a saved 
             {
               managedWorkspaceId: workspace.id,
               groupContext: buildGroupTicketContext(group, groupUrl, tickets, ticket, workspace),
+              groupBlockers: ticket.blockedBy,
             },
           ),
       })
@@ -4345,6 +4369,19 @@ app.delete('/:id', migrationGuard, async (c) => {
 })
 
 // POST /api/workspaces/:id/start — start/restart agent
+// POST /:id/start-blocked - start a workspace now although the tickets it waits for are not merged
+app.post('/:id/start-blocked', migrationGuard, async (c) => {
+  try {
+    const id = c.req.param('id')
+    if (!workspaceService.getWorkspace(id)) return c.json({ error: `Workspace '${id}' not found` }, 404)
+    await releaseWorkspace(id, { byUser: true })
+    return c.json(workspaceService.getWorkspace(id))
+  } catch (err) {
+    if (err instanceof WorkspaceLifecycleBusyError) return c.json({ error: err.message, code: err.code }, 409)
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, workspaceErrorStatus(err))
+  }
+})
+
 app.post('/:id/start', migrationGuard, async (c) => {
   try {
     const id = c.req.param('id')
@@ -4356,6 +4393,8 @@ app.post('/:id/start', migrationGuard, async (c) => {
 
     if (workspace.archivedAt) return c.json({ error: `Workspace '${id}' is archived` }, 409)
     if (workspace.worktreePurgedAt) return c.json({ error: `Workspace '${id}' worktree is purged` }, 409)
+    if (workspace.ticketBlock)
+      return c.json({ error: 'This workspace waits for another ticket. Use "Start anyway" to start it now.' }, 409)
 
     // If the workspace declares an engine, ensure it is still registered.
     // Otherwise startAgent() would throw from deep inside resolveEngine and
@@ -4827,7 +4866,75 @@ app.get('/:id/working-tree-files', async (c) => {
   }
 })
 
-// POST /api/workspaces/:id/rename-branch { newName }
+function checkoutErrorResponse(c: Context, err: unknown) {
+  if (err instanceof WorkspaceCheckoutError) return c.json({ error: err.message, code: err.code }, err.status)
+  if (err instanceof WorkspaceLifecycleBusyError) return c.json({ error: err.message, code: err.code }, 409)
+  return c.json({ error: err instanceof Error ? err.message : String(err) }, workspaceErrorStatus(err))
+}
+
+/**
+ * Give the folder the name of its renamed branch. Skipped under a live agent, which keeps using the
+ * old path, and for a folder that does not follow the branch name. Failure keeps the old folder.
+ */
+async function alignWorktreeFolder(workspace: Workspace, newName: string): Promise<void> {
+  if (agentManager.getAgentStatus(workspace.id) !== null) return
+  const { id, projectPath, worktreePath, workingBranch } = workspace
+  const target = resolveSiblingWorkspaceWorktreePath(projectPath, worktreePath, workingBranch, newName)
+  if (target === worktreePath) return
+  try {
+    gitOps.moveWorktree(projectPath, worktreePath, target)
+    workspaceService.updateWorktreePath(id, target)
+  } catch (err) {
+    console.error('[workspaces] Failed to move worktree dir (branch updated anyway):', err)
+    return
+  }
+  await moveConversations(workspace, target)
+}
+
+// POST /api/workspaces/:id/switch-branch { branch, create?, sourceBranch? }
+// Check out another branch, or a new one created from the source branch, then attach its open PR.
+app.post('/:id/switch-branch', async (c) => {
+  try {
+    const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>
+    if (typeof body.branch !== 'string' || !body.branch.trim()) return c.json({ error: 'branch is required' }, 400)
+    if (body.create !== undefined && typeof body.create !== 'boolean')
+      return c.json({ error: 'create must be a boolean' }, 400)
+    if (body.sourceBranch !== undefined && (typeof body.sourceBranch !== 'string' || !body.sourceBranch.trim()))
+      return c.json({ error: 'sourceBranch must be a non-empty string' }, 400)
+    return c.json(
+      await switchWorkspaceBranch(c.req.param('id'), {
+        branch: body.branch.trim(),
+        create: body.create,
+        sourceBranch: body.sourceBranch?.trim(),
+      }),
+    )
+  } catch (err) {
+    return checkoutErrorResponse(c, err)
+  }
+})
+
+// POST /api/workspaces/:id/move-worktree { path }
+app.post('/:id/move-worktree', async (c) => {
+  try {
+    const body = (await c.req.json().catch(() => ({}))) as { path?: unknown }
+    if (typeof body.path !== 'string') return c.json({ error: 'path is required' }, 400)
+    return c.json(await moveWorkspaceWorktree(c.req.param('id'), body.path))
+  } catch (err) {
+    return checkoutErrorResponse(c, err)
+  }
+})
+
+// POST /api/workspaces/:id/restore-branch
+// Opposite of resync-branch: the worktree goes back to the branch Kōbō has recorded.
+app.post('/:id/restore-branch', async (c) => {
+  try {
+    return c.json(await restoreWorkspaceBranch(c.req.param('id')))
+  } catch (err) {
+    return checkoutErrorResponse(c, err)
+  }
+})
+
+// POST /api/workspaces/:id/rename-branch { newName, renameRemote? }
 // Rename the working branch in git, move the worktree dir to match, and
 // update the DB. Run as one atomic operation from the UI "Rename branch"
 // action. If the worktree move fails (dirty tree, etc.) the branch rename
@@ -4835,7 +4942,7 @@ app.get('/:id/working-tree-files', async (c) => {
 app.post('/:id/rename-branch', async (c) => {
   try {
     const id = c.req.param('id')
-    const body = (await c.req.json().catch(() => ({}))) as { newName?: unknown }
+    const body = (await c.req.json().catch(() => ({}))) as { newName?: unknown; renameRemote?: unknown }
     const newName = typeof body.newName === 'string' ? body.newName.trim() : ''
     if (!newName) {
       return c.json({ error: 'newName is required' }, 400)
@@ -4866,20 +4973,6 @@ app.post('/:id/rename-branch', async (c) => {
     }
 
     const oldWorktreePath = workspace.worktreePath
-    // Sibling rename: keep the same worktrees-root, swap the branch leaf.
-    // Cannot use `path.dirname` directly because branches with slashes
-    // (e.g. `feature/x`) make the dirname end one level too deep.
-    // Note: we don't pass a `projectSlug` argument here on purpose — the
-    // sibling resolver auto-detects whether the existing path was prefixed
-    // by inspecting its suffix, so prefixed and legacy worktrees both keep
-    // their layout across rename without us having to know the slug here.
-    const newWorktreePath = resolveSiblingWorkspaceWorktreePath(
-      workspace.projectPath,
-      oldWorktreePath,
-      workspace.workingBranch,
-      newName,
-    )
-
     // Reject early if the target name is already in use — either as a local
     // branch or on origin. Avoids git's generic "already exists" error and
     // protects against the same silent-fallback trap the create flow has.
@@ -4887,30 +4980,14 @@ app.post('/:id/rename-branch', async (c) => {
       return c.json({ error: `Branch '${newName}' already exists (locally or on origin)`, code: 'branch_exists' }, 409)
     }
 
-    try {
-      gitOps.renameBranch(oldWorktreePath, workspace.workingBranch, newName)
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err)
-      return c.json({ error: `Failed to rename git branch: ${message}` }, 500)
-    }
-
-    // Best-effort: align the worktree dir with the new branch name. If the
-    // tree is dirty or another process holds a lock, skip silently — the
-    // worktree keeps working under its old path, and Kōbō uses the ref name,
-    // not the dir, for git operations.
-    try {
-      gitOps.moveWorktree(workspace.projectPath, oldWorktreePath, newWorktreePath)
-      workspaceService.updateWorktreePath(id, newWorktreePath)
-    } catch (err) {
-      console.error('[workspaces] Failed to move worktree dir (branch renamed anyway):', err)
-      // worktree_path stays at oldWorktreePath, which still exists on disk
-    }
-
-    const updated = workspaceService.updateWorkingBranch(id, newName)
-    return c.json(updated)
+    await assertDevServerStopped(workspace)
+    await renameGitBranch(workspace, newName, body.renameRemote === true)
+    followRenamedSource(workspace, newName)
+    await alignWorktreeFolder(workspace, newName)
+    recordWorkingBranch(id, newName)
+    return c.json(workspaceService.getWorkspace(id))
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err)
-    return c.json({ error: message }, workspaceErrorStatus(err))
+    return checkoutErrorResponse(c, err)
   }
 })
 
@@ -4918,7 +4995,7 @@ app.post('/:id/rename-branch', async (c) => {
 // Read the real current branch name inside the worktree (via
 // `git rev-parse --abbrev-ref HEAD`) and update the DB if it drifted. Used
 // after the agent renames the branch from the chat (`git branch -m …`).
-app.post('/:id/resync-branch', (c) => {
+app.post('/:id/resync-branch', async (c) => {
   try {
     const id = c.req.param('id')
     const workspace = workspaceService.getWorkspace(id)
@@ -4938,43 +5015,44 @@ app.post('/:id/resync-branch', (c) => {
     try {
       actual = gitOps.getCurrentBranch(worktreePath).trim()
     } catch (err) {
-      // Could mean the dir was moved too — try scanning worktrees.
+      const movedTo = await findMovedWorktree(workspace)
+      if (movedTo) {
+        workspaceService.updateWorktreePath(id, movedTo)
+        await moveConversations(workspace, movedTo)
+        return c.json({ ok: true, changed: true, workingBranch: workspace.workingBranch, worktreePath: movedTo })
+      }
+      if (!fs.existsSync(worktreePath))
+        return c.json(
+          {
+            error: `Git knows no other folder for '${workspace.workingBranch}'. If you moved it by hand, run git worktree repair <new path> in the project, then retry.`,
+            code: 'folder_not_found',
+          },
+          404,
+        )
       const message = err instanceof Error ? err.message : String(err)
       return c.json({ error: `Could not read HEAD: ${message}` }, 500)
     }
+    if (actual === 'HEAD')
+      return c.json({ error: 'The worktree is not on a branch (detached HEAD)', code: 'detached_head' }, 409)
     if (!actual || actual === workspace.workingBranch) {
-      return c.json({ ok: true, changed: false, workingBranch: workspace.workingBranch })
+      return c.json({ ok: true, changed: false, workingBranch: workspace.workingBranch, worktreePath })
     }
 
-    // Branch was renamed in-place by the agent (`git branch -m ...`). The
-    // worktree directory is still at <worktrees-root>/<old-name>; move it so it
-    // matches the new ref, otherwise Kōbō's path resolver breaks and
-    // subsequent session spawns fail with ENOENT on .mcp.json. Best-effort:
-    // if the move fails (dir already moved, lockfile, dirty tree), we still
-    // update the DB so git ops stay aligned with the current ref name — the
-    // user can repair the dir manually.
-    // Same auto-detection rationale as the rename path above: the resolver
-    // recovers the (possibly slug-prefixed) root from the existing path, so
-    // we don't pass `projectSlug` here either.
-    const newWorktreePath = resolveSiblingWorkspaceWorktreePath(
-      workspace.projectPath,
-      worktreePath,
-      workspace.workingBranch,
-      actual,
-    )
-    try {
-      gitOps.moveWorktree(workspace.projectPath, worktreePath, newWorktreePath)
-      workspaceService.updateWorktreePath(id, newWorktreePath)
-    } catch (err) {
-      console.error('[workspaces] resync-branch: moveWorktree failed (DB update proceeds):', err)
-      // worktree_path stays at the old path; DB update for working branch still proceeds
+    await assertDevServerStopped(workspace)
+    // Still there: another branch was checked out, not a rename, so nothing else follows.
+    if (!gitOps.localBranchExists(worktreePath, workspace.workingBranch)) {
+      followRenamedSource(workspace, actual)
+      await alignWorktreeFolder(workspace, actual)
     }
-
-    const updated = workspaceService.updateWorkingBranch(id, actual)
-    return c.json({ ok: true, changed: true, workingBranch: updated.workingBranch })
+    recordWorkingBranch(id, actual)
+    return c.json({
+      ok: true,
+      changed: true,
+      workingBranch: actual,
+      worktreePath: workspaceService.getWorkspace(id)?.worktreePath,
+    })
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err)
-    return c.json({ error: message }, workspaceErrorStatus(err))
+    return checkoutErrorResponse(c, err)
   }
 })
 

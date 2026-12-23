@@ -143,6 +143,45 @@ describe('Mistral defaults', () => {
   })
 })
 
+describe('Claude automatic compaction window', () => {
+  it.each([
+    [undefined, 0],
+    ['200000', 0],
+    [50_000, 0],
+    [2_000_000, 0],
+    [200_000, 200_000],
+  ])('defaults to Claude and migrates legacy settings safely (%s)', (value, expected) => {
+    expect(getGlobalSettings().claudeAutoCompactWindow).toBe(0)
+    const migrated = runSettingsMigrations({
+      schemaVersion: 81,
+      global: { claudeAutoCompactWindow: value, gitConventions: 'Keep this preference' },
+      projects: [],
+    })
+    expect(migrated.global).toMatchObject({
+      claudeAutoCompactWindow: expected,
+      gitConventions: 'Keep this preference',
+    })
+  })
+
+  it('starts without a "blocked by" property and keeps clean names', () => {
+    expect(getGlobalSettings().notionBlockedByProperties).toEqual([])
+    expect(
+      updateGlobalSettings({ notionBlockedByProperties: [' Bloqué par ', 'Bloqué par', ''] }).notionBlockedByProperties,
+    ).toEqual(['Bloqué par'])
+  })
+
+  it('accepts 0 or 100000 to 1000000 tokens and refuses what Claude would silently ignore', () => {
+    for (const value of [100_000, 1_000_000, 200_000]) {
+      expect(updateGlobalSettings({ claudeAutoCompactWindow: value }).claudeAutoCompactWindow).toBe(value)
+    }
+    for (const value of [99_999, 1_000_001, 150_000.5, -1, '300000', null]) {
+      updateGlobalSettings({ claudeAutoCompactWindow: value } as unknown as Partial<GlobalSettings>)
+      expect(getGlobalSettings().claudeAutoCompactWindow).toBe(200_000)
+    }
+    expect(updateGlobalSettings({ claudeAutoCompactWindow: 0 }).claudeAutoCompactWindow).toBe(0)
+  })
+})
+
 describe('agent watchdog setting', () => {
   it('defaults new installations to disabled', () => {
     expect(getGlobalSettings().agentWatchdogEnabled).toBe(false)

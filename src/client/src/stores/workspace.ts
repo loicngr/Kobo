@@ -21,7 +21,7 @@ import type { MergeMethod } from '../../../shared/forge-merge'
 import { isSessionContextUsage, type SessionContextUsage } from '../../../shared/session-context-usage'
 import type { SlackQuestionMirror } from '../../../shared/slack-question-mirror'
 import { isSubagentTask } from '../../../shared/subagent-classification'
-import type { GroupTicketInput } from '../../../shared/ticket-group'
+import type { GroupTicketInput, TicketBlock } from '../../../shared/ticket-group'
 import type { WorkflowPolicy } from '../../../shared/workflow-policy'
 import type { WorkspaceFamilySnapshot } from '../../../shared/workspace-family'
 import {
@@ -48,6 +48,8 @@ export interface Workspace {
   slackChannelId: string | null
   /** Absent on older payloads: treated as nothing muted. */
   notificationPrefs?: WorkspaceNotificationPrefs
+  /** Tickets to wait for before the first launch; null when the workspace may start. */
+  ticketBlock?: TicketBlock | null
   /** Absent on payloads older than the setting: treated as 'never'. */
   slackTriggerText?: string | null
   slackQuestionMirror?: SlackQuestionMirror
@@ -198,6 +200,11 @@ export class WorkspaceActionError extends Error {
   }
 }
 
+export interface CheckoutResult {
+  workspace: Workspace
+  pullRequest: { number: number; url: string; base: string } | null
+}
+
 export interface OpenPrResult {
   prNumber: number
   prUrl: string
@@ -313,6 +320,8 @@ export interface GitStats {
    * reports it; absent means unknown, not "none".
    */
   ongoingOperation?: 'merge' | 'rebase' | 'cherry-pick' | null
+  /** Branch really checked out, null when HEAD is detached. Absent means unknown. */
+  currentBranch?: string | null
   unpushedCount: number // -1 = no upstream
   workingTree: { staged: number; modified: number; untracked: number }
   forge?: ForgeInfo
@@ -1238,6 +1247,12 @@ export const useWorkspaceStore = defineStore('workspace', {
       }
     },
 
+    /** Start now a workspace that waits for other tickets. The setup script may run first. */
+    async startBlockedWorkspace(id: string) {
+      await apiFetch(`/api/workspaces/${id}/start-blocked`, { method: 'POST', timeoutMs: 0 })
+      await this.fetchWorkspaces()
+    },
+
     async startWorkspace(id: string, prompt?: string, agentSessionId?: string, resume?: boolean) {
       try {
         await apiFetch(`/api/workspaces/${id}/start`, {
@@ -1533,41 +1548,69 @@ export const useWorkspaceStore = defineStore('workspace', {
       }
     },
 
-    /**
-     * Rename the working branch in git, move its worktree dir to match, and
-     * persist the new name to the DB. Throws a WorkspaceActionError on
-     * conflict so the UI can surface a friendly message (e.g. the target
-     * name is already in use locally or on origin).
-     */
-    async renameWorkspaceBranch(id: string, newName: string): Promise<Workspace> {
-      const res = await apiFetchResponse(`/api/workspaces/${id}/rename-branch`, {
+    /** Shared by the actions that change the branch or the folder of a worktree. */
+    async _checkoutRequest<T>(id: string, route: string, body?: Record<string, unknown>): Promise<T> {
+      const res = await apiFetchResponse(`/api/workspaces/${id}/${route}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ newName }),
+        ...(body ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}),
       })
       const data = await res.json().catch(() => null)
-      if (!res.ok) {
-        throw new WorkspaceActionError(data?.error ?? 'Rename failed', data?.code)
-      }
-      const updated = data as Workspace
-      const idx = this.workspaces.findIndex((w) => w.id === id)
-      if (idx >= 0) this.workspaces[idx] = updated
-      return updated
+      if (!res.ok) throw new WorkspaceActionError(data?.error ?? `HTTP ${res.status}`, data?.code)
+      return data as T
+    },
+
+    _applyCheckout(updated: Workspace) {
+      const { workingBranch, sourceBranch, worktreePath } = updated
+      this.updateWorkspaceFromEvent(updated.id, { workingBranch, sourceBranch, worktreePath })
     },
 
     /**
-     * Ask the backend to read the real HEAD of the worktree and update the
-     * DB's `workingBranch` if it drifted. Used after the agent renames the
-     * branch from within the chat (e.g. `git branch -m …`).
+     * Rename the working branch (on origin too with `renameRemote`) and its folder when it follows
+     * the branch name. Throws a WorkspaceActionError whose code the UI translates.
      */
-    async resyncWorkspaceBranch(id: string): Promise<{ changed: boolean; workingBranch: string }> {
-      const res = await apiFetchResponse(`/api/workspaces/${id}/resync-branch`, { method: 'POST' })
-      if (!res.ok) throw await apiResponseError(res)
-      const body = (await res.json()) as { changed: boolean; workingBranch: string }
-      if (body.changed) {
-        const idx = this.workspaces.findIndex((w) => w.id === id)
-        if (idx >= 0) this.workspaces[idx] = { ...this.workspaces[idx], workingBranch: body.workingBranch }
-      }
+    async renameWorkspaceBranch(id: string, newName: string, renameRemote = false): Promise<Workspace> {
+      const updated = await this._checkoutRequest<Workspace>(id, 'rename-branch', { newName, renameRemote })
+      this._applyCheckout(updated)
+      return updated
+    },
+
+    /** Check out another branch, or create it from the source branch, and attach its open pull request. */
+    async switchWorkspaceBranch(
+      id: string,
+      input: { branch: string; create: boolean; sourceBranch?: string },
+    ): Promise<CheckoutResult> {
+      const result = await this._checkoutRequest<CheckoutResult>(id, 'switch-branch', input)
+      this._applyCheckout(result.workspace)
+      return result
+    },
+
+    async moveWorkspaceWorktree(id: string, path: string): Promise<Workspace> {
+      const updated = await this._checkoutRequest<Workspace>(id, 'move-worktree', { path })
+      this._applyCheckout(updated)
+      return updated
+    },
+
+    /** Put the recorded branch back in the worktree; `resyncWorkspaceBranch` does the opposite. */
+    async restoreWorkspaceBranch(id: string): Promise<void> {
+      this._applyCheckout((await this._checkoutRequest<CheckoutResult>(id, 'restore-branch')).workspace)
+    },
+
+    /**
+     * Make Kōbō follow the branch and folder git really uses. Also called after the agent renames
+     * the branch from within the chat (e.g. `git branch -m …`).
+     */
+    async resyncWorkspaceBranch(
+      id: string,
+    ): Promise<{ changed: boolean; workingBranch: string; worktreePath?: string }> {
+      const body = await this._checkoutRequest<{ changed: boolean; workingBranch: string; worktreePath?: string }>(
+        id,
+        'resync-branch',
+      )
+      if (body.changed)
+        this.updateWorkspaceFromEvent(id, {
+          workingBranch: body.workingBranch,
+          ...(body.worktreePath ? { worktreePath: body.worktreePath } : {}),
+        })
       return body
     },
 

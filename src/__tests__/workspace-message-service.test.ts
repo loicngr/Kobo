@@ -100,6 +100,16 @@ it('does not start a queued workspace without its mission', async () => {
   expect(agent.startAgent).not.toHaveBeenCalled()
 })
 
+it('does not start a workspace that waits for another ticket', async () => {
+  const workspace = vi.mocked(workspaces.getWorkspace)('ws')!
+  vi.mocked(workspaces.getWorkspace).mockReturnValueOnce({
+    ...workspace,
+    ticketBlock: { tickets: [], effort: null, runSetup: true },
+  })
+  await expect(deliverWorkspaceMessage('ws', { content: 'hello' })).rejects.toThrow('waits for another ticket')
+  expect(agent.startAgent).not.toHaveBeenCalled()
+})
+
 it('rejects a missing workspace', async () => {
   vi.mocked(workspaces.getWorkspace).mockReturnValue(null)
   await expect(deliverWorkspaceMessage('missing', { content: 'hello' })).rejects.toThrow('not found')

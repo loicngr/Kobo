@@ -14,6 +14,7 @@ import { putBackKeptAiFor } from './kept-ai-service.js'
 import * as lifecycleHookService from './lifecycle-hook-service.js'
 import { getGlobalSettings } from './settings-service.js'
 import { destroyTerminal } from './terminal-service.js'
+import { recordTicketMerged, releaseReadyWorkspaces, reportTicketClosed } from './ticket-blocker-service.js'
 import { broadcastAll, emitEphemeral } from './websocket-service.js'
 import { getWorkspaceFamily, isWorkspaceDescendantOf } from './workspace-family-service.js'
 import {
@@ -534,6 +535,7 @@ export async function checkPrStatuses(waitForMergeWork = true): Promise<void> {
       }
 
       if (stale() || !pr) return
+      if (pr.state === 'MERGED') recordTicketMerged(ws, pr.base || ws.sourceBranch)
 
       const processed = lastProcessedPr.get(ws.id)
       const prev = processed?.number === pr.number && processed.url === pr.url ? processed : undefined
@@ -550,6 +552,7 @@ export async function checkPrStatuses(waitForMergeWork = true): Promise<void> {
         // still on disk at this point, and a hook that deploys or tags from it
         // must not have the ground removed under it by auto-purge.
         if (pr.state === 'MERGED') void startMergeHook(ws.id, pr, true)
+        else reportTicketClosed(ws)
         // A live controller (including an agent awaiting input) must keep its workspace and descendants.
         // Consume the transition even if it becomes busy while stopping the dev server or terminal.
         const keepBusyWorkspace = (current: Workspace) => {
@@ -752,6 +755,8 @@ async function runOneCheck(): Promise<void> {
   } finally {
     checking = false
   }
+  // Not awaited: a setup script can take minutes, and polling must go on.
+  void releaseReadyWorkspaces().catch((err) => console.error('[pr-watcher] Could not start waiting workspaces:', err))
 }
 
 function scheduleNext(): void {

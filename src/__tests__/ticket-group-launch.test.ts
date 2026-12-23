@@ -109,6 +109,65 @@ describe('readTicketGroup', () => {
     await expect(readTicketGroup(limited, url(100), ['TicketV2'])).rejects.toThrow('rate_limited')
   })
 
+  describe('blocking tickets', () => {
+    const relation = (...ids: number[]) => ({ type: 'relation', relation: ids.map((n) => ({ id: uuid(n) })) })
+    // 1 is done; 2 waits for 1, 3 and 5; 3 waits for 6, which is not shared. 5 is outside the group.
+    const read = async (tool: string, args: object): Promise<unknown> => {
+      const id = (args as Record<string, string>).page_id
+      if (tool === 'API-retrieve-a-data-source')
+        return {
+          properties: {
+            Statut: { status: { groups: [{ name: 'Complete', option_ids: ['ok'] }] } },
+            Bloque: { type: 'relation', relation: { data_source_id: 'tickets-schema' } },
+            'Bloqué par': { type: 'relation', relation: { data_source_id: 'tickets-schema' } },
+            Epic: { type: 'relation', relation: { data_source_id: 'epics' } },
+          },
+        }
+      if (id === uuid(100)) return { object: 'page', properties: { Ticket: { id: 'a', ...relation(1, 2, 3) } } }
+      const blockedBy: Record<string, number[]> = { [uuid(2)]: [1, 3, 5], [uuid(3)]: [6] }
+      if (id === uuid(6)) return { status: 404, object: 'error', code: 'object_not_found' }
+      const page = ticketPage(id!, id === uuid(1) ? 'ok' : 'todo')
+      return { ...page, properties: { ...page.properties, 'Bloqué par': relation(...(blockedBy[id!] ?? [])) } }
+    }
+
+    it('offers only the relations between tickets and applies none by default', async () => {
+      const result = await readTicketGroup(read, url(100), ['Ticket'])
+      expect(result.ticketRelations).toEqual(['Bloque', 'Bloqué par'])
+      expect(result.blockedBySelected).toEqual([])
+      expect(result.tickets.map((ticket) => ticket.blockedBy)).toEqual([[], [], []])
+    })
+
+    it('leaves out other sources of the same database with the API that does not tell them apart', async () => {
+      const old = async (tool: string, args: object): Promise<unknown> => {
+        const relation = (synced: string) => ({
+          relation: { database_id: 'tickets-db', dual_property: { synced_property_name: synced } },
+        })
+        if (tool === 'API-retrieve-a-database')
+          return {
+            properties: {
+              Bloque: relation('Bloqué par'),
+              'Bloqué par': relation('Bloque'),
+              'Pull Requests GitHub': relation('Lié à Tickets'),
+            },
+          }
+        const page = (await read(tool, args)) as { parent?: object }
+        return page.parent ? { ...page, parent: { database_id: 'tickets-db' } } : page
+      }
+      expect((await readTicketGroup(old, url(100), ['Ticket'])).ticketRelations).toEqual(['Bloque', 'Bloqué par'])
+    })
+
+    it('reads who blocks whom, ignores finished blockers and keeps those outside the group', async () => {
+      const result = await readTicketGroup(read, url(100), ['Ticket'], ['Bloqué par ', 'Unknown'])
+      expect(result.blockedBySelected).toEqual(['Bloqué par'])
+      expect(result.tickets.map((ticket) => ticket.blockedBy.map((blocker) => blocker.title))).toEqual([
+        [],
+        ['Ticket 3', 'Ticket 5'],
+        [`https://www.notion.so/${hex(6)}`],
+      ])
+      expect(result.unreadable).toBe(0)
+    })
+  })
+
   it('returns the relations it applied, ignoring outer spaces in saved names', async () => {
     const result = await readTicketGroup(call, url(100), ['TicketV2 ', 'Unknown'])
     expect(result.selected).toEqual(['TicketV2'])
@@ -135,6 +194,24 @@ describe('ticket group launch', () => {
     expect(() => parseGroupTickets([{ url: 'https://example.com', title: 'x' }])).toThrow('Notion URL')
     expect(() => parseGroupTickets([tickets[0], { ...tickets[0] }])).toThrow('Duplicate')
     expect(() => parseGroupTickets([{ url: url(1), title: ' ' }])).toThrow('url and a title')
+  })
+
+  it('accepts blockers, in the group or not, and refuses a loop', () => {
+    const [first, second] = tickets as [(typeof tickets)[0], (typeof tickets)[0]]
+    const outside = { url: url(9), title: ' TK-9 ' }
+    expect(parseGroupTickets([first, { ...second, blockedBy: [first, outside] }])[1]?.blockedBy).toEqual([
+      first,
+      { url: url(9), title: 'TK-9' },
+    ])
+    expect(() =>
+      parseGroupTickets([
+        { ...first, blockedBy: [second] },
+        { ...second, blockedBy: [first] },
+      ]),
+    ).toThrow(`These tickets block each other: ${first.title} → ${second.title} → ${first.title}`)
+    expect(() => parseGroupTickets([{ ...first, blockedBy: [first] }])).toThrow('block each other')
+    expect(() => parseGroupTickets([{ ...first, blockedBy: [{ url: 'nope', title: 'x' }] }])).toThrow()
+    expect(() => parseGroupTickets([{ ...first, blockedBy: 'x' }])).toThrow('blockedBy')
   })
 
   it('names branches after the ticket, with the prefix of the group branch', () => {

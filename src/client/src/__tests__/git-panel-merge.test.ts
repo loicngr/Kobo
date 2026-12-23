@@ -6,6 +6,7 @@ import { createI18n } from 'vue-i18n'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import GitPanel from '../components/GitPanel.vue'
 import PrPanel from '../components/PrPanel.vue'
+import WorkspaceCheckoutDialog from '../components/WorkspaceCheckoutDialog.vue'
 import en from '../i18n/en'
 import { type GitStats, useWorkspaceStore, type Workspace } from '../stores/workspace'
 
@@ -559,5 +560,48 @@ describe('GitHub direct bypass', () => {
     mountPanel()
     await flushPromises()
     expect(wrapper.find('[data-testid="merge-bypass"]').exists()).toBe(false)
+  })
+})
+
+describe('GitPanel branch mismatch', () => {
+  const owned = { ...workspace, worktreeOwned: true } as Workspace
+  async function show(more: Partial<GitStats>) {
+    vi.mocked(store.fetchGitStats).mockResolvedValue({ ...stats, ...more })
+    mountPanel()
+    await wrapper.setProps({ workspace: owned })
+    await flushPromises()
+    return wrapper.find('[data-testid="branch-mismatch"]')
+  }
+
+  it('offers to follow the worktree or to go back to the recorded branch', async () => {
+    const banner = await show({ currentBranch: 'feature/b' })
+    expect(banner.text()).toContain('feature/b')
+    const adopt = vi
+      .spyOn(store, 'resyncWorkspaceBranch')
+      .mockResolvedValue({ changed: true, workingBranch: 'feature/b' })
+    const restore = vi.spyOn(store, 'restoreWorkspaceBranch').mockResolvedValue()
+    await banner.findAll('button')[0]!.trigger('click')
+    await flushPromises()
+    expect(adopt).toHaveBeenCalledWith('ws-a')
+    await wrapper.findAll('[data-testid="branch-mismatch"] button')[1]!.trigger('click')
+    expect(restore).toHaveBeenCalledWith('ws-a')
+  })
+
+  it('closes the dialog when another workspace is selected, so its form never applies there', async () => {
+    await show({})
+    const dialog = () => wrapper.getComponent(WorkspaceCheckoutDialog)
+    dialog().vm.$emit('update:modelValue', true)
+    await flushPromises()
+    expect(dialog().props('modelValue')).toBe(true)
+    await wrapper.setProps({ workspace: { ...owned, id: 'ws-b' } })
+    expect(dialog().props('modelValue')).toBe(false)
+  })
+
+  it.each([
+    ['the branches match', { currentBranch: 'feature/a' }],
+    ['the server does not report the branch', {}],
+    ['a rebase detached HEAD', { currentBranch: null, ongoingOperation: 'rebase' as const }],
+  ])('stays silent when %s', async (_label, more) => {
+    expect((await show(more)).exists()).toBe(false)
   })
 })

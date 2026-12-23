@@ -1044,6 +1044,19 @@ export default {
     'Il principale avvia subito la sua missione. Ogni sotto-workspace parte appena si libera un posto per un agente («Agenti automatici simultanei» nelle impostazioni).',
   'ticketGroup.waitHint':
     "Ogni agente legge il suo prompt iniziale, poi si ferma e attende il tuo messaggio. L'auto-loop non è disponibile in questa modalità.",
+  'ticketGroup.blockedBy': 'Proprietà con i ticket da attendere',
+  'ticketGroup.blockedByHint':
+    "Ad esempio «Bloccato da». La proprietà opposta («Blocca») invertirebbe l'ordine: controlla l'elenco qui sotto. Lascia vuoto per avviare tutti i ticket insieme.",
+  'ticketGroup.waitsFor': 'Attende {tickets}',
+  'ticketGroup.outsideBlockers':
+    'Fuori da questo avvio: {tickets}. I ticket che li attendono partono dopo il merge della loro pull request, se Kōbō ha un workspace per loro; altrimenti avviali tu.',
+  'ticketGroup.loop':
+    "Questi ticket si bloccano a vicenda: {tickets}. Deselezionane uno o correggi l'ordine in Notion.",
+  'ticketGroup.blockedBanner':
+    "In attesa del merge della pull request di {tickets}. Poi l'agente parte da solo sul codice aggiornato.",
+  'ticketGroup.releasingBanner': 'I ticket attesi sono stati uniti. Kōbō sta preparando questo workspace.',
+  'ticketGroup.startAnyway': 'Avvia comunque',
+  'ticketGroup.blockerClosed': 'La pull request di {ticket} è stata chiusa senza merge. «{name}» resta in attesa.',
   'ticketGroup.noTickets': 'Seleziona almeno un ticket del gruppo',
   'ticketGroup.submit': 'Avvia il gruppo ({count} workspace)',
   'ticketGroup.created':
@@ -1828,10 +1841,56 @@ export default {
   'git.branchPulled': 'Branch aggiornata',
   'git.pullFailed': 'Pull fallito',
   'git.renameBranch': 'Rinomina branch',
-  'git.renameBranchPrompt': 'Rinomina `{branch}` in:',
+  'checkout.switch.title': 'Cambia branch',
+  'checkout.switch.intro':
+    'Passa la cartella di questo workspace a un altro branch. La sua PR aperta viene collegata automaticamente.',
+  'checkout.switch.submit': 'Cambia',
+  'checkout.switch.done': 'Ora su `{branch}`',
+  'checkout.switch.donePr': 'Ora su `{branch}`, collegato alla PR #{n}',
+  'checkout.rename.title': 'Rinomina branch',
+  'checkout.rename.intro': 'Anche la cartella viene rinominata quando segue il nome del branch.',
+  'checkout.rename.submit': 'Rinomina',
+  'checkout.move.title': 'Sposta il worktree',
+  'checkout.move.intro':
+    'Sposta la cartella con i file non committati. Le conversazioni restano e il terminale del workspace viene chiuso.',
+  'checkout.move.submit': 'Sposta',
+  'checkout.move.done': 'Worktree spostato in {path}',
+  'checkout.create': 'Crea un nuovo branch',
+  'checkout.branch': 'Branch',
+  'checkout.newBranch': 'Nome del nuovo branch',
+  'checkout.sourceHint': 'Registra il branch di origine senza fare il rebase di questo',
+  'checkout.sourceHintCreate': 'Il nuovo branch parte da qui',
+  'checkout.renameRemote': 'Rinominalo anche su origin',
+  'checkout.path': 'Nuovo percorso',
+  'checkout.pathHint': 'Assoluto, che inizia con ~, o relativo al progetto. Non deve ancora esistere.',
+  'checkout.branchesFailed': 'Impossibile caricare i branch',
+  'checkout.reconciled': 'Worktree e workspace sono sincronizzati',
+  'checkout.findFolder': 'Trova la cartella spostata',
+  'checkout.mismatch': 'Il worktree è su `{actual}`',
+  'checkout.detached': 'Il worktree non è su alcun branch',
+  'checkout.adopt': 'Usa {branch}',
+  'checkout.restore': 'Torna a {branch}',
+  'checkout.error.agent_running': "Ferma prima l'agente",
+  'checkout.error.dev_server_running': 'Ferma prima il server di sviluppo',
+  'checkout.error.dirty_worktree': 'Esegui prima commit o stash delle modifiche',
+  'checkout.error.operation_in_progress': "Termina o annulla prima l'operazione Git in corso",
+  'checkout.error.detached_commits':
+    'Il worktree ha commit che non appartengono ad alcun branch. Crea prima un branch, altrimenti andrebbero persi.',
+  'checkout.error.detached_head': 'Il worktree non è su alcun branch',
+  'checkout.error.branch_exists': 'Questo branch esiste già (locale o su origin)',
+  'checkout.error.branch_not_found': 'Questo branch non esiste',
+  'checkout.conversationReset':
+    '{name}: Vibe non ha potuto spostare la conversazione nella nuova cartella. Il prossimo messaggio ne avvia una nuova.',
+  'checkout.error.open_pull_request':
+    'Una PR è aperta da o verso questo branch: rinominarlo la chiuderebbe o la scollegherebbe. Uniscila o chiudila prima.',
+  'checkout.error.pull_request_unknown':
+    'La CLI della forge non è disponibile: impossibile verificare le PR aperte, e rinominare su origin potrebbe chiuderne una.',
+  'checkout.error.folder_not_found':
+    "Git non conosce un'altra cartella per questo branch. Se l'hai spostata a mano, esegui `git worktree repair <nuovo percorso>` nel progetto, poi riprova.",
+  'checkout.error.remote_ahead': 'origin ha commit che non hai in locale. Esegui prima un pull.',
+  'checkout.error.path_exists': 'Questo percorso esiste già',
+  'checkout.error.same_as_source': 'È il branch di origine del workspace',
   'git.renameBranchSuccess': 'Branch rinominato in `{branch}`',
-  'git.renameBranchFailed': 'Rinomina branch fallita',
-  'git.renameBranchExists': 'Il branch `{branch}` esiste già localmente o su origin',
   'git.diff': 'Modifiche',
   'git.diffReview': 'Modifiche',
   'git.diffReviewTooltip': "Apre il visualizzatore diff in modalità Review — commenti inline + invio batch all'agente",
@@ -2350,7 +2409,7 @@ export default {
     'Quando Claude chiama ExitPlanMode, passare alla modalità interattiva con le normali richieste di autorizzazione. Disattivato: negare l’uscita. Le revisioni in sola lettura restano protette. Le modifiche salvate valgono dalla chiamata successiva.',
   'settings.agentWorkspaceLifecycle': 'Consenti agli agenti di gestire i workspace',
   'settings.agentWorkspaceLifecycleHint':
-    'Attivo: gli agenti avviati da Kōbō possono creare, eliminare, archiviare, ripristinare dall’archivio, eliminare il worktree o ripristinare workspace tramite il MCP gestito, in qualsiasi modalità di permessi. Disattivato per impostazione predefinita. I client MCP esterni non sono interessati. La disattivazione si applica alla chiamata successiva dello strumento; l’attivazione al prossimo avvio o ripresa di un agente. Non copre i server MCP esterni configurati su questa macchina.',
+    'Attivo: gli agenti avviati da Kōbō possono creare, eliminare, archiviare, ripristinare dall’archivio, eliminare il worktree o ripristinare workspace, o cambiarne il branch o la cartella, tramite il MCP gestito, in qualsiasi modalità di permessi. Disattivato per impostazione predefinita. I client MCP esterni non sono interessati. La disattivazione si applica alla chiamata successiva dello strumento; l’attivazione al prossimo avvio o ripresa di un agente. Non copre i server MCP esterni configurati su questa macchina.',
   'settings.showProgressBars': 'Mostra le barre di avanzamento',
   'settings.showProgressBarsHint':
     'Attivo per impostazione predefinita. Nascondere le barre non chiude le attività né interrompe il monitoraggio. Le modifiche si applicano al salvataggio.',
@@ -2366,6 +2425,11 @@ export default {
   'tours.settings.agentWatchdog.title': 'Watchdog di inattività',
   'tours.settings.agentWatchdog.description':
     'Lascia questa opzione disattivata per consentire attese lunghe senza attività visibile. Attivala per chiudere automaticamente le sessioni bloccate. Si applica al prossimo avvio o ripresa dell’agente.',
+  'settings.claudeAutoCompactWindow': 'Compattazione automatica',
+  'settings.claudeAutoCompactWindowHint':
+    "Dimensione del contesto a partire dalla quale Claude riassume la conversazione. Inizia circa 33.000 token prima. Una dimensione minore compatta più spesso. Sostituisce il valore di ~/.claude/settings.json e si applica al prossimo avvio o alla prossima ripresa dell'agente.",
+  'settings.claudeAutoCompactWindowDefault': 'Valore predefinito di Claude',
+  'settings.claudeAutoCompactWindowTokens': '{count} token',
   'settings.executionLimitsSection': 'Limiti di esecuzione',
   'settings.maxConcurrentAgents': 'Agenti automatici simultanei',
   'settings.maxConcurrentAgentsHint':
@@ -2711,6 +2775,7 @@ export default {
   'schedule.admission.compacting': 'Compattazione del contesto in corso.',
   'schedule.admission.quota': 'In attesa del ripristino della quota.',
   'schedule.admission.blocked': 'Ciclo bloccato; risolvi la causa indicata.',
+  'schedule.admission.ticket': 'Questo workspace attende un altro ticket.',
   'schedule.admission.capacity': 'Limite di concorrenza raggiunto: {running}/{limit} sessioni.',
   'schedule.panelTitle': 'Automazione',
   'schedule.panelDescription':

@@ -1923,6 +1923,7 @@ function launchAgent(
   if (!launch?.parallelReview) assertWorkspaceNotCompacting(workspaceId)
   if (workspace.archivedAt) throw new Error(`Workspace '${workspaceId}' is archived`)
   if (workspace.worktreePurgedAt) throw new Error(`Workspace '${workspaceId}' worktree is purged`)
+  if (workspace.ticketBlock) throw new Error(`Workspace '${workspaceId}' is waiting for another ticket`)
 
   const registry = launch?.parallelReview ? parallelReviewControllers : controllers
   const engineId = launch?.parallelReview?.engine ?? launch?.engineOverride ?? readWorkspaceEngineId(workspaceId)
@@ -2065,6 +2066,7 @@ function launchAgent(
   const options: StartOptions = {
     workspaceId,
     watchdogEnabled: getGlobalSettings().agentWatchdogEnabled === true,
+    autoCompactWindow: getGlobalSettings().claudeAutoCompactWindow,
     onExitPlanMode: () => {
       if (
         engine.id !== 'claude-code' ||
@@ -3867,7 +3869,7 @@ export function forgetRateLimitInfo(workspaceId: string): void {
  * Invalidate only the failed session. Other conversations (especially a
  * pending review's source) remain valid and must stay explicitly resumable.
  */
-function clearStaleEngineSessionId(workspaceId: string, agentSessionId: string): void {
+export function clearStaleEngineSessionId(workspaceId: string, agentSessionId: string): void {
   try {
     const db = getDb()
     db.prepare('UPDATE agent_sessions SET engine_session_id = NULL WHERE workspace_id = ? AND id = ?').run(

@@ -171,6 +171,7 @@ export function getAutomaticAdmissionStatus(workspaceId: string): AutomaticAdmis
   // Manual schedules can resume an expired quota; active loops remain owned by quota recovery.
   else if ((row.status === 'quota' && row.auto_loop === 1) || quotaBackoffService.getPending(workspaceId))
     reason = 'quota'
+  else if (getWorkspace(workspaceId)?.ticketBlock) reason = 'ticket'
   else if (getRuntime(workspaceId).state === 'blocked') reason = 'blocked'
   else if ((limit > 0 && running >= limit) || isInitialLaunchQueued(workspaceId)) reason = 'capacity'
   return { allowed: reason === null, reason, running, limit }

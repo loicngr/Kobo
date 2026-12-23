@@ -121,7 +121,7 @@ describe('auto-loop-service', () => {
     const svc = await import('../server/services/auto-loop-service.js')
     const orch = await import('../server/services/agent/orchestrator.js')
     const settings = await import('../server/services/settings-service.js')
-    const { archiveWorkspace, createWorkspace, setInitialPrompt } = await import(
+    const { archiveWorkspace, createWorkspace, setInitialPrompt, setWorkspaceTicketBlock } = await import(
       '../server/services/workspace-service.js'
     )
     const add = (name: string) => {
@@ -129,6 +129,9 @@ describe('auto-loop-service', () => {
       setInitialPrompt(id, `Mission ${name}`)
       return id
     }
+    const waiting = add('waiting')
+    setWorkspaceTicketBlock(waiting, { tickets: [], effort: null, runSetup: true })
+    expect(svc.getAutomaticAdmissionStatus(waiting)).toMatchObject({ allowed: false, reason: 'ticket' })
     const [archived, byHand, second, third] = ['archived', 'by-hand', 'second', 'third'].map(add)
     const start = vi.fn()
     vi.mocked(settings.getGlobalSettings).mockReturnValue({ maxConcurrentAgents: 1 } as never)

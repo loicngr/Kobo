@@ -6,6 +6,7 @@ import { resetDb } from '../helpers/reset-db.js'
 
 const networkSettings = vi.hoisted(() => ({
   agentWatchdogEnabled: false,
+  claudeAutoCompactWindow: 0,
   autoExitPlanMode: false,
   networkAccessEnabled: true,
   networkAccessBehindProxy: false,
@@ -156,6 +157,21 @@ describe('orchestrator memory context', () => {
     networkSettings.autoExitPlanMode = true
     expect(options.onExitPlanMode!()).toBe(false)
     expect(getMemoryCapability(memoryToken)).toBeUndefined()
+  })
+
+  it('captures the Claude compaction window on each launch', async () => {
+    const workspace = await createWorkspace('claude-code')
+    const capture = makeEngine('claude-code')
+    const { _registerEngineForTest } = await import('../../server/services/agent/engines/registry.js')
+    _registerEngineForTest(capture.engine)
+    const orchestrator = await import('../../server/services/agent/orchestrator.js')
+    for (const window of [200_000, 0]) {
+      networkSettings.claudeAutoCompactWindow = window
+      orchestrator.startAgent(workspace.id, workspace.projectPath, 'Run task')
+      await flush()
+      expect(capture.starts.at(-1)?.autoCompactWindow).toBe(window)
+      await orchestrator.stopAgentAndWait(workspace.id)
+    }
   })
 
   it.each(['claude-code', 'codex', 'mistral-vibe'] as const)(

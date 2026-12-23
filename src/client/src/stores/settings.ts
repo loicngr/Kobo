@@ -122,6 +122,7 @@ interface GlobalSettings {
   maxConcurrentAgents: number
   autoLoopMaxRetries: number
   agentWatchdogEnabled: boolean
+  claudeAutoCompactWindow: number
   forceImmediateMessages: boolean
   autoExitPlanMode?: boolean
   agentWorkspaceLifecycleEnabled: boolean
@@ -182,6 +183,7 @@ interface GlobalSettings {
   notionInProgressStatus: string
   notionAssigneeProperty: string
   notionGroupTicketProperties: string[]
+  notionBlockedByProperties: string[]
   notionUserId: string
   /**
    * Default permission mode per engine, applied at workspace creation when the
@@ -291,6 +293,7 @@ export const useSettingsStore = defineStore('settings', {
       maxConcurrentAgents: 2,
       autoLoopMaxRetries: 5,
       agentWatchdogEnabled: false,
+      claudeAutoCompactWindow: 0,
       forceImmediateMessages: false,
       autoExitPlanMode: false,
       agentWorkspaceLifecycleEnabled: false,
@@ -328,6 +331,7 @@ export const useSettingsStore = defineStore('settings', {
       notionInProgressStatus: '',
       notionAssigneeProperty: '',
       notionGroupTicketProperties: [],
+      notionBlockedByProperties: [],
       notionUserId: '',
       defaultPermissionModeByEngine: { 'claude-code': 'plan', codex: 'plan', 'mistral-vibe': 'interactive' } as Record<
         string,

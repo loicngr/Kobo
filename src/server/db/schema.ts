@@ -31,6 +31,13 @@ export function initWorkspaceParentSchema(db: Database.Database): void {
   db.exec('CREATE INDEX IF NOT EXISTS idx_workspaces_parent_workspace_id ON workspaces(parent_workspace_id)')
 }
 
+/** Tickets a workspace waits for before its first launch, as JSON; NULL when it waits for none. */
+export function initTicketBlockSchema(db: Database.Database): void {
+  const columns = db.pragma('table_info(workspaces)') as { name: string }[]
+  if (columns.length && !columns.some((column) => column.name === 'ticket_block'))
+    db.exec('ALTER TABLE workspaces ADD COLUMN ticket_block TEXT')
+}
+
 /** Create all tables and indexes for a fresh install. Not used for upgrades -- see migrations.ts. */
 export function initSchema(db: Database.Database): void {
   db.exec(`
@@ -293,4 +300,5 @@ export function initSchema(db: Database.Database): void {
   initWorkspaceParentSchema(db)
   initSharedSlackChannels(db)
   initWorkflowRunSchema(db)
+  initTicketBlockSchema(db)
 }

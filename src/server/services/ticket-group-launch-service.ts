@@ -1,4 +1,4 @@
-import { type GroupTicketInput, MAX_GROUP_TICKETS } from '../../shared/ticket-group.js'
+import { findTicketLoop, type GroupTicketInput, MAX_GROUP_TICKETS, type TicketRef } from '../../shared/ticket-group.js'
 import { slugifyBranchSegment } from '../utils/git-ops.js'
 import { deferUntilWorkspaceAvailable, isWorkspaceLifecycleBusy } from '../utils/workspace-lifecycle-guard.js'
 import { isShuttingDown } from './agent/orchestrator.js'
@@ -20,16 +20,40 @@ export function parseGroupTickets(value: unknown): GroupTicketInput[] {
   if (!Array.isArray(value) || value.length === 0) throw new Error('groupTickets must be a non-empty array')
   if (value.length > MAX_GROUP_TICKETS)
     throw new Error(`A ticket group can launch at most ${MAX_GROUP_TICKETS} tickets`)
-  const seen = new Set<string>()
-  return value.map((entry) => {
+  const parseRef = (entry: unknown): TicketRef => {
     const { url, title } = (entry ?? {}) as Record<string, unknown>
     if (typeof url !== 'string' || typeof title !== 'string' || !title.trim())
       throw new Error('Each group ticket needs a url and a title')
-    const id = parseNotionUrl(url)
-    if (seen.has(id)) throw new Error(`Duplicate group ticket: ${title.trim()}`)
-    seen.add(id)
+    parseNotionUrl(url)
     return { url, title: title.trim() }
+  }
+  const seen = new Set<string>()
+  const tickets = value.map((entry): GroupTicketInput => {
+    const ticket = parseRef(entry)
+    const id = parseNotionUrl(ticket.url)
+    if (seen.has(id)) throw new Error(`Duplicate group ticket: ${ticket.title}`)
+    seen.add(id)
+    const { blockedBy } = entry as { blockedBy?: unknown }
+    if (blockedBy === undefined) return ticket
+    if (!Array.isArray(blockedBy) || blockedBy.length > MAX_GROUP_TICKETS)
+      throw new Error('blockedBy must be a list of tickets')
+    return blockedBy.length ? { ...ticket, blockedBy: blockedBy.map(parseRef) } : ticket
   })
+  const loop = findTicketLoop(tickets)
+  if (loop) throw new Error(`These tickets block each other: ${loop.map((ticket) => ticket.title).join(' → ')}`)
+  return tickets
+}
+
+/** Which tickets wait, for the agents: Kōbō starts them, nobody has to poll or relay. */
+function groupOrder(tickets: GroupTicketInput[]): string {
+  const waits = tickets.flatMap((ticket) =>
+    ticket.blockedBy?.length
+      ? [`- ${ticket.title} waits for ${ticket.blockedBy.map((blocker) => blocker.title).join(', ')}`]
+      : [],
+  )
+  return waits.length
+    ? `\n\n### Order\n\nKōbō starts these sub-workspaces by itself, once the pull requests of the tickets they wait for are merged into their source branch. Until then they refuse messages.\n\n${waits.join('\n')}`
+    : ''
 }
 
 function groupHeader(
@@ -62,7 +86,7 @@ export function buildGroupMasterContext(
 
 This workspace manages the ticket group "${group.title}" (${groupUrl}), for example an epic or a project. Every ticket below gets its own sub-workspace, with its own worktree, branch and agent. The sub-workspaces implement the tickets; you manage them.
 
-${groupHeader(group, groupUrl, tickets)}
+${groupHeader(group, groupUrl, tickets)}${groupOrder(tickets)}
 
 ### Your role
 
@@ -83,7 +107,11 @@ export function buildGroupTicketContext(
 
 This workspace handles one ticket of the ticket group "${group.title}" (${groupUrl}). Its parent, "${master.name}" (workspace ID ${master.id}), is the master workspace that manages every sub-workspace of the group.
 
-${groupHeader(group, groupUrl, tickets, ticket.url)}
+${groupHeader(group, groupUrl, tickets, ticket.url)}${
+  ticket.blockedBy?.length
+    ? `\n\nThis ticket waited for: ${ticket.blockedBy.map((blocker) => blocker.title).join(', ')}. Kōbō starts you once their pull requests are merged into your source branch, unless the user chose to start you earlier: check that their work is in your branch before relying on it.`
+    : ''
+}
 
 ### Your role
 

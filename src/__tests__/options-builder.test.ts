@@ -23,6 +23,15 @@ describe('buildClaudeOptions', () => {
     expect(effectivePrompt.endsWith('hello')).toBe(true)
   })
 
+  it('compacts at the chosen window, even when the user settings turned compaction off', () => {
+    const build = (autoCompactWindow?: number) =>
+      buildClaudeOptions({ prompt: 'p', agentPermissionMode: 'bypass', workingDir: '/x', autoCompactWindow }).options
+    expect(build(200_000).settings).toEqual({ autoCompactWindow: 200_000, autoCompactEnabled: true })
+    // 0 leaves the decision to Claude and to the user's own settings.
+    expect(build(0).settings).toBeUndefined()
+    expect(build().settings).toBeUndefined()
+  })
+
   it('documents the MCP auto-loop control for fresh sessions', () => {
     const { effectivePrompt } = buildClaudeOptions({
       prompt: 'hello',

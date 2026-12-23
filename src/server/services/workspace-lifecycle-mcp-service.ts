@@ -83,6 +83,30 @@ export async function executeWorkspaceLifecycleTool(
   }
   if (name === 'run_setup_script') return request(dispatch, `${path}/run-setup-script`, 'setup', 'POST')
   if (name === 'set_workspace_status') return request(dispatch, path, 'set-status', 'PATCH', { status: input.status })
+  if (name === 'switch_workspace_branch')
+    return request(dispatch, `${path}/switch-branch`, 'switch-branch', 'POST', {
+      branch: input.branch,
+      create: input.create,
+      sourceBranch: input.source_branch,
+    })
+  if (name === 'rename_workspace_branch')
+    return request(dispatch, `${path}/rename-branch`, 'rename-branch', 'POST', {
+      newName: input.new_name,
+      renameRemote: input.rename_remote,
+    })
+  if (name === 'move_workspace_worktree')
+    return request(dispatch, `${path}/move-worktree`, 'move-worktree', 'POST', { path: input.path })
+  if (name === 'reconcile_workspace_checkout')
+    return request(
+      dispatch,
+      `${path}/${input.mode === 'restore' ? 'restore-branch' : 'resync-branch'}`,
+      'reconcile',
+      'POST',
+    )
+  if (name === 'change_workspace_source_branch')
+    return request(dispatch, `${path}/change-source-branch`, 'change-source-branch', 'POST', {
+      newBase: (input.source_branch as string).trim(),
+    })
   const confirmation = input.confirm_parent_only === true ? { confirmParentOnly: true } : undefined
   if (name === 'archive_workspace') return request(dispatch, `${path}/archive`, 'archive', 'POST', confirmation)
   if (name === 'purge_workspace_worktree') return request(dispatch, `${path}/purge-worktree`, 'purge', 'POST')

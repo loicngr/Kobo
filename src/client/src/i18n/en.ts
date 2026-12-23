@@ -1032,6 +1032,18 @@ export default {
     'The master starts its mission immediately. Each sub-workspace starts as soon as an agent slot is free ("Concurrent automatic agents" in Settings).',
   'ticketGroup.waitHint':
     'Each agent reads its initial prompt, then stops and waits for your message. Auto-loop is unavailable in this mode.',
+  'ticketGroup.blockedBy': 'Property listing the tickets a ticket waits for',
+  'ticketGroup.blockedByHint':
+    'For example "Blocked by". The opposite property ("Blocks") would reverse the order: check the list below. Leave empty to start every ticket at once.',
+  'ticketGroup.waitsFor': 'Waits for {tickets}',
+  'ticketGroup.outsideBlockers':
+    'Not in this launch: {tickets}. The tickets that wait for them start once their pull request is merged, if Kōbō has a workspace for them; otherwise start them yourself.',
+  'ticketGroup.loop': 'These tickets block each other: {tickets}. Untick one of them or fix the order in Notion.',
+  'ticketGroup.blockedBanner':
+    'Waiting for the pull request of {tickets} to be merged. The agent then starts by itself on the updated code.',
+  'ticketGroup.releasingBanner': 'The tickets it waited for are merged. Kōbō is preparing this workspace.',
+  'ticketGroup.startAnyway': 'Start anyway',
+  'ticketGroup.blockerClosed': 'The pull request of {ticket} was closed without being merged. "{name}" keeps waiting.',
   'ticketGroup.noTickets': 'Select at least one ticket of the group',
   'ticketGroup.submit': 'Launch the group ({count} workspaces)',
   'ticketGroup.created':
@@ -1809,10 +1821,56 @@ export default {
   'git.branchPulled': 'Branch pulled',
   'git.pullFailed': 'Pull failed',
   'git.renameBranch': 'Rename branch',
-  'git.renameBranchPrompt': 'Rename `{branch}` to:',
+  'checkout.switch.title': 'Switch branch',
+  'checkout.switch.intro':
+    "Checks out another branch in this workspace's folder. Its open pull request is attached automatically.",
+  'checkout.switch.submit': 'Switch',
+  'checkout.switch.done': 'Now on `{branch}`',
+  'checkout.switch.donePr': 'Now on `{branch}`, attached to pull request #{n}',
+  'checkout.rename.title': 'Rename branch',
+  'checkout.rename.intro': 'The folder is renamed too when it follows the branch name.',
+  'checkout.rename.submit': 'Rename',
+  'checkout.move.title': 'Move worktree',
+  'checkout.move.intro':
+    'Moves the folder with its uncommitted files. Conversations are kept and the workspace terminal is closed.',
+  'checkout.move.submit': 'Move',
+  'checkout.move.done': 'Worktree moved to {path}',
+  'checkout.create': 'Create a new branch',
+  'checkout.branch': 'Branch',
+  'checkout.newBranch': 'New branch name',
+  'checkout.sourceHint': 'Records the source branch without rebasing this one',
+  'checkout.sourceHintCreate': 'The new branch starts from here',
+  'checkout.renameRemote': 'Also rename it on origin',
+  'checkout.path': 'New path',
+  'checkout.pathHint': 'Absolute, starting with ~, or relative to the project. Must not exist yet.',
+  'checkout.branchesFailed': 'Unable to load the branches',
+  'checkout.reconciled': 'Worktree and workspace are in sync',
+  'checkout.findFolder': 'Find the moved folder',
+  'checkout.mismatch': 'The worktree is on `{actual}`',
+  'checkout.detached': 'The worktree is not on any branch',
+  'checkout.adopt': 'Use {branch}',
+  'checkout.restore': 'Go back to {branch}',
+  'checkout.error.agent_running': 'Stop the agent first',
+  'checkout.error.dev_server_running': 'Stop the development server first',
+  'checkout.error.dirty_worktree': 'Commit or stash your changes first',
+  'checkout.error.operation_in_progress': 'Finish or abort the ongoing Git operation first',
+  'checkout.error.detached_commits':
+    'The worktree has commits that belong to no branch. Create a branch there first, or they would be lost.',
+  'checkout.error.detached_head': 'The worktree is not on any branch',
+  'checkout.error.branch_exists': 'This branch already exists (local or on origin)',
+  'checkout.error.branch_not_found': 'This branch does not exist',
+  'checkout.conversationReset':
+    '{name}: Vibe could not move its conversation to the new folder. The next message starts a fresh one.',
+  'checkout.error.open_pull_request':
+    'A pull request is open from or into this branch: renaming would close or detach it. Merge or close it first.',
+  'checkout.error.pull_request_unknown':
+    'The forge CLI is unavailable: open pull requests cannot be checked, and renaming on origin could close one.',
+  'checkout.error.folder_not_found':
+    'Git knows no other folder for this branch. If you moved it by hand, run `git worktree repair <new path>` in the project, then retry.',
+  'checkout.error.remote_ahead': 'origin has commits you do not have locally. Pull them first.',
+  'checkout.error.path_exists': 'This path already exists',
+  'checkout.error.same_as_source': 'This is the source branch of the workspace',
   'git.renameBranchSuccess': 'Branch renamed to `{branch}`',
-  'git.renameBranchFailed': 'Failed to rename branch',
-  'git.renameBranchExists': 'Branch `{branch}` already exists locally or on origin',
   'git.diff': 'Changes',
   'git.diffReview': 'Changes',
   'git.diffReviewTooltip': 'Open the diff viewer in Review mode — inline comments + batch submit to the agent',
@@ -2324,7 +2382,7 @@ export default {
     'When Claude calls ExitPlanMode, switch to interactive mode with normal permission requests. Disabled: deny the exit. Read-only reviews remain protected. Saved changes apply to the next call.',
   'settings.agentWorkspaceLifecycle': 'Allow agents to manage workspaces',
   'settings.agentWorkspaceLifecycleHint':
-    'When on, agents launched by Kōbō may create, delete, archive, unarchive, purge or restore workspaces through the managed MCP, in any permission mode. Off by default. External MCP clients are not affected. Turning it off applies at the next tool call; turning it on applies at the next launch or resume of an agent. It does not cover external MCP servers configured on this machine.',
+    'When on, agents launched by Kōbō may create, delete, archive, unarchive, purge or restore workspaces, or change their branch or folder, through the managed MCP, in any permission mode. Off by default. External MCP clients are not affected. Turning it off applies at the next tool call; turning it on applies at the next launch or resume of an agent. It does not cover external MCP servers configured on this machine.',
   'settings.showProgressBars': 'Show progress bars',
   'settings.showProgressBarsHint':
     'Enabled by default. Hiding bars does not dismiss activities or stop their tracking. Changes apply as soon as you save.',
@@ -2340,6 +2398,11 @@ export default {
   'tours.settings.agentWatchdog.title': 'Agent inactivity watchdogs',
   'tours.settings.agentWatchdog.description':
     'Leave this off to let long tasks wait silently. Enable it to automatically close stalled sessions. Changes apply on the next agent start or resume.',
+  'settings.claudeAutoCompactWindow': 'Automatic compaction',
+  'settings.claudeAutoCompactWindowHint':
+    "Context size at which Claude summarises the conversation. It starts about 33,000 tokens earlier. A smaller size compacts more often. Replaces the value in ~/.claude/settings.json and applies at the agent's next launch or resume.",
+  'settings.claudeAutoCompactWindowDefault': 'Claude default',
+  'settings.claudeAutoCompactWindowTokens': '{count} tokens',
   'settings.executionLimitsSection': 'Execution limits',
   'settings.maxConcurrentAgents': 'Concurrent automatic agents',
   'settings.maxConcurrentAgentsHint': '0 = unlimited. Applies to automatic sessions only; manual starts are exempt.',
@@ -2676,6 +2739,7 @@ export default {
   'schedule.admission.compacting': 'Context compaction is in progress.',
   'schedule.admission.quota': 'Waiting for quota recovery.',
   'schedule.admission.blocked': 'Auto-loop is blocked; resolve its reported cause.',
+  'schedule.admission.ticket': 'This workspace waits for another ticket.',
   'schedule.admission.capacity': 'Concurrency limit reached: {running}/{limit} sessions.',
   'schedule.panelTitle': 'Automation',
   'schedule.panelDescription': 'Wake this workspace later or run instructions on a schedule.',

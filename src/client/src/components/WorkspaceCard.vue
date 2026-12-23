@@ -82,6 +82,10 @@
         {{ workspace.agentDescription || workspace.description }}
       </div>
       <AutoLoopChip :workspace="workspace" class="q-mt-xs" />
+      <div v-if="waitsFor" class="text-caption text-kobo-3 q-mt-xs">
+        <q-icon name="hourglass_empty" aria-hidden="true" />
+        {{ $t('ticketGroup.waitsFor', { tickets: waitsFor }) }}
+      </div>
       <!-- The attention group wants every label; the other groups only want an
            in-flight CI recap. Deliberate, documented in WorkspaceAttentionLabels. -->
       <WorkspaceAttentionLabels v-if="showsSignals" :workspace="workspace" :ci-recap-only="variant !== 'attention'" />
@@ -130,6 +134,7 @@ import { projectColorFor, projectNameFor, projectTextColorFor } from 'src/utils/
 import { workspaceStatusKey } from 'src/utils/workspace-status'
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { pendingTickets } from '../../../shared/ticket-group'
 import { showsDrawerSignals } from '../../../shared/workspace-notifications'
 
 const props = defineProps<{
@@ -237,6 +242,7 @@ const statusLabel = computed(() => {
 // The archived variant deliberately drops the unread emphasis: an archived
 // workspace has nothing left to read.
 // A drawer-muted workspace shows no unread emphasis and no attention labels (stored state is untouched).
+const waitsFor = computed(() => pendingTickets(props.workspace.ticketBlock))
 const showsSignals = computed(() => showsDrawerSignals(props.workspace.notificationPrefs))
 
 // Only a drawer-muted workspace can sit in the idle group with a non-idle status; its status must stay readable.

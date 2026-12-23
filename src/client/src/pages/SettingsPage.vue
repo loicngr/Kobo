@@ -361,6 +361,21 @@
                   outlined
                   class="settings-input q-mb-md"
                 />
+
+                <div class="text-subtitle2 q-mb-sm">{{ $t('settings.claudeAutoCompactWindow') }}</div>
+                <div class="text-caption text-kobo-3 q-mb-sm">{{ $t('settings.claudeAutoCompactWindowHint') }}</div>
+                <q-select
+                  v-model="globalClaudeAutoCompactWindow"
+                  :options="claudeAutoCompactWindowOptions"
+                  :aria-label="$t('settings.claudeAutoCompactWindow')"
+                  data-test="claude-auto-compact-window"
+                  emit-value
+                  map-options
+                  dense
+                  dark
+                  outlined
+                  class="settings-input"
+                />
               </section>
 
               <section class="settings-subcard q-pa-md" aria-labelledby="settings-codex-title">
@@ -1622,6 +1637,20 @@ where ffmpeg</pre>
                 hide-dropdown-icon
                 input-debounce="0"
                 class="settings-input"
+              />
+              <q-select
+                v-model="globalNotionBlockedByProperties"
+                :label="$t('ticketGroup.blockedBy')"
+                :hint="$t('ticketGroup.blockedByHint')"
+                dark
+                outlined
+                multiple
+                use-input
+                use-chips
+                new-value-mode="add-unique"
+                hide-dropdown-icon
+                input-debounce="0"
+                class="settings-input q-mt-md"
               />
             </div>
 
@@ -3141,6 +3170,14 @@ const maxRunningDevServersValid = computed(
 const globalStopDevServersOnShutdown = ref(true)
 const globalKeepAiFolderOnPurge = ref(true)
 const globalAwaitingUserReminderMinutes = ref(0)
+const globalClaudeAutoCompactWindow = ref(0)
+const claudeAutoCompactWindowOptions = computed(() => [
+  { value: 0, label: t('settings.claudeAutoCompactWindowDefault') },
+  ...[100_000, 150_000, 200_000, 300_000, 400_000, 500_000, 750_000].map((value) => ({
+    value,
+    label: t('settings.claudeAutoCompactWindowTokens', { count: value.toLocaleString(locale.value) }),
+  })),
+])
 const globalActivityDigestEnabled = ref(true)
 const globalWsEventsRetentionDays = ref(0)
 const globalWsEventsKeepPerWorkspace = ref(0)
@@ -3293,6 +3330,7 @@ const globalNotionStatusProperty = ref('')
 const globalNotionStatus = ref('')
 const globalNotionAssigneeProperty = ref('')
 const globalNotionGroupTicketProperties = ref<string[]>([])
+const globalNotionBlockedByProperties = ref<string[]>([])
 const globalNotionUserId = ref('')
 const globalShowVerboseSystemMessages = ref(false)
 const globalShowThinkingBlocks = ref(true)
@@ -4238,6 +4276,7 @@ function readGlobalForm(): Record<string, unknown> {
     maxConcurrentAgents: globalMaxConcurrentAgents.value,
     autoLoopMaxRetries: globalAutoLoopMaxRetries.value,
     agentWatchdogEnabled: globalAgentWatchdogEnabled.value,
+    claudeAutoCompactWindow: globalClaudeAutoCompactWindow.value,
     forceImmediateMessages: globalForceImmediateMessages.value,
     autoExitPlanMode: globalAutoExitPlanMode.value,
     agentWorkspaceLifecycleEnabled: globalAgentWorkspaceLifecycleEnabled.value,
@@ -4269,6 +4308,7 @@ function readGlobalForm(): Record<string, unknown> {
     notionStatus: globalNotionStatus.value,
     notionAssigneeProperty: globalNotionAssigneeProperty.value,
     notionGroupTicketProperties: globalNotionGroupTicketProperties.value,
+    notionBlockedByProperties: globalNotionBlockedByProperties.value,
     notionUserId: globalNotionUserId.value,
     notionInitialPrompt: globalNotionInitialPrompt.value,
     sentryInitialPrompt: globalSentryInitialPrompt.value,
@@ -4390,6 +4430,7 @@ function syncGlobalForm() {
   globalMaxConcurrentAgents.value = store.global.maxConcurrentAgents ?? 2
   globalAutoLoopMaxRetries.value = store.global.autoLoopMaxRetries ?? 5
   globalAgentWatchdogEnabled.value = store.global.agentWatchdogEnabled === true
+  globalClaudeAutoCompactWindow.value = store.global.claudeAutoCompactWindow ?? 0
   globalForceImmediateMessages.value = store.global.forceImmediateMessages === true
   globalAutoExitPlanMode.value = store.global.autoExitPlanMode === true
   globalAgentWorkspaceLifecycleEnabled.value = store.global.agentWorkspaceLifecycleEnabled === true
@@ -4446,6 +4487,7 @@ function syncGlobalForm() {
   globalNotionStatus.value = store.global.notionInProgressStatus ?? ''
   globalNotionAssigneeProperty.value = store.global.notionAssigneeProperty ?? ''
   globalNotionGroupTicketProperties.value = [...(store.global.notionGroupTicketProperties ?? [])]
+  globalNotionBlockedByProperties.value = [...(store.global.notionBlockedByProperties ?? [])]
   globalNotionUserId.value = store.global.notionUserId ?? ''
   globalNotionInitialPrompt.value = store.global.notionInitialPromptTemplate ?? ''
   globalSentryInitialPrompt.value = store.global.sentryInitialPromptTemplate ?? ''
@@ -4811,6 +4853,7 @@ async function saveGlobal() {
       maxConcurrentAgents: globalMaxConcurrentAgents.value as number,
       autoLoopMaxRetries: globalAutoLoopMaxRetries.value,
       agentWatchdogEnabled: globalAgentWatchdogEnabled.value,
+      claudeAutoCompactWindow: globalClaudeAutoCompactWindow.value,
       forceImmediateMessages: globalForceImmediateMessages.value,
       autoExitPlanMode: globalAutoExitPlanMode.value,
       agentWorkspaceLifecycleEnabled: globalAgentWorkspaceLifecycleEnabled.value,
@@ -4842,6 +4885,7 @@ async function saveGlobal() {
       notionInProgressStatus: globalNotionStatus.value,
       notionAssigneeProperty: globalNotionAssigneeProperty.value,
       notionGroupTicketProperties: globalNotionGroupTicketProperties.value,
+      notionBlockedByProperties: globalNotionBlockedByProperties.value,
       notionUserId: globalNotionUserId.value,
       notionInitialPromptTemplate: globalNotionInitialPrompt.value,
       sentryInitialPromptTemplate: globalSentryInitialPrompt.value,

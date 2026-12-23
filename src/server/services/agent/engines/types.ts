@@ -100,6 +100,8 @@ export interface StartOptions {
   onNativeSpawn?: (state: 'busy' | 'started') => void
   /** Global inactivity watchdog opt-in. Undefined/false leaves long silent work running. */
   watchdogEnabled?: boolean
+  /** Claude Code only: context window, in tokens, at which it compacts. 0 or undefined keeps Claude's own. */
+  autoCompactWindow?: number
   /** Authorizes a live Claude Plan exit and synchronizes backend capabilities. */
   onExitPlanMode?: () => boolean
   workspaceId: string

@@ -147,7 +147,10 @@ export function resolveWorkspaceWorktreePath(
   return flavor.join(root, ...slugSegment, ...branchPathSegments(workingBranch))
 }
 
-/** Resolve a renamed worktree next to its current path when the current path still matches its branch. */
+/**
+ * Resolve a renamed worktree next to its current path when the current path still matches its branch.
+ * Otherwise the folder was chosen on purpose (moved, or kept after a branch switch): it stays where it is.
+ */
 export function resolveSiblingWorkspaceWorktreePath(
   projectPath: string,
   worktreePath: string,
@@ -161,9 +164,8 @@ export function resolveSiblingWorkspaceWorktreePath(
   const currentSuffix = `${flavor.sep}${flavor.join(...slugSegment, ...branchPathSegments(currentBranch))}`
   const comparablePath = flavor === path.win32 ? normalizedWorktreePath.toLowerCase() : normalizedWorktreePath
   const comparableSuffix = flavor === path.win32 ? currentSuffix.toLowerCase() : currentSuffix
-  const root = comparablePath.endsWith(comparableSuffix)
-    ? normalizedWorktreePath.slice(0, -currentSuffix.length)
-    : resolveWorktreesRoot(projectPath)
+  if (!comparablePath.endsWith(comparableSuffix)) return worktreePath
+  const root = normalizedWorktreePath.slice(0, -currentSuffix.length)
   return flavor.join(root, ...slugSegment, ...branchPathSegments(nextBranch))
 }
 

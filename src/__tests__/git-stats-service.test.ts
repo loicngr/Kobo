@@ -6,6 +6,7 @@ vi.mock('../server/utils/git-ops.js', () => ({
   getStructuredDiffStatsBetweenAsync: vi.fn(() => Promise.resolve({ filesChanged: 5, insertions: 40, deletions: 12 })),
   getUnpushedCountAsync: vi.fn(() => Promise.resolve(2)),
   getWorkingTreeStatusAsync: vi.fn(() => Promise.resolve({ staged: 1, modified: 2, untracked: 0 })),
+  getCheckedOutBranchAsync: vi.fn(() => Promise.resolve('feat/x')),
   getOngoingGitOperation: vi.fn(() => null),
 }))
 vi.mock('../server/services/forge/resolve.js', () => ({ resolveForge: vi.fn(() => 'github') }))
@@ -35,6 +36,7 @@ describe('computeGitStats', () => {
       prState: 'OPEN',
       unpushedCount: 2,
       workingTree: { staged: 1, modified: 2, untracked: 0 },
+      currentBranch: 'feat/x',
       ongoingOperation: null,
       forge: {
         id: 'github',

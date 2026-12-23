@@ -282,6 +282,34 @@ split position are remembered in this browser; on small screens, a strip of the
 chat remains visible so you can tap outside a panel to close it. Sidebar actions
 wrap onto additional lines when needed, keeping Settings and Create accessible.
 
+## Change the branch or the folder of a workspace
+
+Open the menu of the Git panel. Stop the agent and the development server first.
+
+- **Switch branch** checks out another branch, local or on origin, or creates one from the source branch you
+  choose. Kōbō then looks for the open pull request of that branch and attaches it to the workspace; its base
+  becomes the source branch. Without an open pull request, the previous one is detached. Commit or stash your
+  changes first. The folder does not move. Choosing another source branch here only records it; use
+  **Change source branch** to move existing commits onto it.
+- **Rename branch** renames the local branch, and its folder when the folder follows the branch name.
+  **Also rename it on origin** pushes the new name and deletes the old one in a single operation. Any rename
+  is refused while a pull request is open from the branch, because it is found by branch name and would be closed
+  or detached. A rename on origin is also refused while one targets the branch, and when origin has commits you do
+  not have locally. Workspaces that use the branch as their source follow the new name.
+- **Move worktree** moves the folder to a path that does not exist yet: absolute, starting with `~`, or relative
+  to the project. Uncommitted files and conversations are kept, and the workspace terminal is closed. Mistral Vibe needs a version
+  that ships `vibe-app-server` with session relocation (checked with 3.1.5); otherwise Kōbō warns you and the next
+  message starts a fresh conversation. Tools that
+  recorded absolute paths, such as Python virtual environments, may need the setup script again.
+
+When the worktree is on another branch than the one Kōbō recorded, for example after a manual `git switch`,
+the Git panel says so and offers both directions: use the branch of the worktree, or go back to the recorded
+one. If you moved the folder yourself with `git worktree move`, **Find the moved folder** appears in the error
+message of the panel.
+
+Worktrees attached from outside Kōbō must be managed with git directly. The same actions are available
+[over MCP](./src/mcp-server/README.md#branch-and-worktree-tools).
+
 ## Custom change-source-branch script
 
 The **Change source branch** action uses the effective `changeSourceBranchScript`:
@@ -1888,10 +1916,13 @@ launches cannot use this setting to gain write access. Codex and Vibe are unaffe
 **Settings → Agents → Allow agents to manage workspaces** controls
 `agentWorkspaceLifecycleEnabled`, which defaults to **false**, including on
 existing installations (settings migration v74). While it is off, an agent launched
-by Kōbō cannot create, delete, archive, unarchive, purge or restore workspaces
-through the managed MCP, in any permission mode including Bypass: the six tools
+by Kōbō cannot create, delete, archive, unarchive, purge or restore workspaces, nor
+change their branch or folder, through the managed MCP, in any permission mode
+including Bypass: the ten tools
 (`create_workspace`, `delete_workspace`, `archive_workspace`, `unarchive_workspace`,
-`purge_workspace_worktree`, `restore_workspace`) are hidden from the tool list and
+`purge_workspace_worktree`, `restore_workspace`, `switch_workspace_branch`,
+`rename_workspace_branch`, `move_workspace_worktree`, `change_workspace_source_branch`)
+are hidden from the tool list and
 refused with `Workspace lifecycle tools are disabled for agents. An operator can
 enable them in Settings.` The setting is read at each tool call, but an agent reads
 its tool list once when its session starts. Turning the switch **off** therefore
@@ -1913,6 +1944,17 @@ callable by that agent, in any permission mode. To keep the guarantee, do not
 declare such a credential in the configuration of the OS account that runs Kōbō's
 agents, or restrict it to read-only tools. An agent able to run shell commands is
 also not sandboxed from the local operator API (see [SECURITY.md](SECURITY.md)).
+
+#### Claude automatic compaction
+
+**Settings → Agents → Claude Code → Automatic compaction** sets the global
+`claudeAutoCompactWindow` (settings migration v82): the context size, in tokens, at which Claude Code
+considers its context full and summarises the conversation. The summary starts about 33,000 tokens
+earlier (at 167,000 for 200,000, measured with the bundled SDK). `0`, the default, sends nothing: Claude
+and your own `~/.claude/settings.json` decide. Any other value must be between 100,000 and 1,000,000,
+replaces `autoCompactWindow` from your Claude settings files, including the per-model one, and turns
+automatic compaction on even if they turn it off. A value above the model's own window has no effect.
+It is read at each launch or resume, for every workspace; Codex and Mistral Vibe are not affected.
 
 #### Session watchdogs
 
@@ -2649,7 +2691,12 @@ selected ticket.
 2. Select the tickets. Those whose status belongs to Notion's *Complete* group
    start unselected. A launch accepts at most 100 tickets, and a page can link up
    to 300. Reading is paced for Notion's rate limit: about 100 seconds for 300.
-3. Choose whether agents start working right after creation. When this is off,
+3. Optionally choose the ticket property that lists the tickets to wait for, such
+   as *Blocked by*. Kōbō cannot guess its name, so it offers every relation
+   between tickets of the same database. The opposite property (*Blocks*) would
+   reverse the order: check the **Waits for** lines before launching. Without a
+   choice, tickets do not wait for each other. See [Order between tickets](#order-between-tickets).
+4. Choose whether agents start working right after creation. When this is off,
    every agent is told to read its initial prompt, confirm, and wait for a
    message. Auto-loop is unavailable in that mode. The master
    starts at once, like any manual start. In both modes, the agent of a
@@ -2673,6 +2720,29 @@ sub-workspace still waiting for a slot keeps its initial prompt: after a restart
 auto-loop resumes it, otherwise click **Start** in its banner. If the setup
 script fails for the master, no sub-workspace is created. The status and assignee automations above
 apply to the group page and to each launched ticket.
+
+#### Order between tickets
+
+The sub-workspace of a ticket that waits for others is created at once, but its
+agent does not start. Its card and its page name the tickets it waits for, and it
+refuses messages meanwhile. Its Notion status changes when its agent starts.
+
+- When the pull requests of all these tickets are merged into its source branch,
+  Kōbō updates its branch from origin, runs the setup script, then starts the agent
+  as soon as a slot is free. The check runs every 30 seconds, and a merge made while
+  Kōbō was stopped is noticed at the next start.
+- **Start anyway** starts it immediately, without waiting for the merges.
+- A pull request closed without being merged leaves the ticket waiting and shows
+  a warning.
+- If the branch cannot be updated, the conversation says why once and Kōbō keeps
+  trying. If the setup script fails, fix it and click **Start**.
+- Blocking tickets already in Notion's *Complete* group are ignored. The order is
+  read once, at launch: later changes in Notion have no effect.
+- A blocking ticket that is not part of the launch is pointed out in the form. It
+  only unblocks others through its own workspace in the same project; otherwise
+  use **Start anyway**. The same applies to work merged without a pull request, into
+  another branch, after its workspace was archived, or with PR watching disabled.
+- Tickets that block each other are refused.
 
 ## Sentry integration
 

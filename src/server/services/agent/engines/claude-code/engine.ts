@@ -484,6 +484,7 @@ export function createClaudeCodeEngine(): AgentEngine {
         agentPermissionMode: options.agentPermissionMode ?? 'bypass',
         readOnly: options.readOnly,
         autoLoop: options.autoLoop,
+        autoCompactWindow: options.autoCompactWindow,
         resumeFromEngineSessionId: options.resumeFromEngineSessionId,
         workingDir: options.workingDir,
         mcpServers: toMcpServersMap(options.mcpServers),

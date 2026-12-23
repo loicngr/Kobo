@@ -94,7 +94,7 @@ const externalTools = new Set([
   ...WORKSPACE_GROUP_MESSAGE_TOOLS.map((t) => t.name),
   'stop_workspace',
 ])
-/** Tools that create, destroy or restore Kōbō workspaces; gated by `agentWorkspaceLifecycleEnabled`. */
+/** Tools that create, destroy or restore Kōbō workspaces, or change the branch or folder of any of them; gated by `agentWorkspaceLifecycleEnabled`. */
 export const AGENT_WORKSPACE_LIFECYCLE_TOOLS: ReadonlySet<string> = new Set([
   'create_workspace',
   'delete_workspace',
@@ -102,6 +102,10 @@ export const AGENT_WORKSPACE_LIFECYCLE_TOOLS: ReadonlySet<string> = new Set([
   'unarchive_workspace',
   'purge_workspace_worktree',
   'restore_workspace',
+  'switch_workspace_branch',
+  'rename_workspace_branch',
+  'move_workspace_worktree',
+  'change_workspace_source_branch',
 ])
 export function createInternalMcpCapability(
   input: Omit<InternalMcpCapability, 'token' | 'env'> & { env?: Record<string, string | undefined> },

@@ -30,6 +30,7 @@ import type { ParallelReviewStatus } from '../../../shared/review'
 import type { ReviewReturnStatus } from '../../../shared/review-return'
 import type { SessionHandoff } from '../../../shared/session-handoff'
 import { isSlackQuestionMirror } from '../../../shared/slack-question-mirror'
+import { ticketLabel } from '../../../shared/ticket-group'
 import { WORKFLOW_RUN_EVENT, type WorkflowRun } from '../../../shared/workflow-runs'
 import { allowsToast, normalizeWorkspaceNotificationPrefs } from '../../../shared/workspace-notifications'
 import { parseMessageSource } from '../utils/message-source'
@@ -1679,6 +1680,53 @@ export const useWebSocketStore = defineStore('websocket', {
               workspace.id === wid ? { ...workspace, tags } : workspace,
             )
           }
+          break
+        }
+
+        case 'workspace:ticket-block': {
+          // Global broadcast: the drawer of every tab shows the tickets a workspace waits for.
+          const { workspaceId: targetId, workspaceName, status, ticketBlock, closedTicket } = payload
+          if (typeof targetId !== 'string') break
+          workspaceStore.updateWorkspaceFromEvent(targetId, {
+            status: status as Workspace['status'],
+            ticketBlock: ticketBlock as Workspace['ticketBlock'],
+          })
+          if (isWorkspacePane || typeof closedTicket !== 'string' || !toastAllowed(targetId)) break
+          Notify.create({
+            type: 'warning',
+            message: t('ticketGroup.blockerClosed', { ticket: ticketLabel(closedTicket), name: String(workspaceName) }),
+            position: 'top',
+            timeout: 0,
+            actions: [{ label: t('common.close'), color: 'white' }],
+          })
+          break
+        }
+
+        case 'workspace:conversation-reset': {
+          // Global broadcast. Not gated by the per-workspace mute: the agent no longer knows the conversation.
+          if (isWorkspacePane || typeof payload.workspaceName !== 'string') break
+          Notify.create({
+            type: 'warning',
+            message: t('checkout.conversationReset', { name: payload.workspaceName }),
+            position: 'top',
+            timeout: 0,
+            actions: [{ label: t('common.close'), color: 'white' }],
+          })
+          break
+        }
+
+        case 'workspace:checkout-updated': {
+          // Global broadcast: no envelope workspaceId, the id travels in the payload.
+          const { workspaceId: targetId, workingBranch, sourceBranch, worktreePath } = payload
+          if (
+            typeof targetId !== 'string' ||
+            typeof workingBranch !== 'string' ||
+            typeof sourceBranch !== 'string' ||
+            typeof worktreePath !== 'string'
+          )
+            break
+          workspaceStore.updateWorkspaceFromEvent(targetId, { workingBranch, sourceBranch, worktreePath })
+          if (workspaceStore.selectedWorkspaceId === targetId) workspaceStore.triggerGitRefresh()
           break
         }
 

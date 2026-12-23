@@ -42,6 +42,7 @@ function makeWorkspace(overrides: Partial<Workspace> = {}): Workspace {
     slackQuestionMirror: 'never',
     slackTriggerText: null,
     notificationPrefs: { ...DEFAULT_WORKSPACE_NOTIFICATION_PREFS },
+    ticketBlock: null,
     tags: [],
     engine: 'claude-code',
     autoLoop: false,

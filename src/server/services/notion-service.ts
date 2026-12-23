@@ -1,5 +1,10 @@
 import type { ChildProcess } from 'node:child_process'
-import { MAX_LINKED_TICKETS, type NotionGroupTicket, type NotionTicketGroup } from '../../shared/ticket-group.js'
+import {
+  MAX_LINKED_TICKETS,
+  type NotionGroupTicket,
+  type NotionTicketGroup,
+  type TicketRef,
+} from '../../shared/ticket-group.js'
 import {
   callMcpTool,
   initializeMcp,
@@ -426,21 +431,50 @@ async function readRelationIds(
   return ids
 }
 
-/** Status ids of the "Complete" group. Best effort: without the schema, no ticket is considered done. */
-async function readCompleteStatusIds(call: NotionCall, parent: NotionPage['parent']): Promise<Set<string>> {
+interface TicketSchema {
+  /** Status ids of the "Complete" group. */
+  complete: Set<string>
+  /** Relations pointing to the tickets' own database; null when the schema is unknown. */
+  ticketRelations: string[] | null
+}
+
+/** Best effort: without the schema, no ticket is considered done and every relation may link tickets. */
+async function readTicketSchema(call: NotionCall, parent: NotionPage['parent']): Promise<TicketSchema> {
   try {
     const schema = (await (parent?.data_source_id
       ? call('API-retrieve-a-data-source', { data_source_id: parent.data_source_id })
       : call('API-retrieve-a-database', { database_id: parent?.database_id }))) as {
-      properties?: Record<string, { status?: { groups?: Array<{ name: string; option_ids: string[] }> } }>
+      properties?: Record<
+        string,
+        {
+          status?: { groups?: Array<{ name: string; option_ids: string[] }> }
+          relation?: {
+            data_source_id?: string
+            database_id?: string
+            dual_property?: { synced_property_name?: string }
+          }
+        }
+      >
     } | null
-    return new Set(
-      Object.values(schema?.properties ?? {}).flatMap(
-        (property) => property.status?.groups?.find((group) => group.name === 'Complete')?.option_ids ?? [],
+    const properties = schema?.properties
+    if (!properties) return { complete: new Set(), ticketRelations: null }
+    return {
+      complete: new Set(
+        Object.values(properties).flatMap(
+          (property) => property.status?.groups?.find((group) => group.name === 'Complete')?.option_ids ?? [],
+        ),
       ),
-    )
+      ticketRelations: Object.entries(properties)
+        .filter(([, { relation }]) => {
+          if (parent?.data_source_id) return relation?.data_source_id === parent.data_source_id
+          // A database can hold several sources; a relation within one has its twin in this very schema.
+          const twin = relation?.dual_property?.synced_property_name
+          return relation?.database_id && relation.database_id === parent?.database_id && (!twin || twin in properties)
+        })
+        .map(([name]) => name),
+    }
   } catch {
-    return new Set()
+    return { complete: new Set(), ticketRelations: null }
   }
 }
 
@@ -449,6 +483,7 @@ export async function readTicketGroup(
   call: NotionCall,
   groupUrl: string,
   selected: string[],
+  blockedBy: string[] = [],
 ): Promise<NotionTicketGroup> {
   const pageId = parseNotionUrl(groupUrl)
   const group = await readNotionPage(call, pageId)
@@ -465,27 +500,56 @@ export async function readTicketGroup(
   }
   if (ids.size > MAX_LINKED_TICKETS) throw new Error(`This group has more than ${MAX_LINKED_TICKETS} tickets`)
 
-  const schemas = new Map<string, Promise<Set<string>>>()
-  const readTicket = async (id: string): Promise<NotionGroupTicket | 'unreadable' | null> => {
+  const blockerNames = new Set(blockedBy.map((name) => name.trim()))
+  const ticketRelations = new Set<string>()
+  const schemas = new Map<string, Promise<TicketSchema>>()
+  type Ticket = Omit<NotionGroupTicket, 'blockedBy'> & { blockerIds: string[] }
+  const read = new Map<string, Ticket | 'unreadable' | null>()
+  const readTicket = async (id: string): Promise<Ticket | 'unreadable' | null> => {
     const page = await readNotionPage(call, id)
     if (!page?.url) return 'unreadable'
     if (page.in_trash || page.archived) return null
     const { title, status, statusId } = readPageProperties(page)
     const schemaKey = page.parent?.data_source_id ?? page.parent?.database_id ?? ''
-    if (!schemas.has(schemaKey)) schemas.set(schemaKey, readCompleteStatusIds(call, page.parent))
-    const done = Boolean(statusId) && (await schemas.get(schemaKey)!).has(statusId)
-    return { url: page.url, title: title || page.url, status, done }
+    if (!schemas.has(schemaKey)) schemas.set(schemaKey, readTicketSchema(call, page.parent))
+    const schema = await schemas.get(schemaKey)!
+    const links = Object.entries(page.properties ?? {}).filter(
+      ([name, property]) => property.type === 'relation' && (schema.ticketRelations?.includes(name) ?? true),
+    )
+    for (const name of schema.ticketRelations ?? links.map(([name]) => name)) ticketRelations.add(name)
+    const blockerIds: string[] = []
+    for (const [name, property] of links)
+      if (blockerNames.has(name.trim())) blockerIds.push(...(await readRelationIds(call, id, property)))
+    const done = Boolean(statusId) && schema.complete.has(statusId)
+    return { url: page.url, title: title || page.url, status, done, blockerIds: [...new Set(blockerIds)] }
   }
 
-  const results: Array<NotionGroupTicket | 'unreadable' | null> = []
-  const queue = [...ids]
-  // Notion allows about three requests per second.
-  while (queue.length > 0) {
-    const batch = queue.splice(0, 3).map(readTicket)
-    const pause = queue.length > 0 ? new Promise((resolve) => setTimeout(resolve, 1000)) : undefined
-    results.push(...(await Promise.all(batch)))
-    await pause
+  const readAll = async (queue: string[]) => {
+    // Notion allows about three requests per second.
+    while (queue.length > 0) {
+      const batch = queue.splice(0, 3).map(async (id) => void read.set(id, await readTicket(id)))
+      const pause = queue.length > 0 ? new Promise((resolve) => setTimeout(resolve, 1000)) : undefined
+      await Promise.all(batch)
+      await pause
+    }
   }
+  await readAll([...ids])
+  const results = [...ids].map((id) => read.get(id) ?? null)
+  const tickets = results.filter((result): result is Ticket => result !== null && result !== 'unreadable')
+  // Blockers outside the group: their title, and whether they are finished.
+  const outside = new Set(tickets.flatMap((ticket) => ticket.blockerIds).filter((id) => !read.has(id)))
+  if (ids.size + outside.size > MAX_LINKED_TICKETS)
+    throw new Error(`This group and its blocking tickets exceed ${MAX_LINKED_TICKETS} tickets`)
+  await readAll([...outside])
+  const toBlockers = (blockerIds: string[]): TicketRef[] =>
+    blockerIds.flatMap((id) => {
+      const blocker = read.get(id)
+      if (!blocker) return []
+      // Not shared with the integration: still a blocker, or the ticket would silently start too early.
+      const pageUrl = `https://www.notion.so/${id.replace(/-/g, '')}`
+      if (blocker === 'unreadable') return [{ url: pageUrl, title: pageUrl }]
+      return blocker.done ? [] : [{ url: blocker.url, title: blocker.title }]
+    })
 
   return {
     title: readPageProperties(group).title,
@@ -495,12 +559,18 @@ export async function readTicketGroup(
       more: property.has_more === true,
     })),
     selected: applied.map(([name]) => name),
-    tickets: results.filter((result): result is NotionGroupTicket => result !== null && result !== 'unreadable'),
+    tickets: tickets.map(({ blockerIds, ...ticket }) => ({ ...ticket, blockedBy: toBlockers(blockerIds) })),
+    ticketRelations: [...ticketRelations],
+    blockedBySelected: [...ticketRelations].filter((name) => blockerNames.has(name.trim())),
     unreadable: results.filter((result) => result === 'unreadable').length,
   }
 }
 
-export async function extractNotionTicketGroup(groupUrl: string, selected: string[]): Promise<NotionTicketGroup> {
+export async function extractNotionTicketGroup(
+  groupUrl: string,
+  selected: string[],
+  blockedBy: string[],
+): Promise<NotionTicketGroup> {
   const mcpProcess = spawnNotionMcp(getGlobalSettings().notionMcpKey)
   try {
     await initializeMcp(mcpProcess)
@@ -508,6 +578,7 @@ export async function extractNotionTicketGroup(groupUrl: string, selected: strin
       async (tool, args) => unwrapMcpResult(await callMcpTool(mcpProcess, tool, args)),
       groupUrl,
       selected,
+      blockedBy,
     )
   } finally {
     stopMcpProcess(mcpProcess)

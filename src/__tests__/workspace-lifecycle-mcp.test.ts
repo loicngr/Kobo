@@ -256,6 +256,31 @@ describe('MCP workspace lifecycle', () => {
     })
     expect(dispatch).toHaveBeenCalledTimes(1)
   })
+  it.each([
+    [
+      'switch_workspace_branch',
+      { branch: 'feature/b', create: true, source_branch: 'develop' },
+      'switch-branch',
+      { branch: 'feature/b', create: true, sourceBranch: 'develop' },
+    ],
+    [
+      'rename_workspace_branch',
+      { new_name: 'feature/b', rename_remote: true },
+      'rename-branch',
+      { newName: 'feature/b', renameRemote: true },
+    ],
+    ['move_workspace_worktree', { path: '~/w/b' }, 'move-worktree', { path: '~/w/b' }],
+    ['reconcile_workspace_checkout', { mode: 'adopt' }, 'resync-branch', undefined],
+    ['reconcile_workspace_checkout', { mode: 'restore' }, 'restore-branch', undefined],
+    ['change_workspace_source_branch', { source_branch: 'main' }, 'change-source-branch', { newBase: 'main' }],
+  ])('sends %s %j to the interface route', async (name, input, route, body) => {
+    const dispatch = vi.fn().mockResolvedValue(response({ ok: true }))
+    await executeWorkspaceLifecycleTool(name, { workspace_id: workspaceId, ...input }, dispatch)
+    expect(dispatch).toHaveBeenCalledOnce()
+    const [path, init] = dispatch.mock.calls[0]!
+    expect([path, init.method]).toEqual([`/api/workspaces/${workspaceId}/${route}`, 'POST'])
+    expect(init.body && JSON.parse(init.body)).toEqual(body)
+  })
   it('publishes strict schemas for all lifecycle tools and rejects unknown names', () => {
     expect(WORKSPACE_LIFECYCLE_TOOLS.map(({ name }) => name)).toEqual([
       'add_workspace_tags',
@@ -268,6 +293,11 @@ describe('MCP workspace lifecycle', () => {
       'restore_workspace',
       'set_workspace_status',
       'set_workspace_llm',
+      'switch_workspace_branch',
+      'rename_workspace_branch',
+      'move_workspace_worktree',
+      'reconcile_workspace_checkout',
+      'change_workspace_source_branch',
     ])
     expect(WORKSPACE_LIFECYCLE_TOOLS.every((tool) => tool.inputSchema.additionalProperties === false)).toBe(true)
     expect(() => validateWorkspaceLifecycleArguments('delete_all_workspaces', {})).toThrow('Unknown')

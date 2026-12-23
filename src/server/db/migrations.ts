@@ -9,7 +9,7 @@ import { migrateParallelReviews } from './parallel-review-schema.js'
 import { initPinnedMessageSchema } from './pinned-message-schema.js'
 import { initProgressBarSchema } from './progress-bar-schema.js'
 import { initReviewReturnSchema, migrateDurableReviewReturns } from './review-return-schema.js'
-import { initSchema, initWorkspaceParentSchema } from './schema.js'
+import { initSchema, initTicketBlockSchema, initWorkspaceParentSchema } from './schema.js'
 import { initSearchSchema } from './search-schema.js'
 import { initSessionHandoffSchema } from './session-handoff-schema.js'
 import {
@@ -929,6 +929,7 @@ export const migrations: Migration[] = [
         db.exec('ALTER TABLE pending_wakeups ADD COLUMN delivered_at TEXT')
     },
   },
+  { version: 73, name: 'workspace-ticket-block', migrate: initTicketBlockSchema },
 ]
 
 /** Current schema version — always equals the highest migration version. */
