@@ -4,6 +4,10 @@ All notable changes to Kōbō are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/). Each release is an `## <version>`
 section — the in-app "What's new" dialog reads released version sections.
 
+## 2.1.65
+
+- feat(workspaces): launch a Notion ticket group (epic)
+
 ## 2.1.64
 
 - fix(workspaces): preserve session selection and review destinations
