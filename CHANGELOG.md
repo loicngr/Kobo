@@ -1,8 +1,13 @@
+
 # Changelog
 
 All notable changes to Kōbō are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/). Each release is an `## <version>`
 section — the in-app "What's new" dialog reads released version sections.
+
+## 2.1.67
+
+- feat(workspaces): add notes, scratchpad and waiting messages
 
 ## 2.1.66
 
