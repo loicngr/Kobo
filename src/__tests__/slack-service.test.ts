@@ -2035,6 +2035,18 @@ describe('slack service files', () => {
     expect(rows().map((r) => [r.ts, r.text])).toEqual([[POSTED, 'Here']])
   })
 
+  it('posts nothing when the agent is stopped while its files are read', async () => {
+    const { api, calls } = fakeApi()
+    await start(api)
+    const stopped = () => {
+      throw new Error('launch revoked')
+    }
+    await expect(svc.postSlackFromAgent('wsA', 'Here', undefined, { files: ['b.png'] }, stopped)).rejects.toThrow(
+      'launch revoked',
+    )
+    expect(posts(calls)).toEqual([])
+  })
+
   it('uploads into the given thread for a threaded reply', async () => {
     const { api, calls } = fakeApi()
     await start(api)

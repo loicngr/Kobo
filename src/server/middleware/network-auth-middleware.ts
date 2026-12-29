@@ -17,7 +17,9 @@ export const networkAuthMiddleware: MiddlewareHandler = async (c, next) => {
     if (c.req.method !== 'POST' || !loopback) return c.json({ error: 'unauthorized' }, 403)
     return next()
   }
-  if (c.req.path === '/api/mcp' || c.req.path === '/api/mcp/') {
+  // A share link carries its own secret, for one file and for reading only.
+  const shareLink = ['GET', 'HEAD'].includes(c.req.method) && /^\/api\/share\/[\w-]+$/.test(c.req.path)
+  if (shareLink || c.req.path === '/api/mcp' || c.req.path === '/api/mcp/') {
     if (!policy.networkAccessEnabled && (!loopback || policy.networkAccessBehindProxy))
       return c.json({ error: 'unauthorized' }, 403)
     return next()

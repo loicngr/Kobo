@@ -122,6 +122,11 @@ export function getCustomSoundsDir(): string {
   return path.join(getKoboHome(), 'sounds')
 }
 
+/** Directory holding the scratchpad files agents leave for the user, one per row of `scratchpad_files`. */
+export function getScratchpadDir(): string {
+  return path.join(getKoboHome(), 'scratchpad')
+}
+
 /**
  * Absolute path to the compiled MCP server entry (shipped in the published
  * package as dist/mcp-server/kobo-tasks-server.js). Returns null if not

@@ -8,6 +8,7 @@ import { EXTERNAL_MEMORY_TOOL_DEFINITIONS, isMemoryToolName, MEMORY_TOOL_DEFINIT
 import { INTERNAL_PROGRESS_BAR_TOOLS, isProgressBarTool, PROGRESS_BAR_TOOLS } from '../shared/progress-bar-tools.js'
 import { isSlackTool, SLACK_TOOLS } from '../shared/slack-tools.js'
 import { isSprintTool, MANAGED_SPRINT_TOOLS, SPRINT_TOOLS } from '../shared/sprint-tools.js'
+import { isUserContentTool, USER_CONTENT_TOOLS } from '../shared/user-content-tools.js'
 import { isWorkspaceCreationTool, WORKSPACE_CREATION_TOOLS } from '../shared/workspace-creation-tools.js'
 import { PARENT_WORKSPACE_FILTER, WORKSPACE_DIALOGUE_TOOLS } from '../shared/workspace-dialogue-tools.js'
 import { isWorkspaceGroupMessageTool, WORKSPACE_GROUP_MESSAGE_TOOLS } from '../shared/workspace-group-message-tools.js'
@@ -62,6 +63,8 @@ export interface ManagedMcpContext {
   askUserQuestion?: (input: Record<string, unknown>) => Promise<unknown>
   /** Backend-owned Slack dispatch bound to the launch capability's workspace. */
   slackTool?: (name: string, args: Record<string, unknown>) => Promise<CallToolResult>
+  /** Notes for the user, agent pins and scratchpad, bound to the launch capability. */
+  userContentTool?: (name: string, args: Record<string, unknown>) => Promise<CallToolResult>
 }
 
 /** Runs only in the owning backend for workspace launches. */
@@ -628,6 +631,7 @@ export function createManagedMcpDispatcher(context: ManagedMcpContext) {
     },
     ...INTERNAL_WORKSPACE_TAG_TOOLS,
     ...SLACK_TOOLS,
+    ...USER_CONTENT_TOOLS,
   ]
 
   const GLOBAL_TOOLS: typeof WORKSPACE_SCOPED_TOOLS = [
@@ -803,6 +807,10 @@ export function createManagedMcpDispatcher(context: ManagedMcpContext) {
       if (name === 'ask_user_question') {
         if (!context.askUserQuestion) return fail('A managed workspace session is required')
         return ok(await context.askUserQuestion(a))
+      }
+      if (isUserContentTool(name)) {
+        if (!context.userContentTool) return fail('This tool requires the current workspace launch capability.')
+        return await context.userContentTool(name, a)
       }
       if (isSlackTool(name)) {
         if (!context.slackTool) return fail('Slack tools require the current workspace launch capability.')

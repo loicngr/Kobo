@@ -357,7 +357,8 @@ describe('websocket dispatch — AgentEvent side-effects to workspace store', ()
       expect.any(String),
       undefined,
       'w1',
-      expect.anything(),
+      // 'inherit' is a setting, not a sound.
+      undefined,
       expect.anything(),
       expect.anything(),
       { workspaceId: 'w1', sessionId: 'session-exact' },

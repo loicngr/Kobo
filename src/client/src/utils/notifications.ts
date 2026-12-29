@@ -3,9 +3,8 @@ import { useSettingsStore } from 'src/stores/settings'
 import { useWorkspaceStore } from 'src/stores/workspace'
 import { DEFAULT_NOTIFICATION_SOUND, resolveSoundId, soundUrl } from 'src/utils/notification-sounds'
 import { allowsBrowser, allowsSound } from '../../../shared/workspace-notifications'
-import { openNotificationTarget, workspaceTargetUrl } from './notification-navigation'
+import { type NotificationTarget, openNotificationTarget, workspaceTargetUrl } from './notification-navigation'
 import { isWorkspacePane } from './split-workspace'
-import type { WorkspaceTarget } from './sprint-navigation'
 
 const audioCache = new Map<string, HTMLAudioElement>()
 
@@ -110,7 +109,11 @@ export function playNotificationSound(soundId: string, volume?: number | null): 
   })
 }
 
-export async function showBrowserNotification(title: string, body?: string, target?: WorkspaceTarget): Promise<void> {
+export async function showBrowserNotification(
+  title: string,
+  body?: string,
+  target?: NotificationTarget,
+): Promise<void> {
   const options = { body, icon: '/favicon.ico', data: target ? { target, url: workspaceTargetUrl(target) } : undefined }
   if ('serviceWorker' in navigator) {
     try {
@@ -144,7 +147,7 @@ export function notify(
   soundOverride?: string | null,
   volumeOverride?: number,
   audioEnabled?: boolean,
-  target?: WorkspaceTarget,
+  target?: NotificationTarget,
   options?: { question?: boolean },
 ): void {
   if (isWorkspacePane) return

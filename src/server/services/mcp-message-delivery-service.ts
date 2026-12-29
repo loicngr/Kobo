@@ -3,9 +3,11 @@ import {
   finishMessageRequest,
   type MessageRequestResult,
   markMessageDispatching,
+  markMessageQueued,
   reserveMessageRequest,
 } from './mcp-message-request-service.js'
 import { broadcastPersistedEvent, persistWorkspaceEvent } from './websocket-service.js'
+import { QUEUED_NOTICE, queueWhileAwaitingUser } from './workspace-message-queue-service.js'
 import { deliverWorkspaceMessage, type WorkspaceMessage } from './workspace-message-service.js'
 
 export async function deliverKeyedMcpMessage(
@@ -27,6 +29,18 @@ export async function deliverKeyedMcpMessage(
   let dispatched = false
   let accepted: Extract<MessageRequestResult, { accepted: true }> | undefined
   try {
+    const queued = {
+      accepted: true as const,
+      queued: true as const,
+      requestId: request.requestId,
+      message: QUEUED_NOTICE,
+    }
+    const waits = db.transaction(() => {
+      if (!queueWhileAwaitingUser(workspaceId, { ...message, clientMessageId: request.requestId })) return false
+      markMessageQueued(db, queued)
+      return true
+    })()
+    if (waits) return queued
     await deliverWorkspaceMessage(
       workspaceId,
       { ...message, clientMessageId: request.requestId },

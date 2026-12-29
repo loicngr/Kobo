@@ -8,6 +8,7 @@ export type TourId =
   | 'git-pr'
   | 'settings'
   | 'dashboard'
+  | 'notes'
   | 'health'
   | 'search'
   | 'changelog'

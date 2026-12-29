@@ -1,10 +1,15 @@
 import { mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { nextTick } from 'vue'
 import { createI18n } from 'vue-i18n'
 import WorkspaceDrawerIndicators from '../components/WorkspaceDrawerIndicators.vue'
 import en from '../i18n/en'
+import { useUserNotesStore } from '../stores/user-notes'
 import type { Workspace } from '../stores/workspace'
+
+const { push } = vi.hoisted(() => ({ push: vi.fn() }))
+vi.mock('vue-router', () => ({ useRouter: () => ({ push }) }))
 
 const i18n = createI18n({ legacy: false, locale: 'en', messages: { en } })
 const none = { muteBrowser: false, muteSound: false, muteToast: false, muteDrawer: false, keepQuestions: false }
@@ -59,6 +64,41 @@ describe('WorkspaceDrawerIndicators bell-off', () => {
     expect(text).toContain('Sounds')
     expect(text).toContain('Drawer signals')
     expect(text).not.toContain('Toasts')
+  })
+})
+
+describe('unread notes', () => {
+  beforeEach(() => setActivePinia(createPinia()))
+  const badge = (w: ReturnType<typeof mountIndicators>) => w.find('[data-testid="unread-notes-indicator"]')
+
+  it('counts the unread notes of this workspace only', async () => {
+    const card = mountIndicators()
+    expect(badge(card).exists()).toBe(false)
+    useUserNotesStore().unreadByWorkspace = { other: 4 }
+    await nextTick()
+    expect(badge(card).exists()).toBe(false)
+    useUserNotesStore().unreadByWorkspace = { other: 4, 'ws-1': 2 }
+    await nextTick()
+    expect(badge(card).attributes('aria-label')).toBe('2 unread notes')
+    useUserNotesStore().unreadByWorkspace = {}
+    await nextTick()
+    expect(badge(card).exists()).toBe(false)
+  })
+
+  it('opens the notes instead of the workspace', async () => {
+    useUserNotesStore().unreadByWorkspace = { 'ws-1': 2 }
+    const card = mountIndicators()
+    const outside = vi.fn()
+    card.element.parentElement?.addEventListener('click', outside)
+    await badge(card).trigger('click')
+    await badge(card).trigger('keydown', { key: 'Enter' })
+    expect(push.mock.calls).toEqual([[{ name: 'notes' }], [{ name: 'notes' }]])
+    expect(outside).not.toHaveBeenCalled()
+  })
+
+  it('stays hidden when the drawer signals of the workspace are muted', () => {
+    useUserNotesStore().unreadByWorkspace = { 'ws-1': 2 }
+    expect(badge(mountIndicators({ muteDrawer: true })).exists()).toBe(false)
   })
 })
 

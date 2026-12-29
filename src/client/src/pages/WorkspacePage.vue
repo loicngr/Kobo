@@ -276,6 +276,7 @@
 
     <AgentBusyBanner />
     <WakeupBanner />
+    <WaitingMessagesPanel v-if="selectedId" :workspace-id="selectedId" />
     <AskUserQuestionPanel v-if="selectedId" :workspace-id="selectedId" />
     <PermissionRequestPanel v-if="selectedId" :workspace-id="selectedId" />
     <LatestThinkingPanel v-if="selectedId" :workspace-id="selectedId" />
@@ -408,6 +409,7 @@ import PinnedMessagesDialog from 'src/components/PinnedMessagesDialog.vue'
 import QuotaBackoffBanner from 'src/components/QuotaBackoffBanner.vue'
 import SessionProgressPanel from 'src/components/SessionProgressPanel.vue'
 import StaleSessionBanner from 'src/components/StaleSessionBanner.vue'
+import WaitingMessagesPanel from 'src/components/WaitingMessagesPanel.vue'
 import WakeupBanner from 'src/components/WakeupBanner.vue'
 import WorkspaceHistorySearch from 'src/components/WorkspaceHistorySearch.vue'
 import WorkspacePreview from 'src/components/WorkspacePreview.vue'
@@ -563,6 +565,18 @@ const workspaceCommands = computed<PaletteEntry[]>(() => {
       label: t('workspacePage.commandOpenSearch'),
       icon: 'manage_search',
       run: () => void router.push({ name: 'search' }),
+    },
+    {
+      id: 'open-notes',
+      label: t('notes.title'),
+      icon: 'sticky_note_2',
+      run: () => void router.push({ name: 'notes' }),
+    },
+    {
+      id: 'open-scratchpad',
+      label: t('scratchpad.title'),
+      icon: 'inventory_2',
+      run: () => void router.push({ name: 'scratchpad' }),
     },
     {
       id: 'open-health',

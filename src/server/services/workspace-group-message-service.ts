@@ -9,8 +9,12 @@ import type { MessageSource } from '../../shared/workspace-message-types.js'
 import { getDb } from '../db/index.js'
 import { isShuttingDown } from './agent/orchestrator.js'
 import { broadcastPersistedEvent, persistWorkspaceEvent } from './websocket-service.js'
+import { updateRecipient } from './workspace-group-message-receipts.js'
+import { queueWhileAwaitingUser } from './workspace-message-queue-service.js'
 import { deliverWorkspaceMessage } from './workspace-message-service.js'
 import { getWorkspace } from './workspace-service.js'
+
+export { getGroupMessageBatch } from './workspace-group-message-receipts.js'
 
 export class GroupMessageError extends Error {
   constructor(
@@ -33,23 +37,6 @@ interface Job {
 const jobs: Job[] = []
 const active = new Set<Promise<void>>()
 let stopping = false
-
-export function getGroupMessageBatch(id: string): GroupMessageBatch | undefined {
-  const row = getDb().prepare('SELECT receipt_json FROM workspace_message_batches WHERE id=?').get(id) as
-    | Row
-    | undefined
-  return row ? (JSON.parse(row.receipt_json) as GroupMessageBatch) : undefined
-}
-function updateRecipient(id: string, workspaceId: string, state: GroupMessageRecipient['state'], error?: string): void {
-  const batch = getGroupMessageBatch(id)
-  if (!batch) throw new Error('Group message receipt is unavailable')
-  const recipient = batch.recipients.find((item) => item.workspaceId === workspaceId)!
-  recipient.state = state
-  if (error) recipient.error = error.slice(0, 1000)
-  else delete recipient.error
-  batch.complete = batch.recipients.every((item) => item.state !== 'pending' && item.state !== 'sending')
-  getDb().prepare('UPDATE workspace_message_batches SET receipt_json=? WHERE id=?').run(JSON.stringify(batch), id)
-}
 
 /** Persist before scheduling. Repeating an ID only observes its existing immutable request. */
 export function startGroupMessageBatch(value: unknown, source?: MessageSource): GroupMessageBatch {
@@ -99,16 +86,27 @@ export function startGroupMessageBatch(value: unknown, source?: MessageSource): 
             : workspace.archivedAt || workspace.worktreePurgedAt
               ? 'Restore the workspace before sending a message'
               : undefined
-          return {
+          const recipient: GroupMessageRecipient = {
             workspaceId,
             name: workspace?.name ?? workspaceId,
             delivery: workspace?.autoLoop ? 'next_iteration' : 'immediate',
             state: error ? 'rejected' : 'pending',
             ...(error ? { error } : {}),
           }
+          if (error) return recipient
+          // Saved with the receipt: a user stop then holds it like any other waiting message.
+          try {
+            const message = groupMessage(input.requestId, workspaceId, input.content, source)
+            const group = { id: input.requestId, delivery: recipient.delivery }
+            if (queueWhileAwaitingUser(workspaceId, message, group)) recipient.state = 'queued'
+          } catch (cause) {
+            recipient.state = 'rejected'
+            recipient.error = (cause instanceof Error ? cause.message : String(cause)).slice(0, 1000)
+          }
+          return recipient
         }),
       }
-      batch.complete = batch.recipients.every((item) => item.state === 'rejected')
+      batch.complete = batch.recipients.every((item) => item.state !== 'pending')
       db.prepare('INSERT INTO workspace_message_batches(id,fingerprint,receipt_json,created_at) VALUES (?,?,?,?)').run(
         batch.id,
         fingerprint,
@@ -127,40 +125,53 @@ export function startGroupMessageBatch(value: unknown, source?: MessageSource): 
   return result.batch
 }
 
+const groupMessage = (batchId: string, workspaceId: string, content: string, source?: MessageSource) => ({
+  content,
+  source,
+  clientMessageId: `group-${createHash('sha256')
+    .update(JSON.stringify([batchId, workspaceId]))
+    .digest('hex')}`,
+})
+
 async function deliver(job: Job): Promise<void> {
   const { batchId, recipient } = job
   let dispatched = false
   let accepted = false
   try {
     updateRecipient(batchId, recipient.workspaceId, 'sending')
-    await deliverWorkspaceMessage(
-      recipient.workspaceId,
-      {
-        content: job.content,
-        source: job.source,
-        delivery: recipient.delivery,
-        clientMessageId: `group-${createHash('sha256')
-          .update(JSON.stringify([batchId, recipient.workspaceId]))
-          .digest('hex')}`,
+    const message = {
+      ...groupMessage(batchId, recipient.workspaceId, job.content, job.source),
+      delivery: recipient.delivery,
+    }
+    const assertSameMode = () => {
+      const workspace = getWorkspace(recipient.workspaceId)
+      if (!workspace || !!workspace.autoLoop !== (recipient.delivery === 'next_iteration'))
+        throw new Error('Auto-loop mode changed since submission; review the recipient before sending again')
+    }
+    // A question may have been asked since the batch was created.
+    const waits = getDb().transaction(() => {
+      assertSameMode()
+      const group = { id: batchId, delivery: recipient.delivery }
+      if (!queueWhileAwaitingUser(recipient.workspaceId, message, group)) return false
+      updateRecipient(batchId, recipient.workspaceId, 'queued')
+      return true
+    })()
+    if (waits) return
+    await deliverWorkspaceMessage(recipient.workspaceId, message, {
+      beforeDispatch() {
+        assertSameMode()
+        dispatched = true
       },
-      {
-        beforeDispatch() {
-          const workspace = getWorkspace(recipient.workspaceId)
-          if (!workspace || !!workspace.autoLoop !== (recipient.delivery === 'next_iteration'))
-            throw new Error('Auto-loop mode changed since submission; review the recipient before sending again')
-          dispatched = true
-        },
-        persist(payload, sessionId) {
-          const event = getDb().transaction(() => {
-            const persisted = persistWorkspaceEvent(recipient.workspaceId, 'user:message', payload, sessionId)
-            updateRecipient(batchId, recipient.workspaceId, recipient.delivery === 'next_iteration' ? 'queued' : 'sent')
-            return persisted
-          })()
-          accepted = true
-          broadcastPersistedEvent(event)
-        },
+      persist(payload, sessionId) {
+        const event = getDb().transaction(() => {
+          const persisted = persistWorkspaceEvent(recipient.workspaceId, 'user:message', payload, sessionId)
+          updateRecipient(batchId, recipient.workspaceId, recipient.delivery === 'next_iteration' ? 'queued' : 'sent')
+          return persisted
+        })()
+        accepted = true
+        broadcastPersistedEvent(event)
       },
-    )
+    })
     if (!accepted) throw new Error('Delivery completed without a durable receipt')
   } catch (error) {
     if (accepted) return

@@ -1,12 +1,7 @@
 import { MEMORY_LIMIT_RANGES } from './memory-limits.js'
 
 export type MemoryToolName =
-  | 'list_memory_scopes'
-  | 'list_memories'
-  | 'read_memory'
-  | 'search_memories'
-  | 'list_memory_operations'
-  | 'remember'
+  'list_memory_scopes' | 'list_memories' | 'read_memory' | 'search_memories' | 'list_memory_operations' | 'remember'
 
 export interface MemoryToolDefinition {
   name: MemoryToolName

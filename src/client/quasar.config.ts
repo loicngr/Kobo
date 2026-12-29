@@ -42,6 +42,8 @@ export default defineConfig((ctx) => {
       extendPWAGenerateSWOptions(config) {
         config.skipWaiting = false
         config.clientsClaim = true
+        // A shared file is opened as a page: the app shell must not answer for it.
+        config.navigateFallbackDenylist = [...(config.navigateFallbackDenylist ?? []), /^\/api\//]
         config.importScripts = ['notification-worker.js']
       },
     },

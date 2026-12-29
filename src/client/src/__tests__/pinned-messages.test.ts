@@ -16,6 +16,7 @@ function savedPin(overrides: Partial<PinnedMessage> = {}): PinnedMessage {
     eventId: 'e1',
     itemKeys: ['text:m1'],
     speaker: 'agent',
+    pinnedBy: 'user',
     preview: 'Answer',
     messageCreatedAt: '2026-10-28T10:00:00Z',
     createdAt: '2026-10-28T11:00:00Z',
@@ -70,6 +71,12 @@ describe('pinned message metadata', () => {
     expect(store.list('w1').pins).toHaveLength(2)
     expect(store.find('w1', 's1', ['text:older', 'text:m1'])?.id).toBe('p1')
     expect(store.find('w1', 's2', ['text:m1'])).toBeUndefined()
+    // An agent pins one message: the user can still pin the whole block.
+    const [saved] = store.list('w1').pins
+    store.list('w1').pins = [{ ...saved, pinnedBy: 'agent', itemKeys: ['text:m1'] }]
+    expect(store.find('w1', 's1', ['text:m1', 'tool:c'])).toBeUndefined()
+    expect(store.find('w1', 's1', ['text:m1'])?.id).toBe('p1')
+    expect(store.isPinned('w1', 's1', ['text:m1', 'tool:c'])).toBe(true)
     expect(vi.mocked(apiFetch).mock.calls[1]?.[0]).toContain('offset=1')
   })
   it('keeps global pagination explicit and excludes snapshot bodies from state', async () => {

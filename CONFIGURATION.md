@@ -16,6 +16,7 @@ Reference for Kōbō configuration and external integrations. The tables cover t
 - [Unanswered question reminder](#unanswered-question-reminder)
 - [Mute notifications for a workspace](#mute-notifications-for-a-workspace)
 - [Imported notification sounds](#imported-notification-sounds)
+- [Workspace families and bulk actions](#workspace-families-and-bulk-actions)
 - [Files Kōbō hides from Git](#files-kōbō-hides-from-git)
 - [Workspace templates and duplication](#workspace-templates-and-duplication)
 - [Auto-purge worktree on PR merged](#auto-purge-worktree-on-pr-merged)
@@ -61,6 +62,7 @@ Reference for Kōbō configuration and external integrations. The tables cover t
   - [custom](#custom)
 - [gbrain (companion MCP)](#gbrain-companion-mcp)
 - [Workspace sorting, split view and absence digest](#workspace-sorting-split-view-and-absence-digest)
+- [Notes and scratchpad](#notes-and-scratchpad)
 - [Conversation search index](#conversation-search-index)
 - [Audit compatibility notes](#audit-compatibility-notes)
 
@@ -263,6 +265,7 @@ Projects override a subset of global settings. Anything you set here takes prece
 Production builds (`npm run build`, `npm start`, or `npx @loicngr/kobo`) serve
 the Quasar PWA build. Open Kōbō in a browser and use **Install app** or **Add
 to Home Screen** to install it as a desktop or mobile application.
+Browsers offer this only on `localhost` or over HTTPS, so a phone needs an HTTPS address.
 
 The PWA caches the application shell for fast reopening, but agent sessions,
 chat history, HTTP requests, and WebSocket updates still require a reachable
@@ -586,6 +589,24 @@ Two consequences worth knowing:
 - However far behind the loop falls (a laptop waking from sleep, say), it sends
   **one** reminder per pass, not one per missed interval.
 
+### Messages while a question waits
+
+While a workspace waits for your answer, other workspaces can still write to it. Kōbō saves
+their messages, group messages included, and delivers them in order once you have answered. They are
+kept for as long as needed, and the agent sees when each one was sent.
+
+The workspace card shows how many messages wait. Above the chat, a line says when they will be
+delivered: click it to read them and see who sent them.
+
+- A workspace can hold 50 waiting messages. Further ones are refused.
+- Only text can wait. A message with attachments is refused until you have answered.
+- If you stop the agent instead of answering, or if the question is lost because the agent or Kōbō
+  stops, the messages do not start the agent again. They are delivered the next time it runs.
+- During a quota delay or a review that returns to its conversation, they wait for its end.
+- Archiving the workspace discards them.
+- A message that cannot be delivered in the end appears in the workspace's conversation, with the
+  reason. The receipt of a group message shows it too.
+
 ## Mute notifications for a workspace
 
 Some workspaces run in the background (a Slack-linked workspace, a watcher) and should not interrupt you. Each workspace can have its own notification settings, without touching **Settings → Notifications**.
@@ -607,7 +628,7 @@ Open the workspace's context menu in the left drawer and choose **Notifications.
 **Drawer signals.** When muted, the workspace:
 
 - no longer appears under the "Needs Attention" group. It is listed under "Running" while it is busy, and under "Idle" otherwise;
-- has no bold text for unread, no attention colour, no attention labels and no CI recap on its card;
+- has no bold text for unread, no attention colour, no attention labels, no unread notes badge and no CI recap on its card;
 - is not counted in the sprint tab counters, and, when sorting by "Attention priority", is sorted as having no attention.
 
 Its card still shows its status as plain text (for example an error or a pending question) and its auto-loop chip. The Dashboard page ignores this setting and keeps showing the real state.
@@ -635,15 +656,44 @@ A workspace belongs to at most one sprint, or to no sprint. Sprint assignment su
 
 Managed agent sessions can list sprint IDs and names and inspect their own assignment. A writable session can change only its own assignment; plan and review sessions cannot. Writable managed sessions can also create, rename, reorder and delete sprints. External credentials require the corresponding tool grants and access to all workspaces. `create_workspace` accepts `sprint_id` (or null for no sprint). The creation form also offers a + button to create and immediately select a sprint. External scoped credentials cannot gain workspace access through sprint membership. See the [MCP guide](./src/mcp-server/README.md#sprints).
 
+## Workspace families and bulk actions
+
+**Families.** When an agent creates a workspace with its Kōbō tool, or when you launch a
+ticket group, the drawer shows the new workspace under its parent. Expand or collapse the
+children below the parent's card. Each child keeps its own conversation, worktree and
+status. A child that needs attention brings the family into **Needs attention** in the
+parent's project. A child working in another project shows its own project badge.
+
+When you archive or delete a parent, choose whether to include its descendants, even those
+hidden by the current filter. By default, only the selection is affected. Archiving only the
+parent keeps the family together. Deleting only the parent detaches its direct children, which
+keep their own descendants.
+
+Agents of a family can find each other: `get_workspace_info` gives the parent,
+`list_workspaces` with the parent's ID gives the siblings, and `send_workspace_message` or
+`send_workspace_group_message` contacts them.
+
+**Selecting several workspaces.** Ctrl+click a card (Cmd+click on macOS), or hold it for one
+second with the mouse or a finger. While a selection is active, a click or tap adds or removes
+a card; the clear button returns to navigation. Moving or scrolling cancels the hold, and
+changing the sprint or filters clears the selection.
+
+**Bulk actions** can archive, free disk space, delete, export events as one CSV per workspace,
+run setup, launch reviews with shared settings, message the group, mute notifications, or
+fetch, pull, merge and rebase. Merge and rebase use the source branch of each workspace, not
+its pull request. Actions run one after the other: workspaces that fail stay selected and are
+named in the report. Deletion asks you to type the branch names and keeps the Git branches.
+Your browser may ask for permission to download several CSV files.
+
 ## Group workspace messages
 
 Use **Group message** in the workspace drawer to send the same instruction to several workspaces. Combine tags and workspace statuses, review the named recipient list, and deselect individual workspaces before sending. Selected tags match any tag; selected statuses match any status; both filter groups must match. Enable **Only workspaces with a running development server** to further restrict the list to server status `running`; starting, stopping, stopped, unknown and failed servers are excluded. This filter updates with received server status changes. Empty filters include all non-archived, non-purged workspaces. Both the group-message tag selector and the sidebar tag filter include the saved global tag catalogue plus tags already assigned to workspaces. Unused catalogue tags remain visible (with a zero count in the sidebar); assign a tag through a workspace menu before using it to target that workspace.
 
 You can also start from a selection: select several workspaces in the drawer, open **Bulk actions** and choose **Group message**. The same dialog opens with the selected workspaces as recipients, all ticked. Archived workspaces and purged worktrees are left out, and the entry is disabled with an explanation when none of the selected workspaces can receive a message. The selection is kept. If an earlier group message is still displayed (a finished receipt you have not dismissed, or a send in progress), the dialog shows that message with the note "An earlier group message is still displayed. Your selection will be used once it is finished or dismissed." Nothing is sent or replaced meanwhile.
 
-Auto-loop recipients receive a durable instruction for their next iteration, without stopping the loop. Other recipients use normal chat delivery, which can resume an inactive agent. Normal chat restrictions still apply: pending human questions, compaction and lifecycle operations are not bypassed. The delivery mode is fixed when submitted; a subsequent auto-loop mode change rejects that recipient rather than silently switching modes.
+Auto-loop recipients receive a durable instruction for their next iteration, without stopping the loop. Other recipients use normal chat delivery, which can resume an inactive agent. A recipient that waits for your answer gets the message [once you have answered](#messages-while-a-question-waits). Other chat restrictions still apply: compaction and lifecycle operations are not bypassed. The delivery mode is fixed when submitted; a subsequent auto-loop mode change rejects that recipient rather than silently switching modes.
 
-Each batch accepts up to 200 recipients and 100,000 characters of plain text. Delivery runs on the server with at most three attempts in flight. Results distinguish sent, queued for auto-loop, rejected, not sent and uncertain delivery. **Queued** means saved for an upcoming iteration, not already processed by the agent. Failures do not stop delivery to the other recipients.
+Each batch accepts up to 200 recipients and 100,000 characters of plain text. Delivery runs on the server with at most three attempts in flight. Results distinguish sent, queued, rejected, not sent and uncertain delivery. **Queued** means saved for the next auto-loop iteration or until the workspace can receive it, not already processed by the agent. Failures do not stop delivery to the other recipients.
 
 Closing the dialog or disconnecting the browser does not cancel an accepted batch. The browser tab retains the request ID and original payload across reloads to recover its receipt, independently of other tabs. **Check this delivery** reuses that request and cannot duplicate accepted deliveries. After a server restart, unstarted recipients become **Not sent**, and interrupted attempts become **Delivery uncertain**; they are never resent automatically. Inspect the affected workspace's chat before creating a new message for an uncertain result.
 
@@ -2015,7 +2065,7 @@ The selector reads [`src/shared/codex-models.ts`](./src/shared/codex-models.ts).
 
 ### Mistral Vibe
 
-> Experimental. Target version: **Vibe 3.1.5**, ACP v1 with SDK 2.12.0.
+> Experimental. Target version: **Vibe 3.1.5**, ACP v1 with SDK 2.16.1.
 
 Follow the official [native Vibe setup](https://docs.mistral.ai/vibe/code/cli/install-setup)
 and [Vibe 3.1.5 ACP instructions](https://github.com/mistralai/mistral-vibe/blob/v3.1.5/docs/acp-setup.md).
@@ -2696,7 +2746,10 @@ selected ticket.
    between tickets of the same database. The opposite property (*Blocks*) would
    reverse the order: check the **Waits for** lines before launching. Without a
    choice, tickets do not wait for each other. See [Order between tickets](#order-between-tickets).
-4. Choose whether agents start working right after creation. When this is off,
+4. Optionally write **Instructions for the sub-workspaces**. Each of them receives
+   this text on top of its ticket and of the mission description. The master sees it
+   too, as the instructions given to the sub-workspaces.
+5. Choose whether agents start working right after creation. When this is off,
    every agent is told to read its initial prompt, confirm, and wait for a
    message. Auto-loop is unavailable in that mode. The master
    starts at once, like any manual start. In both modes, the agent of a
@@ -2932,7 +2985,7 @@ A text reply in the thread keeps working as before and does not remove the butto
 
 #### Posting from Plan, per engine
 
-Plan stays conversation-only for files and commands; the Slack post, and closing the buttons of a post, are the explicit exceptions, because it answers the person who wrote. What follows is what the code is expected to do. It has **not been verified against a live run**.
+Plan stays conversation-only for files and commands. The Slack post, and closing the buttons of a post, are explicit exceptions, because they answer the person who wrote; so are progress reports and [notes, pins and scratchpad files](#notes-and-scratchpad). What follows is what the code is expected to do. It has **not been verified against a live run**.
 
 - **Claude Code:** the Plan launch is not read-only for Kōbō's tool gate, so the call is allowed without a prompt (covered by a test). Not verified: that the Claude runtime in plan mode reaches that gate for this tool, and that the model chooses to call it.
 - **OpenAI Codex:** Kōbō's MCP tools are pre-approved and the post is made by the backend, the same path as other Plan-mode Kōbō MCP calls. Not verified: whether Codex's plan collaboration mode discourages the call.
@@ -3253,6 +3306,56 @@ remain unchanged.
 
 Only persisted blocks can be captured. Missing events or a block exceeding the
 capture limits produce an error instead of silently saving incomplete content.
+
+Agents can pin messages of their own conversation too. Those pins are marked
+**Pinned by the agent**; you can remove them, while agents cannot remove yours. An
+agent can keep up to 50 pins per workspace.
+
+## Notes and scratchpad
+
+The **Notes and scratchpad** button at the top of the workspace list opens a page with two tabs.
+
+### Notes
+
+Agents leave notes here when you must not miss something while you are away: a
+decision to take, a risk, a blocker or an important result. The badge counts unread
+notes, and a note stays unread until you mark it as read, here or with the envelope icon
+on its line in the chat. The card of each workspace shows how many unread notes it left:
+click that number to open this page. **Open the conversation**
+goes to the session that wrote it. Agents can update or delete their workspace's
+notes; an updated note becomes unread again. In Interactive mode, Claude Code leaves notes,
+pins and scratchpad files without asking you, and asks before it creates a share link.
+
+An agent can mark a note as important. Kōbō then sends a notification with the
+settings used for agent questions, and respects the workspace's mute choices.
+Other notes only change the badge.
+
+**New note** adds a note of your own, in Markdown. Agents cannot read it.
+
+### Scratchpad
+
+Agents save documents, code or any other file here, outside the Git repository. All
+agents can read the text files and list the others; only the agents of the workspace that saved
+a file can replace it, and you can delete any file. For each file you can view it, copy its text, download it or share it.
+Images and text are displayed; other formats can be downloaded.
+
+Limits: 50 MB per file and 1 GB in total. Files live in `KOBO_HOME/scratchpad/`. They
+are not part of the daily database backups: back up that folder yourself if you need to.
+
+**Share** creates a link valid for 1, 7 or 30 days, or without a time limit. Anyone who
+has it can read that file without signing in, and nothing else. The link is displayed
+once. A new link replaces the previous one, and **Stop sharing** disables it. If the
+agent updates the file, the link gives the new version. Other devices can open the link
+only when network access is enabled; the dialog tells you when it works on this
+device only.
+
+You can also ask an agent for a link to a file or note of its workspace. It gives you the
+link in the chat, valid for 7 days unless you ask for 1 or 30. A shared note is copied to
+the scratchpad: later changes to the note do not change the copy. As with any link, a new
+one replaces the previous one of the same file, and you can disable it from this page.
+
+Notes and files remain when their workspace is archived, purged or deleted. Delete them
+from this page when you no longer need them.
 
 ## Conversation search index
 

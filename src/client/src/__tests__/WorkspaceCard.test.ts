@@ -1,9 +1,11 @@
 import { mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { nextTick } from 'vue'
 import { createI18n } from 'vue-i18n'
 import WorkspaceCard from '../components/WorkspaceCard.vue'
 import en from '../i18n/en'
+import { useWaitingMessagesStore } from '../stores/waiting-messages'
 import type { Workspace } from '../stores/workspace'
 import { useWorkspaceStore } from '../stores/workspace'
 
@@ -405,6 +407,15 @@ describe('WorkspaceCard.vue', () => {
   it('renders the project chip only when asked to', () => {
     expect(mountCard({ showProjectChip: false }).find('.q-chip').exists()).toBe(false)
     expect(mountCard({ showProjectChip: true }).find('.q-chip').exists()).toBe(true)
+  })
+
+  it('counts the messages that wait for the workspace', async () => {
+    const card = mountCard()
+    expect(card.text()).not.toContain('waiting')
+    useWaitingMessagesStore().apply({ workspaceId: 'ws-1', count: 2, held: false })
+    await nextTick()
+    expect(card.text()).toContain('2 messages waiting')
+    card.unmount()
   })
 })
 

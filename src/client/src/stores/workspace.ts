@@ -167,6 +167,7 @@ export interface CreateWorkspaceInput {
   autoLoopSessionMode?: 'per_task' | 'continuous'
   autoLoopFinalReview?: AutoLoopReviewConfiguration | null
   groupTickets?: GroupTicketInput[]
+  groupInstructions?: string
   startWorking?: boolean
   // Client-generated channel id the caller subscribed to (via
   // websocketStore.subscribeChannel) *before* this call, so it can receive

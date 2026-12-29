@@ -49,7 +49,7 @@ describe('tours registry', () => {
   it('has unique step ids and no empty tour', () => {
     const ids = TOURS.flatMap((t) => t.steps.map((s) => s.id))
     expect(new Set(ids).size).toBe(ids.length)
-    expect(TOURS.length).toBe(10)
+    expect(TOURS.length).toBe(11)
     for (const tour of TOURS) expect(tour.steps.length, tour.id).toBeGreaterThan(0)
   })
 
@@ -75,6 +75,7 @@ describe('tours registry', () => {
       'ws-sessions',
       'ws-review-return',
       'ws-progress',
+      'ws-waiting-messages',
       'ws-actions',
       'ws-tab-subagents',
       'pr-actions',

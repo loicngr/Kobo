@@ -58,8 +58,8 @@ describe('runMigrations(db)', () => {
     db.close()
   })
 
-  it('exporte SCHEMA_VERSION = 73', () => {
-    expect(SCHEMA_VERSION).toBe(73)
+  it('exporte SCHEMA_VERSION = 75', () => {
+    expect(SCHEMA_VERSION).toBe(75)
   })
 
   it('migration v33 records and backfills the engine on agent sessions', () => {
@@ -2645,7 +2645,7 @@ describe('persistent memory schema migration v51', () => {
     expect(beforeUpgrade.objects).toEqual([])
     expect(getMigrationHistory(old).at(-1)?.version).toBe(50)
     expect(getPendingMigrations(old)).toEqual([
-      51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73,
+      51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75,
     ])
 
     runMigrations(old)
@@ -2787,7 +2787,7 @@ describe('durable final reviews v52', () => {
     for (const migration of migrations.filter((m) => m.version <= 51))
       old.prepare('INSERT INTO schema_migrations VALUES(?,?,?)').run(migration.version, migration.name, 'v51')
     expect(getPendingMigrations(old)).toEqual([
-      52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73,
+      52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75,
     ])
     runMigrations(old)
     migrations.find((m) => m.version === 52)!.migrate(old)
@@ -2943,7 +2943,7 @@ describe('Mistral memory engine migration v55', () => {
       expect(() => db.exec(`UPDATE ${table} SET ${column} = 'mistral-vibe'`)).toThrow(/CHECK/)
     }
     expect(getPendingMigrations(db)).toEqual([
-      55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73,
+      55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75,
     ])
     runMigrations(db)
     expect({ ...rows(db), schema_migrations: before.schema_migrations }).toEqual({
@@ -2972,13 +2972,13 @@ describe('Mistral memory engine migration v55', () => {
     expect(
       db
         .prepare(
-          "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name NOT IN ('parallel_reviews', 'pinned_messages', 'browser_sessions', 'sprints', 'slack_messages', 'slack_questions', 'slack_ignored_receipts','slack_delivery_receipts','slack_unlinked_threads','workflow_runs') AND name NOT IN ('idx_workspaces_sprint_id', 'idx_workspaces_slack_channel', 'idx_workspaces_parent_workspace_id') AND name NOT IN ('idx_search_fragments_workspace_id', 'idx_progress_bars_session_id', 'idx_memory_operations_source_session_id', 'idx_memory_entries_source_workspace_id', 'idx_memory_entries_source_session_id', 'idx_memory_proposals_source_workspace_id', 'idx_memory_proposals_source_session_id') ORDER BY name",
+          "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name NOT IN ('parallel_reviews', 'pinned_messages', 'browser_sessions', 'sprints', 'slack_messages', 'slack_questions', 'slack_ignored_receipts','slack_delivery_receipts','slack_unlinked_threads','workflow_runs','user_notes','scratchpad_files','workspace_message_queue') AND name NOT IN ('idx_workspaces_sprint_id', 'idx_workspaces_slack_channel', 'idx_workspaces_parent_workspace_id') AND name NOT IN ('idx_search_fragments_workspace_id', 'idx_progress_bars_session_id', 'idx_memory_operations_source_session_id', 'idx_memory_entries_source_workspace_id', 'idx_memory_entries_source_session_id', 'idx_memory_proposals_source_workspace_id', 'idx_memory_proposals_source_session_id') ORDER BY name",
         )
         .all(),
     ).toEqual(indexes)
     expect(getMigrationHistory(db).at(-1)).toMatchObject({
       version: SCHEMA_VERSION,
-      name: 'workspace-ticket-block',
+      name: 'workspace-message-queue',
     })
     const fresh = new Database(':memory:')
     initSchema(fresh)
@@ -3021,7 +3021,7 @@ describe('Mistral memory engine migration v55', () => {
     expect(rows(db)).toEqual(before)
     expect(db.prepare('SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY name').all()).toEqual(schema)
     expect(getPendingMigrations(db)).toEqual([
-      55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73,
+      55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75,
     ])
     expect(db.pragma('foreign_key_check')).toEqual([])
     runMigrations(db)
@@ -3073,13 +3073,13 @@ describe('pinned message migration v57', () => {
   it('upgrades v56 without changing events and converges with a fresh schema', () => {
     const upgraded = new Database(':memory:')
     runMigrations(upgraded)
-    upgraded.exec('DROP TABLE pinned_messages; DELETE FROM schema_migrations WHERE version = 57')
+    upgraded.exec('DROP TABLE pinned_messages; DELETE FROM schema_migrations WHERE version IN (57, 74)')
     upgraded.exec(`INSERT INTO workspaces (id,name,project_path,source_branch,working_branch,created_at,updated_at)
       VALUES ('w','Workspace','/tmp','main','branch','now','now');
       INSERT INTO agent_sessions (id,workspace_id,started_at) VALUES ('s','w','now');
       INSERT INTO ws_events (id,workspace_id,type,payload,session_id,created_at)
       VALUES ('e','w','user:message','{"content":"keep"}','s','now');`)
-    expect(getPendingMigrations(upgraded)).toEqual([57])
+    expect(getPendingMigrations(upgraded)).toEqual([57, 74])
     runMigrations(upgraded)
     expect(upgraded.prepare('SELECT payload FROM ws_events WHERE id = ?').get('e')).toEqual({
       payload: '{"content":"keep"}',
@@ -3584,4 +3584,63 @@ it('upgrades v72 with workspaces that wait for no ticket', () => {
   } finally {
     db.close()
   }
+})
+
+describe('user notes and scratchpad migration v74', () => {
+  it('upgrades v73 without losing pins and matches the fresh schema', () => {
+    const old = new Database(':memory:')
+    old.pragma('foreign_keys = ON')
+    runMigrations(old)
+    old.exec(`DROP TABLE user_notes; DROP TABLE scratchpad_files; ALTER TABLE pinned_messages DROP COLUMN pinned_by;
+      DELETE FROM schema_migrations WHERE version = 74;
+      INSERT INTO workspaces(id,name,project_path,source_branch,working_branch,created_at,updated_at)
+        VALUES ('w','W','/tmp','main','work','now','now');
+      INSERT INTO pinned_messages(id,workspace_id,event_id,event_ids,item_keys,speaker,preview,message_created_at,created_at,snapshot)
+        VALUES ('p','w','e','["e"]','["user:e"]','user','kept','now','now','[]')`)
+    expect(getPendingMigrations(old)).toEqual([74])
+    runMigrations(old)
+    expect(old.prepare('SELECT preview, pinned_by FROM pinned_messages').get()).toEqual({
+      preview: 'kept',
+      pinned_by: 'user',
+    })
+    migrations.find((m) => m.version === 74)!.migrate(old)
+    const fresh = new Database(':memory:')
+    initSchema(fresh)
+    const schema = (db: Database.Database) =>
+      db
+        .prepare(
+          "SELECT name, sql FROM sqlite_master WHERE tbl_name IN ('user_notes','scratchpad_files','pinned_messages') ORDER BY name",
+        )
+        .all()
+    expect(schema(old)).toEqual(schema(fresh))
+    old.close()
+    fresh.close()
+  })
+})
+
+describe('message queue migration v75', () => {
+  it('upgrades v74 without losing data and matches the fresh schema', () => {
+    const old = new Database(':memory:')
+    old.pragma('foreign_keys = ON')
+    runMigrations(old)
+    old.exec(`DROP TABLE workspace_message_queue; DELETE FROM schema_migrations WHERE version = 75;
+      INSERT INTO workspaces(id,name,project_path,source_branch,working_branch,created_at,updated_at)
+        VALUES ('w','W','/tmp','main','work','now','now');
+      INSERT INTO mcp_message_requests(request_id,workspace_id,idempotency_key,fingerprint,state,created_at,updated_at)
+        VALUES ('r','w','k','f','accepted','now','now')`)
+    expect(getPendingMigrations(old)).toEqual([75])
+    runMigrations(old)
+    expect(old.prepare('SELECT state FROM mcp_message_requests').pluck().all()).toEqual(['accepted'])
+    const fresh = new Database(':memory:')
+    initSchema(fresh)
+    const schema = (db: Database.Database) =>
+      db.prepare("SELECT name, sql FROM sqlite_master WHERE tbl_name = 'workspace_message_queue' ORDER BY name").all()
+    expect(schema(old)).toEqual(schema(fresh))
+    expect(schema(old).length).toBeGreaterThan(1)
+    old.exec("INSERT INTO workspace_message_queue(id,workspace_id,message_json,created_at) VALUES ('m','w','{}','now')")
+    old.exec("DELETE FROM workspaces WHERE id = 'w'")
+    expect(old.prepare('SELECT COUNT(*) FROM workspace_message_queue').pluck().get()).toBe(0)
+    old.close()
+    fresh.close()
+  })
 })

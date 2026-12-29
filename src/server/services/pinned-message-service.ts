@@ -10,6 +10,7 @@ import { broadcastAll } from './websocket-service.js'
 
 const MAX_EVENTS = 20_000
 const MAX_SNAPSHOT_BYTES = 8 * 1024 * 1024
+const MAX_AGENT_PINS = 50
 
 export class PinnedMessageError extends Error {
   constructor(
@@ -41,6 +42,7 @@ interface PinRow {
   event_id: string
   item_keys: string
   speaker: 'user' | 'agent'
+  pinned_by: 'user' | 'agent'
   preview: string
   message_created_at: string
   created_at: string
@@ -49,7 +51,7 @@ interface PinRow {
 }
 
 const summarySelect = `SELECT p.id, p.workspace_id, w.name AS workspace_name, p.session_id, s.name AS session_name,
-  p.event_id, p.item_keys, p.speaker, p.preview, p.message_created_at, p.created_at,
+  p.event_id, p.item_keys, p.speaker, p.pinned_by, p.preview, p.message_created_at, p.created_at,
   (w.archived_at IS NOT NULL) AS archived,
   NOT EXISTS (SELECT 1 FROM json_each(p.event_ids) ids WHERE NOT EXISTS (
     SELECT 1 FROM ws_events e WHERE e.id = ids.value AND e.workspace_id = p.workspace_id
@@ -67,6 +69,7 @@ function summary(row: PinRow): PinnedMessage {
     eventId: row.event_id,
     itemKeys: JSON.parse(row.item_keys),
     speaker: row.speaker,
+    pinnedBy: row.pinned_by,
     preview: row.preview,
     messageCreatedAt: row.message_created_at,
     createdAt: row.created_at,
@@ -176,7 +179,7 @@ function previewOf(events: PinnedEvent[]): string {
     .slice(0, 280)
 }
 
-export function createPinnedMessage(input: unknown): PinnedMessage {
+export function createPinnedMessage(input: unknown, pinnedBy: 'user' | 'agent' = 'user'): PinnedMessage {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new PinnedMessageError('Expected an object')
   const { workspaceId, eventIds, sessionId: requestedSession } = input as Record<string, unknown>
   if (
@@ -221,12 +224,22 @@ export function createPinnedMessage(input: unknown): PinnedMessage {
     if (selected.some((e) => (e.type === 'user:message' ? 'user' : 'agent') !== speaker))
       throw new PinnedMessageError('Selected events must belong to the same speaker')
     const keys = selected.map(itemKey)
+    // An agent pin covers a whole message: it stands for the user's block only when it covers all of it.
     const existing = db
       .prepare(`SELECT p.id FROM pinned_messages p WHERE workspace_id = ? AND session_id IS ?
       AND EXISTS (SELECT 1 FROM json_each(p.item_keys) k WHERE k.value IN (SELECT value FROM json_each(?)))
-      ORDER BY created_at, id LIMIT 1`)
-      .get(workspaceId, sessionId, JSON.stringify(keys)) as { id: string } | undefined
+      AND (? = 'agent' OR p.pinned_by = 'user'
+        OR NOT EXISTS (SELECT 1 FROM json_each(?) k WHERE k.value NOT IN (SELECT value FROM json_each(p.item_keys))))
+      ORDER BY created_at, rowid LIMIT 1`)
+      .get(workspaceId, sessionId, JSON.stringify(keys), pinnedBy, JSON.stringify(keys)) as { id: string } | undefined
     if (existing) return readSummary(existing.id)
+    if (pinnedBy === 'agent') {
+      const { n } = db
+        .prepare("SELECT COUNT(*) AS n FROM pinned_messages WHERE workspace_id = ? AND pinned_by = 'agent'")
+        .get(workspaceId) as { n: number }
+      if (n >= MAX_AGENT_PINS)
+        throw new PinnedMessageError(`Agents are limited to ${MAX_AGENT_PINS} pins per workspace: unpin one first`)
+    }
 
     const textIds = selected
       .filter((e) => e.payload.kind === 'message:text' || e.payload.kind === 'message:end')
@@ -270,7 +283,7 @@ export function createPinnedMessage(input: unknown): PinnedMessage {
       throw new PinnedMessageError('No visible source message remains')
     const id = nanoid()
     db.prepare(
-      `INSERT INTO pinned_messages (id,workspace_id,session_id,event_id,event_ids,item_keys,speaker,preview,message_created_at,created_at,snapshot) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+      `INSERT INTO pinned_messages (id,workspace_id,session_id,event_id,event_ids,item_keys,speaker,preview,message_created_at,created_at,snapshot,pinned_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
     ).run(
       id,
       workspaceId,
@@ -283,12 +296,69 @@ export function createPinnedMessage(input: unknown): PinnedMessage {
       events[0].createdAt,
       new Date().toISOString(),
       JSON.stringify(events),
+      pinnedBy,
     )
     created = true
     return readSummary(id)
   })()
   if (created) broadcastAll('pins:changed', { workspaceId })
   return pin
+}
+
+/** Pins for an agent: its latest message, or the most recent one of its session containing `excerpt`. */
+export function pinAgentMessage(
+  { workspaceId, sessionId }: { workspaceId: string; sessionId: string },
+  excerpt?: string,
+): PinnedMessage {
+  const normalize = (value: string) => value.replace(/\s+/g, ' ').trim().toLowerCase()
+  const wanted = excerpt === undefined ? undefined : normalize(excerpt)
+  const db = getDb()
+  // Newest first; text events are deltas unless `streaming` is false, so fragments are put back together.
+  const rows = db
+    .prepare(`SELECT id, type, payload FROM ws_events WHERE workspace_id = ?
+      AND (session_id IN (SELECT id FROM agent_sessions WHERE id = ? UNION SELECT engine_session_id FROM agent_sessions WHERE id = ?)
+        OR (session_id IS NULL AND ? = (SELECT id FROM agent_sessions WHERE workspace_id = ? ORDER BY started_at, rowid LIMIT 1)))
+      AND json_valid(payload) AND ((type = 'agent:event' AND json_extract(payload,'$.kind') = 'message:text')
+        OR (type = 'user:message' AND ? AND COALESCE(json_extract(payload,'$.sender'),'') NOT IN ('system-prompt','setup','cleanup','archive')
+          AND COALESCE(json_extract(payload,'$.sender'),'') NOT LIKE 'hook:%'))
+      ORDER BY rowid DESC`)
+    .iterate(workspaceId, sessionId, sessionId, sessionId, workspaceId, wanted === undefined ? 0 : 1) as Iterable<
+    Pick<EventRow, 'id' | 'type' | 'payload'>
+  >
+  type Message = { eventId: string; text: string; complete: boolean }
+  const messages = new Map<string, Message>()
+  const matches = (message: Message) => wanted === undefined || normalize(message.text).includes(wanted)
+  let previous: Message | undefined
+  for (const row of rows) {
+    const payload = JSON.parse(row.payload) as Record<string, unknown>
+    // Text of a subagent, not a message of the conversation.
+    if (row.type === 'agent:event' && payload.origin) continue
+    const text = String((row.type === 'user:message' ? payload.content : payload.text) ?? '')
+    if (wanted === undefined) {
+      if (!text.trim()) continue
+      messages.set(row.id, { eventId: row.id, text, complete: true })
+      break
+    }
+    const key = row.type === 'user:message' ? row.id : `text:${payload.messageId}`
+    const message = messages.get(key) ?? { eventId: row.id, text: '', complete: false }
+    // Stop at the most recent match instead of reading the whole conversation.
+    if (previous && previous !== message && matches(previous)) break
+    previous = message
+    if (!message.complete) message.text = text + message.text
+    message.complete ||= payload.streaming === false
+    messages.set(key, message)
+  }
+  const found = [...messages.values()].find(matches)
+  if (!found) throw new PinnedMessageError('No message of this conversation matches', 404)
+  return createPinnedMessage({ workspaceId, eventIds: [found.eventId] }, 'agent')
+}
+
+/** Agents only remove pins agents made in their own workspace. */
+export function unpinAgentMessage(workspaceId: string, id: string): void {
+  const pin = readSummary(id)
+  if (pin.workspaceId !== workspaceId || pin.pinnedBy !== 'agent')
+    throw new PinnedMessageError(`Pinned message '${id}' not found among the pins of agents in this workspace`, 404)
+  deletePinnedMessage(id)
 }
 
 export function listPinnedMessages(

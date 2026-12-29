@@ -45,14 +45,10 @@
       <span class="tool-name">{{ item.name }}</span>
       <span v-if="fallbackLabel" class="tool-arg" :title="item.name === 'Workflow' ? fallbackLabel : extractRawLabel(item.input) || fallbackLabel">{{ fallbackLabel }}</span>
       <span v-if="workflowRun" class="tool-workflow-status" :data-status="workflowRun.status">{{ t(`workflows.status.${workflowRun.status}`) }}</span>
-      <q-icon
-        v-if="item.result?.isError"
-        name="error_outline"
-        color="negative"
-        size="xs"
-        class="q-ml-auto"
-      />
-      <q-icon v-else-if="item.result" name="check" color="positive" size="xs" class="q-ml-auto" />
+      <span class="q-ml-auto" />
+      <NoteReadButton v-if="note" :note-id="note.id" :updated-at="note.updatedAt" />
+      <q-icon v-if="item.result?.isError" name="error_outline" color="negative" size="xs" />
+      <q-icon v-else-if="item.result" name="check" color="positive" size="xs" />
       <q-icon
         v-if="canToggleOutput"
         :name="expanded ? 'expand_less' : 'expand_more'"
@@ -77,10 +73,12 @@ import { useWorkflowRunsStore } from 'src/stores/workflow-runs'
 import { useWorkspaceStore } from 'src/stores/workspace'
 import { compactPath } from 'src/utils/compact-path'
 import { isUnexplainedMemoryError } from 'src/utils/memory-tool-error'
+import { savedNote } from 'src/utils/note-tool'
 import { requestDiffOpen } from 'src/utils/pending-diff-open'
 import { workflowMetaName } from 'src/utils/workflow-runs'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import NoteReadButton from './NoteReadButton.vue'
 
 const props = defineProps<{ item: Extract<ConversationItem, { type: 'tool' }>; staticContent?: boolean }>()
 
@@ -95,6 +93,9 @@ const workflowRun = computed(() =>
     : undefined,
 )
 
+const note = computed(() =>
+  props.staticContent || props.item.result?.isError ? null : savedNote(props.item.name, props.item.result?.output),
+)
 const fileChange = computed(() => getFileChangeInfo(props.item.name, props.item.input))
 const displayFilePath = computed(() =>
   fileChange.value

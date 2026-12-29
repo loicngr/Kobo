@@ -45,6 +45,7 @@ export const homeTour: TourDefinition = {
     drawerStep('home-sort', 'workspace-sort', 'tours.home.sort'),
     drawerStep('home-group-message', 'group-message', 'tours.home.groupMessage'),
     drawerStep('home-dashboard', 'dashboard', 'tours.home.dashboard'),
+    drawerStep('home-notes', 'notes', 'tours.home.notes'),
     drawerStep('home-health', 'health', 'tours.home.health'),
     drawerStep('home-settings', 'settings', 'tours.home.settings'),
   ],

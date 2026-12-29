@@ -9,6 +9,7 @@ import { answerPendingQuestion, getPendingInputs, getRunningLlms } from './agent
 import { createMcpClientContext } from './mcp-client-context.js'
 import { deliverKeyedMcpMessage } from './mcp-message-delivery-service.js'
 import { assertSprintsEnabled } from './sprint-service.js'
+import { QUEUED_NOTICE, queueWhileAwaitingUser } from './workspace-message-queue-service.js'
 import { deliverWorkspaceMessage } from './workspace-message-service.js'
 import { getActiveSession, getWorkspace, listSessions, listTasks, listWorkspaces } from './workspace-service.js'
 
@@ -125,17 +126,17 @@ export async function executeWorkspaceDialogueTool(
       sessionId: args.session_id as string | undefined,
       source,
     })
-  if (name === 'send_workspace_message')
-    return {
-      accepted: true,
-      ...(await deliverWorkspaceMessage(workspaceId, {
-        content: args.content as string,
-        ...(args.attachments ? { attachments: args.attachments as McpAttachment[] } : {}),
-        sessionId: args.session_id as string | undefined,
-        clientMessageId: `mcp-${nanoid()}`,
-        source,
-      })),
+  if (name === 'send_workspace_message') {
+    const message = {
+      content: args.content as string,
+      ...(args.attachments ? { attachments: args.attachments as McpAttachment[] } : {}),
+      sessionId: args.session_id as string | undefined,
+      clientMessageId: `mcp-${nanoid()}`,
+      source,
     }
+    if (queueWhileAwaitingUser(workspaceId, message)) return { accepted: true, queued: true, message: QUEUED_NOTICE }
+    return { accepted: true, ...(await deliverWorkspaceMessage(workspaceId, message)) }
+  }
   const db = getDb()
   let after = 0
   if (args.after_cursor) {

@@ -14,6 +14,15 @@ export function resolveBindHost(enabled: boolean): string | undefined {
   return enabled ? undefined : '127.0.0.1'
 }
 
+let networkListener = false
+/** The host the running server was started with: a later settings change does not move it. */
+export function setListeningHost(host: string | undefined): void {
+  networkListener = host === undefined
+}
+export function listensOnNetwork(): boolean {
+  return networkListener
+}
+
 /**
  * Non-internal addresses of the running server, one per LAN interface. Both
  * families: with network access on, the server binds every interface, so an

@@ -532,11 +532,7 @@ export interface RestoreCheckoutInput {
 
 export type RestoreCheckoutSource = 'existing-worktree' | 'local-branch' | 'saved-commit' | 'remote-branch'
 export type WorktreeCheckoutErrorCode =
-  | 'path-conflict'
-  | 'branch-in-use'
-  | 'recovery-source-unavailable'
-  | 'project-unavailable'
-  | 'git-failed'
+  'path-conflict' | 'branch-in-use' | 'recovery-source-unavailable' | 'project-unavailable' | 'git-failed'
 
 export class WorktreeCheckoutError extends Error {
   constructor(

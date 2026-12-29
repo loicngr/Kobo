@@ -7,12 +7,7 @@ import type { SlackFileRef } from './slack-message-store.js'
 import type { QuestionControls } from './slack-questions.js'
 
 export type SlackErrorCode =
-  | 'invalid_auth'
-  | 'missing_scope'
-  | 'not_in_channel'
-  | 'rate_limited'
-  | 'network'
-  | 'unknown'
+  'invalid_auth' | 'missing_scope' | 'not_in_channel' | 'rate_limited' | 'network' | 'unknown'
 
 /** Carries only a stable code: raw Slack messages can embed tokens and payloads. */
 export class SlackApiError extends Error {

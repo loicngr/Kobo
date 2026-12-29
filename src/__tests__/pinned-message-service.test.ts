@@ -9,6 +9,8 @@ import {
   deletePinnedMessage,
   getPinnedMessage,
   listPinnedMessages,
+  pinAgentMessage,
+  unpinAgentMessage,
 } from '../server/services/pinned-message-service.js'
 import { _getClients, broadcastAll } from '../server/services/websocket-service.js'
 
@@ -208,5 +210,87 @@ describe('pinned messages', () => {
     event('b', { kind: 'message:text', messageId: 'big', text: 'y'.repeat(4 * 1024 * 1024) })
     expect(() => createPinnedMessage({ workspaceId: 'w1', eventIds: ['b'] })).toThrow(/size limit/)
     expect(listPinnedMessages().pins).toHaveLength(0)
+  })
+})
+
+describe('pins made by agents', () => {
+  const text = (id: string, messageId: string, value: string, streaming = true, extra = {}) =>
+    event(id, { kind: 'message:text', messageId, text: value, streaming, ...extra }, 'native1')
+  const own = { workspaceId: 'w1', sessionId: 's1' }
+
+  it('pins the latest agent message of the calling session, whole, and marks it', () => {
+    text('a1', 'm1', 'older')
+    text('b1', 'm2', 'The fix ')
+    text('b2', 'm2', 'is ready')
+    text('c1', 'm3', 'from a subagent', false, { origin: { kind: 'subagent' } })
+    event('other', { kind: 'message:text', messageId: 'm9', text: 'another session', streaming: false }, 'native2')
+    const pin = pinAgentMessage(own)
+    expect(pin).toMatchObject({ preview: 'The fix is ready', speaker: 'agent', pinnedBy: 'agent', sessionId: 's1' })
+    expect(getPinnedMessage(pin.id).events.map((e) => e.id)).toEqual(['b1', 'b2'])
+    expect(pinAgentMessage(own).id).toBe(pin.id)
+  })
+
+  it('finds a message by excerpt, across fragments and white space, user messages included', () => {
+    event('u1', { content: 'Please use Postgres 18' }, 's1', 'w1', 'user:message')
+    text('a1', 'm1', 'Decision: we keep\n')
+    text('a2', 'm1', 'the old API')
+    text('a3', 'm2', 'latest')
+    expect(pinAgentMessage(own, 'we keep the old API').eventId).toBe('a1')
+    expect(pinAgentMessage(own, 'postgres 18')).toMatchObject({ speaker: 'user', pinnedBy: 'agent' })
+    expect(() => pinAgentMessage(own, 'never said')).toThrow('No message')
+  })
+
+  it('does not take the text of a subagent for a message of the conversation', () => {
+    text('a1', 'm1', 'Conclusion: keep the old API')
+    text('b1', 'm2', 'As stated, keep the old API', false, { origin: { kind: 'subagent' } })
+    expect(pinAgentMessage(own, 'keep the old API').eventId).toBe('a1')
+  })
+
+  it('refuses an empty session and unpins only agent pins of its workspace', () => {
+    expect(() => pinAgentMessage(own)).toThrow('No message')
+    text('a1', 'm1', 'one')
+    text('a2', 'm2', 'two')
+    const byUser = createPinnedMessage({ workspaceId: 'w1', eventIds: ['a1'] })
+    expect(byUser.pinnedBy).toBe('user')
+    const byAgent = pinAgentMessage(own)
+    expect(() => unpinAgentMessage('w1', byUser.id)).toThrow('not found')
+    expect(() => unpinAgentMessage('w2', byAgent.id)).toThrow('not found')
+    unpinAgentMessage('w1', byAgent.id)
+    expect(listPinnedMessages().pins.map((p) => p.id)).toEqual([byUser.id])
+  })
+
+  it('lets the user pin a whole block of which an agent pinned one message', () => {
+    text('a1', 'm1', 'one', false)
+    event('t1', { kind: 'tool:call', toolCallId: 'c1', name: 'Read', input: {} }, 'native1')
+    text('a2', 'm2', 'two', false)
+    const partial = pinAgentMessage(own, 'one')
+    const whole = createPinnedMessage({ workspaceId: 'w1', eventIds: ['a1', 't1', 'a2'] })
+    expect(whole.id).not.toBe(partial.id)
+    expect(whole).toMatchObject({ pinnedBy: 'user', itemKeys: ['text:m1', 'tool:c1', 'text:m2'] })
+    expect(createPinnedMessage({ workspaceId: 'w1', eventIds: ['a1', 't1', 'a2'] }).id).toBe(whole.id)
+    expect(createPinnedMessage({ workspaceId: 'w1', eventIds: ['a1'] }).id).toBe(partial.id)
+  })
+
+  it('finds an old message of the first session saved without a session', () => {
+    event('old', { content: 'Keep Postgres 18' }, null, 'w1', 'user:message')
+    expect(pinAgentMessage(own, 'postgres 18').eventId).toBe('old')
+  })
+
+  it('finds a message followed by more than 20,000 fragments', () => {
+    text('a1', 'm1', 'the decision', false)
+    getDb().transaction(() => {
+      for (let i = 0; i < 20_001; i++) text(`f${i}`, 'm2', 'x')
+    })()
+    expect(pinAgentMessage(own, 'the decision').eventId).toBe('a1')
+  })
+
+  it('returns an existing pin once the limit is reached', () => {
+    for (let i = 0; i < 50; i++) {
+      text(`a${i}`, `m${i}`, `message ${i};`, false)
+      pinAgentMessage(own)
+    }
+    expect(pinAgentMessage(own).preview).toBe('message 49;')
+    text('last', 'last', 'one more', false)
+    expect(() => pinAgentMessage(own)).toThrow('limited to 50')
   })
 })

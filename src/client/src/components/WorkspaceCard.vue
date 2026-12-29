@@ -86,6 +86,10 @@
         <q-icon name="hourglass_empty" aria-hidden="true" />
         {{ $t('ticketGroup.waitsFor', { tickets: waitsFor }) }}
       </div>
+      <div v-if="waitingCount" class="text-caption text-kobo-3 q-mt-xs">
+        <q-icon name="mark_email_unread" aria-hidden="true" />
+        {{ $t('waitingMessages.count', waitingCount) }}
+      </div>
       <!-- The attention group wants every label; the other groups only want an
            in-flight CI recap. Deliberate, documented in WorkspaceAttentionLabels. -->
       <WorkspaceAttentionLabels v-if="showsSignals" :workspace="workspace" :ci-recap-only="variant !== 'attention'" />
@@ -128,6 +132,7 @@ import AutoLoopChip from 'src/components/AutoLoopChip.vue'
 import WorkspaceAttentionLabels from 'src/components/WorkspaceAttentionLabels.vue'
 import WorkspaceContextMenu from 'src/components/WorkspaceContextMenu.vue'
 import WorkspaceDrawerIndicators from 'src/components/WorkspaceDrawerIndicators.vue'
+import { useWaitingMessagesStore } from 'src/stores/waiting-messages'
 import type { Workspace } from 'src/stores/workspace'
 import { useTimeAgo } from 'src/utils/formatters'
 import { projectColorFor, projectNameFor, projectTextColorFor } from 'src/utils/project-color'
@@ -242,6 +247,8 @@ const statusLabel = computed(() => {
 // The archived variant deliberately drops the unread emphasis: an archived
 // workspace has nothing left to read.
 // A drawer-muted workspace shows no unread emphasis and no attention labels (stored state is untouched).
+const waitingMessages = useWaitingMessagesStore()
+const waitingCount = computed(() => waitingMessages.waiting[props.workspace.id]?.count ?? 0)
 const waitsFor = computed(() => pendingTickets(props.workspace.ticketBlock))
 const showsSignals = computed(() => showsDrawerSignals(props.workspace.notificationPrefs))
 

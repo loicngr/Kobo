@@ -5,12 +5,16 @@ import {
   type WorkspaceTarget,
 } from './sprint-navigation'
 
+/** An important note opens the notes page: its text may not be in the conversation. */
+export type NotificationTarget = WorkspaceTarget | { page: 'notes' }
+
 let router: Router | undefined
 const received = new Set<string>()
 
-export function validNotificationTarget(value: unknown): value is WorkspaceTarget {
+export function validNotificationTarget(value: unknown): value is NotificationTarget {
   if (!value || typeof value !== 'object') return false
   const target = value as Record<string, unknown>
+  if (target.page === 'notes') return Object.keys(target).length === 1
   return (
     Object.keys(target).every((key) => key === 'workspaceId' || key === 'sessionId') &&
     typeof target.workspaceId === 'string' &&
@@ -21,17 +25,22 @@ export function validNotificationTarget(value: unknown): value is WorkspaceTarge
   )
 }
 
-export function workspaceTargetUrl(target: WorkspaceTarget): string {
+export function workspaceTargetUrl(target: NotificationTarget): string {
+  if ('page' in target) return `${window.location.origin}${window.location.pathname}#/notes`
   const query = target.sessionId ? `?session=${encodeURIComponent(target.sessionId)}` : ''
   return `${window.location.origin}${window.location.pathname}#/workspace/${encodeURIComponent(target.workspaceId)}${query}`
 }
 
-async function navigate(target: WorkspaceTarget): Promise<void> {
+async function navigate(target: NotificationTarget): Promise<void> {
   if (!router || !validNotificationTarget(target)) return
+  if ('page' in target) {
+    await router.push({ name: target.page })
+    return
+  }
   await navigateToWorkspaceTarget(router, target, {}, () => saveWorkspaceTargetForAuthentication(target))
 }
 
-export function openNotificationTarget(target: WorkspaceTarget): void {
+export function openNotificationTarget(target: NotificationTarget): void {
   void navigate(target)
 }
 
@@ -69,7 +78,7 @@ export function installNotificationNavigation(appRouter: Router): void {
       received.add(data.id as string)
       if (received.size > 256) received.delete(received.values().next().value as string)
       port.close()
-      void appRouter.isReady().then(() => navigate(data.target as WorkspaceTarget))
+      void appRouter.isReady().then(() => navigate(data.target as NotificationTarget))
     }
     port.postMessage({ type: 'kobo-notification-received', id: data.id })
   })

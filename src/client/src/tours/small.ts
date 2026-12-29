@@ -1,6 +1,17 @@
 import { anchorPresent } from './dom'
 import type { TourDefinition } from './types'
 
+export const notesTour: TourDefinition = {
+  id: 'notes',
+  route: 'notes',
+  i18nKey: 'tours.notes',
+  steps: [
+    { id: 'notes-inbox', anchor: 'notes-tab', i18nKey: 'tours.notes.inbox' },
+    { id: 'notes-new', anchor: 'notes-new', i18nKey: 'tours.notes.new' },
+    { id: 'notes-scratchpad', anchor: 'scratchpad-tab', i18nKey: 'tours.notes.scratchpad' },
+  ],
+}
+
 export const healthTour: TourDefinition = {
   id: 'health',
   route: 'health',

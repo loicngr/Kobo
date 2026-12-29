@@ -3,11 +3,13 @@ self.addEventListener('notificationclick', (event) => {
   event.notification.close()
   const data = event.notification.data
   const target = data?.target
-  if (!target || typeof target !== 'object' || Object.keys(target).some((key) => key !== 'workspaceId' && key !== 'sessionId') ||
+  if (!target || typeof target !== 'object') return
+  const notes = target.page === 'notes' && Object.keys(target).length === 1
+  if (!notes && (Object.keys(target).some((key) => key !== 'workspaceId' && key !== 'sessionId') ||
       typeof target.workspaceId !== 'string' || !target.workspaceId || target.workspaceId.length > 256 ||
-      (target.sessionId !== undefined && (typeof target.sessionId !== 'string' || !target.sessionId || target.sessionId.length > 256))) return
+      (target.sessionId !== undefined && (typeof target.sessionId !== 'string' || !target.sessionId || target.sessionId.length > 256)))) return
   const url = new URL(self.registration.scope)
-  url.hash = `/workspace/${encodeURIComponent(target.workspaceId)}${target.sessionId ? `?session=${encodeURIComponent(target.sessionId)}` : ''}`
+  url.hash = notes ? '/notes' : `/workspace/${encodeURIComponent(target.workspaceId)}${target.sessionId ? `?session=${encodeURIComponent(target.sessionId)}` : ''}`
   event.waitUntil((async () => {
     const windows = await clients.matchAll({ type: 'window', includeUncontrolled: true })
     const applications = windows.filter((client) => {

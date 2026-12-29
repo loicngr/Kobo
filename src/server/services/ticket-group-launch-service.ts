@@ -120,6 +120,12 @@ ${groupHeader(group, groupUrl, tickets, ticket.url)}${
 - When the session permits it, tell the master with \`send_workspace_message\` when you are blocked, when you depend on another ticket, when a decision affects the group, and when your ticket is finished.`
 }
 
+/** Ends the group context of the sub-workspaces, and of the master so it coordinates with them in mind. */
+export function groupInstructionsSection(instructions?: string): string {
+  const text = instructions?.trim()
+  return text ? `\n\n### Instructions for every sub-workspace, from the user\n\n${text}` : ''
+}
+
 /** `feature/TK-12--title`, the format the create page uses for a single Notion ticket. */
 export function groupTicketBranch(title: string, groupBranch: string): string {
   const slash = groupBranch.indexOf('/')

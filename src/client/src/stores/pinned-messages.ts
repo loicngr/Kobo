@@ -56,10 +56,20 @@ export const usePinnedMessagesStore = defineStore('pinned-messages', () => {
     }
   }
 
+  const overlaps = (pin: PinnedMessage, sessionId: string | null, itemKeys: string[]) =>
+    pin.sessionId === sessionId && pin.itemKeys.some((key) => itemKeys.includes(key))
+
   function find(workspaceId: string, sessionId: string | null, itemKeys: string[]) {
+    // An agent pins one message: it stands for the block only when it covers all of it.
     return list(workspaceId).pins.find(
-      (pin) => pin.sessionId === sessionId && pin.itemKeys.some((key) => itemKeys.includes(key)),
+      (pin) =>
+        overlaps(pin, sessionId, itemKeys) &&
+        (pin.pinnedBy === 'user' || itemKeys.every((key) => pin.itemKeys.includes(key))),
     )
+  }
+
+  function isPinned(workspaceId: string, sessionId: string | null, itemKeys: string[]) {
+    return list(workspaceId).pins.some((pin) => overlaps(pin, sessionId, itemKeys))
   }
 
   function refresh(workspaceId?: string) {
@@ -110,5 +120,5 @@ export const usePinnedMessagesStore = defineStore('pinned-messages', () => {
     return apiFetch<PinnedMessageDetail>(`/api/pinned-messages/${encodeURIComponent(id)}`)
   }
 
-  return { lists, list, load, find, refresh, pin, unpin, detail }
+  return { lists, list, load, find, isPinned, refresh, pin, unpin, detail }
 })

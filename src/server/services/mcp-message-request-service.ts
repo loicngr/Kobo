@@ -4,7 +4,8 @@ import { nanoid } from 'nanoid'
 import type { McpAttachment } from '../../shared/mcp-attachments.js'
 
 export type MessageRequestResult =
-  | { accepted: true; requestId: string; sessionId?: string; eventId: string; replayed?: boolean }
+  | { accepted: true; requestId: string; sessionId?: string; eventId: string; queued?: undefined; replayed?: boolean }
+  | { accepted: true; requestId: string; queued: true; message: string; replayed?: boolean }
   | {
       accepted: false
       requestId: string
@@ -83,9 +84,27 @@ export function reserveMessageRequest(
     .immediate()
 }
 
+/** Queued messages without a key have no row here. */
+export function isMessageRequestPending(db: Database.Database, requestId: string): boolean {
+  return !!db
+    .prepare("SELECT 1 FROM mcp_message_requests WHERE request_id=? AND state IN ('reserved','dispatching')")
+    .get(requestId)
+}
+
+/** The request stays reserved: its outcome replaces this answer once the message leaves the queue. */
+export function markMessageQueued(db: Database.Database, result: MessageRequestResult): void {
+  db.prepare("UPDATE mcp_message_requests SET result_json=?,updated_at=? WHERE request_id=? AND state='reserved'").run(
+    JSON.stringify(result),
+    new Date().toISOString(),
+    result.requestId,
+  )
+}
+
 export function markMessageDispatching(db: Database.Database, requestId: string): void {
   const result = db
-    .prepare("UPDATE mcp_message_requests SET state='dispatching',updated_at=? WHERE request_id=? AND state='reserved'")
+    .prepare(
+      "UPDATE mcp_message_requests SET state='dispatching',result_json=NULL,updated_at=? WHERE request_id=? AND state='reserved'",
+    )
     .run(new Date().toISOString(), requestId)
   if (result.changes !== 1) throw new Error('MCP request is no longer reserved')
 }
@@ -102,17 +121,18 @@ export function finishMessageRequest(
     .run(
       state,
       JSON.stringify(result),
-      result.accepted ? result.eventId : null,
-      result.accepted ? (result.sessionId ?? null) : null,
+      result.accepted && !result.queued ? result.eventId : null,
+      result.accepted && !result.queued ? (result.sessionId ?? null) : null,
       new Date().toISOString(),
       requestId,
     )
   if (changed.changes !== 1) throw new Error('MCP request is no longer pending')
 }
 
-/** Backend startup only: never assume an interrupted engine delivery did not happen. */
+/** Backend startup only: never assume an interrupted engine delivery did not happen. Messages still in the queue are safe. */
 export function reconcileMessageRequests(db: Database.Database): void {
   db.prepare(
-    "UPDATE mcp_message_requests SET state='unknown',updated_at=? WHERE state IN ('reserved','dispatching')",
+    `UPDATE mcp_message_requests SET state='unknown',updated_at=? WHERE state IN ('reserved','dispatching')
+      AND request_id NOT IN (SELECT id FROM workspace_message_queue WHERE state<>'dispatching')`,
   ).run(new Date().toISOString())
 }

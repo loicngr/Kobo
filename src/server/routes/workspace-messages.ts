@@ -6,6 +6,7 @@ import {
   getGroupMessageBatch,
   startGroupMessageBatch,
 } from '../services/workspace-group-message-service.js'
+import { listWaitingMessages, summarizeWaitingMessages } from '../services/workspace-message-queue-store.js'
 
 const app = new Hono()
 app.use('*', bodyLimit({ maxSize: MAX_GROUP_MESSAGE_REQUEST_BYTES }))
@@ -18,6 +19,9 @@ app.post('/', async (c) => {
     throw error
   }
 })
+// Static path: must stay before GET /:id.
+app.get('/waiting', (c) => c.json(summarizeWaitingMessages()))
+app.get('/waiting/:workspaceId', (c) => c.json(listWaitingMessages(c.req.param('workspaceId'))))
 app.get('/:id', (c) => {
   const batch = getGroupMessageBatch(c.req.param('id'))
   return batch ? c.json(batch) : c.json({ error: 'Group message not found' }, 404)

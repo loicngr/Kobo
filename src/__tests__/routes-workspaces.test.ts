@@ -1605,6 +1605,29 @@ describe('POST /api/workspaces', () => {
       }
     })
 
+    it('gives the instructions for the sub-workspaces to each of them, and shows them to the master', async () => {
+      const [first, second] = groupTickets as [(typeof groupTickets)[0], (typeof groupTickets)[0]]
+      const res = await post({
+        groupTickets: [first, { ...second, blockedBy: [first] }],
+        description: 'Be careful',
+        groupInstructions: '  Open a draft PR.  ',
+      })
+      expect(res.status).toBe(201)
+      // The last one waits for a ticket: its prompt is saved with the instructions all the same.
+      await vi.waitFor(() => expect(prompts()).toHaveLength(3))
+      const section = '### Instructions for every sub-workspace, from the user\n\nOpen a draft PR.\n'
+      for (const prompt of prompts()) {
+        expect(prompt?.split(section)).toHaveLength(2)
+        expect(prompt).toContain('Be careful')
+      }
+    })
+
+    it('adds nothing without instructions for the sub-workspaces', async () => {
+      expect((await post({ groupTickets, groupInstructions: ' ' })).status).toBe(201)
+      await vi.waitFor(() => expect(prompts()).toHaveLength(3))
+      for (const prompt of prompts()) expect(prompt).not.toContain('Instructions for every sub-workspace')
+    })
+
     it('parks a ticket with blockers: no setup script, no agent, and what it needs to start later', async () => {
       const [first, second] = groupTickets as [(typeof groupTickets)[0], (typeof groupTickets)[0]]
       const res = await post({ groupTickets: [first, { ...second, blockedBy: [first] }], skipSetupScript: true })
@@ -1666,6 +1689,8 @@ describe('POST /api/workspaces', () => {
       [{ groupTickets, startWorking: false, autoLoop: true }],
       [{ groupTickets, autoLoop: true, autoLoopFinalReview: { engine: 'nope' } }],
       [{ startWorking: 'no' }],
+      [{ groupTickets, groupInstructions: 12 }],
+      [{ groupInstructions: 'Without a group' }],
     ])('rejects an invalid launch before creating anything: %j', async (body) => {
       expect((await post(body)).status).toBe(400)
       expect(workspaceService.createWorkspace).not.toHaveBeenCalled()

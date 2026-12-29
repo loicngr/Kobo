@@ -447,6 +447,32 @@ describe('Orchestrator — pending question (canUseTool)', () => {
     await expect(answerPendingQuestion(ws.id, { x: 'y' })).rejects.toThrow()
   })
 
+  it('holds waiting messages when the engine ends before the user has answered', async () => {
+    const { createWorkspace, updateWorkspaceStatus } = await import('../server/services/workspace-service.js')
+    const { insertQueuedMessage } = await import('../server/services/workspace-message-queue-store.js')
+    const { getDb } = await import('../server/db/index.js')
+    const ws = createWorkspace({ name: 'W5b', projectPath: '/tmp', sourceBranch: 'develop', workingBranch: 'f/w5b' })
+    updateWorkspaceStatus(ws.id, 'brainstorming')
+    updateWorkspaceStatus(ws.id, 'executing')
+    const { startAgent } = await import('../server/services/agent/orchestrator.js')
+    startAgent(ws.id, '/tmp', 'hi')
+    await Promise.resolve()
+    await Promise.resolve()
+    const cap = captured[0]
+    if (!cap) throw new Error('no capture')
+    cap.onEvent({ kind: 'session:started', engineSessionId: 'engine-sess-1' })
+    cap.onEvent({
+      kind: 'session:user-input-requested',
+      requestKind: 'question',
+      toolCallId: 'toolu_crash',
+      toolName: 'AskUserQuestion',
+      payload: { questions: [] },
+    })
+    insertQueuedMessage({ id: 'm1', workspaceId: ws.id, content: 'hello' })
+    cap.onEvent({ kind: 'session:ended', reason: 'error', exitCode: 1 })
+    expect(getDb().prepare('SELECT state FROM workspace_message_queue').pluck().all()).toEqual(['held'])
+  })
+
   it('stopAgent normalizes awaiting-user → idle and purges queue + persisted requests', async () => {
     const { createWorkspace, updateWorkspaceStatus, getWorkspace } = await import(
       '../server/services/workspace-service.js'

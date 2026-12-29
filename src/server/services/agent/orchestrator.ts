@@ -84,6 +84,7 @@ import { refreshNow } from '../usage/poller.js'
 import * as wakeupService from '../wakeup-service.js'
 import { emit, emitEphemeral } from '../websocket-service.js'
 import { interruptWorkflowRunsForSession } from '../workflow-run-service.js'
+import { holdQueuedMessages, releaseHeldMessages } from '../workspace-message-queue-store.js'
 import * as permissionPolicyService from '../workspace-permission-policy-service.js'
 import {
   getWorkspace as getWs,
@@ -423,6 +424,8 @@ function clearPendingForSession(workspaceId: string, agentSessionId: string): vo
   const arr = pendingQueue.get(workspaceId)
   if (arr) {
     const filtered = arr.filter((item) => item.agentSessionId !== agentSessionId)
+    // The session ended before the user answered.
+    if (filtered.length < arr.length) holdQueuedMessages(workspaceId)
     if (filtered.length === 0) pendingQueue.delete(workspaceId)
     else pendingQueue.set(workspaceId, filtered)
   }
@@ -2268,6 +2271,15 @@ function launchAgent(
           },
         )
       }
+      // The working agent runs again: what waited since its last stop may reach it. A reviewer releases nothing.
+      if (!restricted)
+        void Promise.resolve(ready).then(
+          () => {
+            if (!shuttingDown && !controller.isClosed && registry.get(workspaceId) === controller)
+              releaseHeldMessages(workspaceId)
+          },
+          () => {},
+        )
       const pid = controller.pid
       if (pid !== undefined && !shuttingDown && !controller.isClosed && registry.get(workspaceId) === controller) {
         try {
@@ -2698,6 +2710,7 @@ export async function stopAgentAndWait(
   // Shutdown only suspends timers: persisted intent belongs to the next boot.
   const cancelSchedules = new Promise<void>((resolve) => {
     if (cause !== 'shutdown') {
+      if (cause === 'user' || cause === 'setup') holdQueuedMessages(workspaceId)
       if (cause !== 'handoff') wakeupService.cancel(workspaceId, 'stopped')
       quotaBackoffService.cancel(workspaceId, 'user')
     }
@@ -2881,6 +2894,13 @@ export async function deliverWakeupToActiveSession(
 /** Reject unsupported steering before saving attachments or recording dispatch. */
 export function assertImmediateMessageSupported(workspaceId: string): void {
   controllers.get(workspaceId)?.assertImmediateMessageSupported()
+}
+
+/** False while a question waits for its answer, or while the controller starts, stops or closes. */
+export function canReceiveQueuedMessage(workspaceId: string): boolean {
+  if (shuttingDown || pendingQueue.get(workspaceId)?.length || pendingStarts.has(workspaceId)) return false
+  const controller = controllers.get(workspaceId)
+  return !controller || (controller.status !== 'stopping' && !pendingTerminalControllers.has(controller))
 }
 
 /** Write a user message to the running agent. */

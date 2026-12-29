@@ -96,6 +96,37 @@ describe('claude-code engine — canUseTool integration', () => {
     expect(permission?.updatedInput?.questions).toBeDefined()
   })
 
+  it('lets an Interactive agent leave notes without an approval, but asks before sharing a link', async () => {
+    const events: AgentEvent[] = []
+    await createClaudeCodeEngine().start(
+      {
+        workspaceId: 'w-notes',
+        workingDir: '/tmp',
+        prompt: 'go',
+        backendUrl: 'http://localhost:3000',
+        koboHome: '/tmp/kobo',
+        agentPermissionMode: 'interactive',
+        settings: {} as any,
+      },
+      (ev) => events.push(ev),
+    )
+    const canUseTool = lastQueryArgs?.options.canUseTool as (
+      name: string,
+      input: Record<string, unknown>,
+      ctx: { signal: AbortSignal; toolUseID: string },
+    ) => Promise<{ behavior: string }>
+    const ask = (name: string) =>
+      canUseTool(`mcp__kobo-tasks__${name}`, {}, { signal: new AbortController().signal, toolUseID: name })
+    for (const name of ['leave_note_for_user', 'pin_message', 'save_scratchpad_file'])
+      await expect(Promise.race([ask(name), Promise.resolve('asks the user')])).resolves.toMatchObject({
+        behavior: 'allow',
+      })
+    void ask('create_share_link')
+    expect(events).toContainEqual(
+      expect.objectContaining({ kind: 'session:user-input-requested', toolCallId: 'create_share_link' }),
+    )
+  })
+
   it('forwards canUseTool to the SDK options', async () => {
     const engine = createClaudeCodeEngine()
     await engine.start(

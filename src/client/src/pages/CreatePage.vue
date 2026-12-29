@@ -323,6 +323,22 @@
                   <div class="text-caption text-kobo-3">{{ $t('ticketGroup.launchHint') }}</div>
                   <template v-if="groupActive">
                     <TicketGroupPicker v-model="groupTickets" :url="getEffectiveNotionUrl()" :disabled="submitting" />
+                    <q-input
+                      v-model="groupInstructions"
+                      dark
+                      dense
+                      outlined
+                      stack-label
+                      type="textarea"
+                      autogrow
+                      :disable="submitting"
+                      :label="$t('ticketGroup.instructions')"
+                      :placeholder="$t('ticketGroup.instructionsPlaceholder')"
+                      :hint="$t('ticketGroup.instructionsHint')"
+                      class="create-textarea"
+                      @keydown.ctrl.enter.prevent="handleCreate"
+                      @keydown.meta.enter.prevent="handleCreate"
+                    />
                     <q-toggle v-model="groupStartWorking" dense color="primary" icon="play_arrow" :label="$t('ticketGroup.startWorking')" :disable="submitting" />
                     <div class="text-caption text-kobo-3">
                       {{ groupStartWorking ? $t('ticketGroup.startWorkingHint') : $t('ticketGroup.waitHint') }}
@@ -1564,6 +1580,7 @@ const useSentry = ref(false)
 // Ticket group launch: the Notion page becomes a master workspace with one sub-workspace per ticket.
 const launchGroup = ref(false)
 const groupTickets = ref<GroupTicketInput[]>([])
+const groupInstructions = ref('')
 const groupStartWorking = ref(true)
 const groupActive = computed(
   () =>
@@ -2487,6 +2504,7 @@ async function handleCreate() {
       useSentry,
       launchGroup,
       groupTickets,
+      groupInstructions,
       groupStartWorking,
     ],
     () => {
@@ -2558,6 +2576,7 @@ async function handleCreate() {
     useSentry.value = false
     launchGroup.value = false
     groupTickets.value = []
+    groupInstructions.value = ''
     groupStartWorking.value = true
     selectedTemplateId.value = null
     duplicatedFrom.value = null
@@ -2649,7 +2668,13 @@ async function createOneWorkspace(
       skipSetupScript: resolvedOverrides.value.skipSetupScript,
       ...(description.value.trim() ? { description: description.value.trim() } : {}),
       ...(workspaceTags.value.length > 0 ? { tags: workspaceTags.value } : {}),
-      ...(groupActive.value ? { groupTickets: groupTickets.value, startWorking: groupStartWorking.value } : {}),
+      ...(groupActive.value
+        ? {
+            groupTickets: groupTickets.value,
+            groupInstructions: groupInstructions.value.trim() || undefined,
+            startWorking: groupStartWorking.value,
+          }
+        : {}),
       ...(effectiveAutoLoop.value
         ? {
             autoLoop: true,

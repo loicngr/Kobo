@@ -23,6 +23,8 @@ import { useSessionHandoffStore } from '../stores/session-handoff'
 import { useSettingsStore } from '../stores/settings'
 import { useSprintStore } from '../stores/sprints'
 import { useUpdateStore } from '../stores/update'
+import { useUserNotesStore } from '../stores/user-notes'
+import { useWaitingMessagesStore } from '../stores/waiting-messages'
 import { useWebSocketStore } from '../stores/websocket'
 import { useWorkspaceStore, type Workspace } from '../stores/workspace'
 import { authenticatedWebSocketUrl } from '../utils/auth-token'
@@ -69,6 +71,8 @@ describe('websocket sync request loading', () => {
     vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
     vi.spyOn(useWorkspaceStore(), 'fetchWorkspaces').mockResolvedValue()
     vi.spyOn(useSprintStore(), 'fetchSprints').mockResolvedValue()
+    vi.spyOn(useUserNotesStore(), 'refresh').mockResolvedValue()
+    vi.spyOn(useWaitingMessagesStore(), 'refresh').mockResolvedValue()
     vi.spyOn(useMemoryStore(), 'refreshVisibleData').mockResolvedValue()
     vi.spyOn(useProgressBarsStore(), 'refresh').mockResolvedValue()
     vi.spyOn(usePinnedMessagesStore(), 'refresh').mockResolvedValue([])

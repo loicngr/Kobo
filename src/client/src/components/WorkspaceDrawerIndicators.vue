@@ -1,4 +1,19 @@
 <template>
+  <q-badge
+    v-if="unreadNotes"
+    color="primary"
+    :label="unreadNotes > 99 ? '99+' : unreadNotes"
+    data-testid="unread-notes-indicator"
+    class="cursor-pointer"
+    role="button"
+    tabindex="0"
+    :aria-label="t('notes.workspaceUnread', unreadNotes)"
+    @click.stop="openNotes"
+    @keydown.enter.prevent.stop="openNotes"
+    @keydown.space.prevent.stop="openNotes"
+  >
+    <q-tooltip>{{ t('notes.workspaceUnread', unreadNotes) }}</q-tooltip>
+  </q-badge>
   <div
     v-if="devServerStore.getStatus(workspace.id)?.status === 'running'"
     class="dd-dot dd-dot--running"
@@ -71,18 +86,29 @@
 
 <script setup lang="ts">
 import { useDevServerStore } from 'src/stores/dev-server'
+import { useUserNotesStore } from 'src/stores/user-notes'
 import type { Workspace } from 'src/stores/workspace'
 import { useWorkspaceStore } from 'src/stores/workspace'
 import { isChangesRequestedBlocking, isCiFailed } from 'src/utils/pr-status'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { hasAnyMute } from '../../../shared/workspace-notifications'
+import { useRouter } from 'vue-router'
+import { hasAnyMute, showsDrawerSignals } from '../../../shared/workspace-notifications'
 
 const props = defineProps<{ workspace: Workspace }>()
 
 const devServerStore = useDevServerStore()
 const workspaceStore = useWorkspaceStore()
 const { t } = useI18n()
+const router = useRouter()
+
+const notes = useUserNotesStore()
+const unreadNotes = computed(() =>
+  showsDrawerSignals(props.workspace.notificationPrefs) ? (notes.unreadByWorkspace[props.workspace.id] ?? 0) : 0,
+)
+function openNotes(): void {
+  void router.push({ name: 'notes' })
+}
 
 const cronCount = computed(() => workspaceStore.autoLoopStates[props.workspace.id]?.crons_count ?? 0)
 

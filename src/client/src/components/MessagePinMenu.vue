@@ -1,6 +1,6 @@
 <template>
   <div class="message-pin-menu row items-center no-wrap">
-    <q-icon v-if="pin" name="push_pin" size="14px" role="img" :aria-label="t('pins.pinned')">
+    <q-icon v-if="pinned" name="push_pin" size="14px" role="img" :aria-label="t('pins.pinned')">
       <q-tooltip>{{ t('pins.pinned') }}</q-tooltip>
     </q-icon>
     <q-btn flat dense round size="sm" icon="more_vert" :aria-label="t('pins.actions')" :loading="busy" aria-haspopup="menu">
@@ -33,7 +33,9 @@ const { t } = useI18n()
 const store = usePinnedMessagesStore()
 const workspace = useWorkspaceStore()
 const busy = ref(false)
-const pin = computed(() => store.find(props.workspaceId, props.sessionId ?? null, props.turn.items.map(itemKey)))
+const keys = computed(() => props.turn.items.map(itemKey))
+const pin = computed(() => store.find(props.workspaceId, props.sessionId ?? null, keys.value))
+const pinned = computed(() => store.isPinned(props.workspaceId, props.sessionId ?? null, keys.value))
 const ids = computed(() => [...new Set(props.turn.items.flatMap((item) => item.eventIds ?? []))])
 const persisted = computed(
   () =>

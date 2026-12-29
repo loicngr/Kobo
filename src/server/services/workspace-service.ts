@@ -28,6 +28,7 @@ import { requireSprint } from './sprint-service.js'
 import { createTaskRecord, deleteTaskRecord, type UpdateTaskMutation, updateTaskRecord } from './task-mutations.js'
 import * as wakeupService from './wakeup-service.js'
 import { emitEphemeral } from './websocket-service.js'
+import { rejectQueuedMessages } from './workspace-message-queue-store.js'
 
 /** Lifecycle states for a workspace. Transitions are validated against VALID_TRANSITIONS. */
 export type WorkspaceStatus =
@@ -1065,7 +1066,10 @@ export function archiveWorkspace(id: string): Workspace {
   autoLoopService.disable(id, 'user-action')
 
   const now = new Date().toISOString()
-  db.prepare('UPDATE workspaces SET archived_at = ?, updated_at = ? WHERE id = ?').run(now, now, id)
+  db.transaction(() => {
+    db.prepare('UPDATE workspaces SET archived_at = ?, updated_at = ? WHERE id = ?').run(now, now, id)
+    rejectQueuedMessages(id, 'The workspace was archived before the message could be delivered')
+  })()
   return getWorkspace(id) as Workspace
 }
 

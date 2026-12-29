@@ -85,7 +85,12 @@ function marker(row: SlackMessageRow) {
 }
 
 /** The workspace always comes from the launch capability; arguments cannot select another one. */
-export async function executeSlackTool(name: string, input: unknown, workspaceId: string): Promise<CallToolResult> {
+export async function executeSlackTool(
+  name: string,
+  input: unknown,
+  workspaceId: string,
+  assertActive?: () => void,
+): Promise<CallToolResult> {
   try {
     const allowed = ARGS[name]
     if (!allowed) throw new ToolInputError('Unknown Slack tool')
@@ -107,11 +112,8 @@ export async function executeSlackTool(name: string, input: unknown, workspaceId
       if (args.multiple !== undefined && !buttons) throw new ToolInputError('multiple requires buttons')
       const files = parseFiles(args.files)
       if (files && buttons) throw new ToolInputError('Slack files cannot be combined with buttons')
-      const posted = buttons
-        ? await postSlackFromAgent(workspaceId, text, threadTs, { buttons, multiple: args.multiple === true })
-        : files
-          ? await postSlackFromAgent(workspaceId, text, threadTs, { files })
-          : await postSlackFromAgent(workspaceId, text, threadTs)
+      const options = buttons ? { buttons, multiple: args.multiple === true } : files ? { files } : undefined
+      const posted = await postSlackFromAgent(workspaceId, text, threadTs, options, assertActive)
       return ok(JSON.stringify(posted))
     }
 

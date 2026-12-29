@@ -1,9 +1,7 @@
 export type MemoryMode = 'manual' | 'automatic' | 'hybrid'
 
 export type MemoryScope =
-  | { level: 'global' }
-  | { level: 'project'; projectPath: string }
-  | { level: 'workspace'; workspaceId: string }
+  { level: 'global' } | { level: 'project'; projectPath: string } | { level: 'workspace'; workspaceId: string }
 
 /** Selectable scope discovery result; generation is required for agent CAS writes. */
 export interface MemoryScopeCatalogueItem {
@@ -84,15 +82,7 @@ export interface MemoryProposal {
 }
 
 export type MemoryOperationKind =
-  | 'created'
-  | 'updated'
-  | 'deleted'
-  | 'proposed'
-  | 'approved'
-  | 'rejected'
-  | 'promoted'
-  | 'cleared'
-  | 'read'
+  'created' | 'updated' | 'deleted' | 'proposed' | 'approved' | 'rejected' | 'promoted' | 'cleared' | 'read'
 
 export interface MemoryOperation {
   readonly id: number

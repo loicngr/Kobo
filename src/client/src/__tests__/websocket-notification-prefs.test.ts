@@ -6,6 +6,8 @@ vi.mock('src/utils/notifications', () => ({ notify: vi.fn() }))
 
 import { Notify } from 'quasar'
 import { notify } from 'src/utils/notifications'
+import { useSettingsStore } from '../stores/settings'
+import { useUserNotesStore } from '../stores/user-notes'
 import { toastAllowed, useWebSocketStore } from '../stores/websocket'
 import { useWorkspaceStore, type Workspace } from '../stores/workspace'
 
@@ -76,12 +78,42 @@ describe('websocket toasts and per-workspace notification prefs', () => {
       expect.any(String),
       undefined,
       'w1',
-      expect.anything(),
+      // The question sound follows the general one by default.
+      undefined,
       expect.anything(),
       expect.anything(),
       undefined,
       { question: true },
     )
+  })
+
+  it('tells the user about an important note only, and respects the mute settings', () => {
+    vi.spyOn(useUserNotesStore(), 'refresh').mockResolvedValue()
+    const send = (importance: string, prefs = {}) => {
+      vi.clearAllMocks()
+      seed(prefs)
+      useWebSocketStore()._routeMessage({
+        type: 'notes:changed',
+        payload: { unread: 3, note: { id: 'n', workspaceId: 'w1', workspaceName: 'W', title: 'Decide', importance } },
+      })
+      return [vi.mocked(notify).mock.calls.length, vi.mocked(Notify.create).mock.calls.length]
+    }
+    expect(send('normal')).toEqual([0, 0])
+    expect(useUserNotesStore().unread).toBe(3)
+    expect(send('important')).toEqual([1, 1])
+    // 'inherit' is a setting, not a sound: `undefined` plays the general one. A click opens the notes.
+    useSettingsStore().global.audioQuestionSound = 'inherit'
+    send('important')
+    expect(vi.mocked(notify).mock.calls[0][3]).toBeUndefined()
+    expect(vi.mocked(notify).mock.calls[0][6]).toEqual({ page: 'notes' })
+    expect(send('important', { muteToast: true, keepQuestions: true })).toEqual([1, 0])
+  })
+
+  it('reloads the notes on screen when their workspace is deleted', () => {
+    const refresh = vi.spyOn(useUserNotesStore(), 'refresh').mockResolvedValue()
+    useUserNotesStore().loaded = true
+    useWebSocketStore()._routeMessage({ type: 'workspace:deleted', workspaceId: 'w1', payload: {} })
+    expect(refresh).toHaveBeenCalledOnce()
   })
 
   it('autoloop:disabled flags awaiting-clarification as a question and others not', () => {

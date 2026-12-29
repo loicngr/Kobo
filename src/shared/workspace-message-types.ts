@@ -43,3 +43,16 @@ export function parseMessageSource(value: unknown): MessageSource | undefined {
       : {}),
   }
 }
+
+/** Messages kept until their workspace can receive them. Held ones also wait for the agent to run again. */
+export interface WaitingSummary {
+  count: number
+  held: boolean
+}
+export interface WaitingMessage {
+  id: string
+  createdAt: string
+  content: string
+  held: boolean
+  source?: MessageSource
+}

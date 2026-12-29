@@ -111,6 +111,7 @@ import { releaseWorkspace, startInitialAgent } from '../services/ticket-blocker-
 import {
   buildGroupMasterContext,
   buildGroupTicketContext,
+  groupInstructionsSection,
   groupTicketBranch,
   launchGroupTickets,
   parseGroupTickets,
@@ -729,6 +730,8 @@ interface CreateWorkspaceBody {
   sprintId?: string | null
   /** Makes this workspace the master of the group at `notionUrl`, with one sub-workspace per ticket. */
   groupTickets?: GroupTicketInput[]
+  /** The user's instructions for every sub-workspace of the group, on top of the shared description. */
+  groupInstructions?: string
   /** Explicit false: the agent reads its initial prompt, then stops and waits. */
   startWorking?: boolean
 }
@@ -768,9 +771,18 @@ app.post('/', workspaceCreationMaintenance, migrationGuard, creationBodyLimit, a
       return c.json({ error: 'startWorking must be a boolean' }, 400)
     if (body.startWorking === false && body.autoLoop === true)
       return c.json({ error: 'Auto-loop cannot be combined with agents that wait before working' }, 400)
+    if (body.groupInstructions !== undefined && (typeof body.groupInstructions !== 'string' || !body.groupTickets))
+      return c.json({ error: 'groupInstructions must be a text sent with groupTickets' }, 400)
+    const groupInstructions = groupInstructionsSection(body.groupInstructions)
     let groupTickets: GroupTicketInput[] | null = null
     // What each sub-workspace inherits, captured before this handler adapts the body to the master.
-    const { groupTickets: _tickets, creationId: _creationId, name: _name, ...groupTicketBase } = body
+    const {
+      groupTickets: _tickets,
+      groupInstructions: _instructions,
+      creationId: _creationId,
+      name: _name,
+      ...groupTicketBase
+    } = body
     if (body.groupTickets !== undefined) {
       try {
         groupTickets = parseGroupTickets(body.groupTickets)
@@ -1723,7 +1735,7 @@ app.post('/', workspaceCreationMaintenance, migrationGuard, creationBodyLimit, a
         brainstormPrompt += `\nUse get_workspace_info to identify the parent of this workspace. Pass its parentWorkspaceId to list_workspaces as parent_workspace_id to find siblings. When coordination is needed and the session permits it, use send_workspace_message with the recipient's workspace ID.\n`
       const groupContext =
         groupTickets && notionContent && body.notionUrl
-          ? buildGroupMasterContext(notionContent, body.notionUrl, groupTickets)
+          ? buildGroupMasterContext(notionContent, body.notionUrl, groupTickets) + groupInstructions
           : c.env?.groupContext
       if (groupContext) brainstormPrompt += `\n${groupContext}\n`
 
@@ -2014,7 +2026,7 @@ Once the brainstorming + planning steps above are complete and you have a saved 
             },
             {
               managedWorkspaceId: workspace.id,
-              groupContext: buildGroupTicketContext(group, groupUrl, tickets, ticket, workspace),
+              groupContext: buildGroupTicketContext(group, groupUrl, tickets, ticket, workspace) + groupInstructions,
               groupBlockers: ticket.blockedBy,
             },
           ),

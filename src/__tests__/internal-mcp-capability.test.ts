@@ -123,6 +123,25 @@ describe('managed MCP launch authorization', () => {
       expect(() => authorizeInternalMcpTool(restricted.token, name, {})).toThrow('This managed MCP launch is read-only')
     }
   })
+  it('user content tools: writes allowed in Plan, refused when restricted, never external', async () => {
+    const { USER_CONTENT_TOOLS } = await import('../shared/user-content-tools.js')
+    const { EXTERNAL_TOOL_CATALOGUE } = await import('../server/services/external-mcp-credentials-service.js')
+    const plan = createInternalMcpCapability({ workspaceId: 'own', sessionId: 's', readOnly: true, restricted: false })
+    const review = createInternalMcpCapability({ workspaceId: 'own', sessionId: 's', readOnly: true, restricted: true })
+    expect(USER_CONTENT_TOOLS.length).toBe(12)
+    const READS = ['list_notes_for_user', 'list_pinned_messages', 'list_scratchpad_files', 'read_scratchpad_file']
+    for (const tool of USER_CONTENT_TOOLS) {
+      expect(EXTERNAL_TOOL_CATALOGUE.map((t) => t.name)).not.toContain(tool.name)
+      expect(() => authorizeInternalMcpTool(plan.token, tool.name, {})).not.toThrow()
+      const restricted = () => authorizeInternalMcpTool(review.token, tool.name, {})
+      // Listed here on purpose: a wrong annotation must fail this test.
+      if (READS.includes(tool.name)) expect(restricted).not.toThrow()
+      else expect(restricted).toThrow('This managed MCP launch is read-only')
+      expect(() => authorizeInternalMcpTool(plan.token, tool.name, { workspace_id: 'other' })).toThrow(
+        'Tool is bound to its launch workspace',
+      )
+    }
+  })
   it('slack_close_buttons is managed only and absent from restricted dispatcher lists', async () => {
     const { EXTERNAL_TOOL_CATALOGUE } = await import('../server/services/external-mcp-credentials-service.js')
     expect(EXTERNAL_TOOL_CATALOGUE.map((t) => t.name)).not.toContain('slack_close_buttons')

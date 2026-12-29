@@ -2,14 +2,7 @@ import type { SlackIgnoreReason, SlackReceipt } from '../../../shared/slack-inbo
 import { getDb } from '../../db/index.js'
 
 export type SlackMessageState =
-  | 'queued'
-  | 'dispatching'
-  | 'delivered'
-  | 'rejected'
-  | 'unknown'
-  | 'awaiting-files'
-  | 'context'
-  | 'sent'
+  'queued' | 'dispatching' | 'delivered' | 'rejected' | 'unknown' | 'awaiting-files' | 'context' | 'sent'
 
 export interface SlackFileRef {
   id: string

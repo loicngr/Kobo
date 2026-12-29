@@ -85,6 +85,7 @@ src/
 │   │   ├── dev-server-service.ts   # per-workspace dev server lifecycle (docker or npm process)
 │   │   ├── websocket-service.ts    # emit / emitEphemeral to subscribed clients
 │   │   ├── worktree-service.ts     # git worktree create/remove, local git exclude helpers
+│   │   ├── user-note-service.ts, scratchpad-service.ts # notes for the user, global scratchpad files and share links
 │   │   ├── kept-ai-service.ts      # keep / put back / remove the `.ai` folder of purged worktrees
 │   │   ├── notion-service.ts       # extract Notion page via @notionhq/notion-mcp-server (user-provided token)
 │   │   ├── settings-service.ts     # global + per-project settings cascade
@@ -93,6 +94,7 @@ src/
 │   │   ├── workspaces.ts           # /api/workspaces/* — the main surface
 │   │   ├── templates.ts            # /api/templates — prompt templates CRUD
 │   │   ├── workspace-templates.ts  # /api/workspace-templates - saved create-form presets
+│   │   ├── user-notes.ts, scratchpad.ts # /api/notes, /api/scratchpad and the public /api/share/:token
 │   │   ├── documents.ts            # workspace plans, specs and thoughts browser (read-only)
 │   │   ├── mcp.ts                  # /api/mcp — external discovery and conversation tools
 │   │   ├── slack.ts                # /api/slack - status, credentials, channel list, workspace channel link
@@ -155,6 +157,7 @@ proxy authorization in the preview component/service tests. See
 | `workspace_message_batches` | immutable recipient snapshots, request fingerprint and per-recipient delivery outcomes (v53); no stored message body |
 | `session_progress_bars` | agent-reported session activities, producer ordering, terminal state and durable individual dismissal (v54); CASCADE DELETE on workspace/session |
 | `mcp_message_requests` | durable external-message idempotency ledger; independent of event retention |
+| `workspace_message_queue` | text messages waiting for a workspace whose user has a question to answer (v75): `queued`, `held` after a user stop, `dispatching`, with the count of refused `attempts`. Rows are deleted on delivery, refusal or uncertainty; CASCADE DELETE on workspace |
 | `workflow_runs` | Claude `Workflow` runs (v71): session, tool call, task/run ids, status, merged phase/agent snapshot, totals and the engine-reported script/transcript paths; CASCADE DELETE on workspace/session |
 | `schema_migrations` | applied migration versions, names and timestamps |
 | `slack_messages` | stored Slack traffic per linked channel, keyed `(channel_id, ts)`: direction `in`/`out`, state `queued \| dispatching \| delivered \| rejected \| unknown \| context \| awaiting-files`, display name, text, `files` (file references including a Slack download URL, which must never leave the backend), outbound rows use state `sent` (v62); v63 adds `buttons` (stored labels), `buttons_multiple`, `answered_at` (single-answer compare-and-set) and `click_of` (a click row's bot message); CASCADE DELETE on workspace |
@@ -166,6 +169,8 @@ proxy authorization in the preview component/service tests. See
 | `slack_questions` | one row per mirrored pending input, keyed `(workspace_id, session_id, tool_call_id)`: `kind` `question \| permission \| secret`, channel/thread, the question message on screen (`message_ts`, `message_text`), `question_index` and collected `answers` (JSON), state `posting \| open \| submitting \| answered \| closed \| notified` (v64); CASCADE DELETE on workspace |
 | `workspaces.ticket_block` | nullable JSON: tickets whose pull requests must be merged before the first launch, its effort and whether setup must run (v73 through `initTicketBlockSchema`); NULL = may start |
 | `workspaces.notification_prefs` | nullable JSON of five booleans (`muteBrowser`, `muteSound`, `muteToast`, `muteDrawer`, `keepQuestions`); NULL = default (nothing muted), stored as NULL when equal to the default; v65 through `initWorkspaceNotificationPrefsSchema` |
+| `user_notes` | notes agents leave for the user and the user's own notes (v74): author, title, Markdown body, importance, `read_at`. Workspace/session keys are `ON DELETE SET NULL`; the workspace name is a snapshot |
+| `scratchpad_files` | metadata of the global scratchpad (v74): name, kind, size, sha256 of the active share token and its expiry. Contents live in `KOBO_HOME/scratchpad/`; `ON DELETE SET NULL` on the workspace |
 | `workspace_chat_history` | chat-input history per workspace: message text + `created_at`, ordered by autoincrement id, capped at 200 entries by the service; CASCADE DELETE on workspace |
 | `workspace_permission_rules` | remembered per-workspace tool approvals, scoped to an exact operation or every invocation of a tool; CASCADE DELETE on workspace |
 | `memory_scopes` / `memory_entries` | global, normalized-project and workspace scopes; active explicit facts with revision and provenance |
@@ -393,6 +398,35 @@ remove compaction/permission/handoff guards, or queue rejected forced sends.
 
 Optional `send_workspace_message.idempotency_key` uses `mcp_message_requests` (migration v43). Reserve before dispatch, preserve fingerprints and terminal outcomes, and never automatically resend an unfinished request after restart. The user event and accepted receipt commit in one SQLite transaction; broadcast follows commit. Dispatch may precede persistence, so interrupted requests are explicitly `delivery_unknown`, not an exactly-once execution promise. The backend alone calls `reconcileMessageRequests` on startup. History retention does not delete the ledger; workspace deletion cascades it.
 
+`workspace-message-queue-service.ts` keeps the MCP and group messages a workspace cannot receive while it is
+`awaiting-user`: `queueWhileAwaitingUser` runs before `deliverWorkspaceMessage` in the three callers (keyed, unkeyed,
+group) and answers `queued: true`. A group saves its waiting recipients, auto-loops included, in the receipt
+transaction. Operator chat, Slack and workflow requests keep their own handling, and compaction still refuses.
+Delivery is oldest first, one at a time per workspace and three workspaces per tick, on `onPendingInputsChanged` and
+every 15 seconds, through the normal chat path, so every guard still applies. No expiry: the user may be away for
+days, so the delivered text states when it was sent. At most 50 per workspace, text only.
+
+- The status is not proof of an answer. Check `canReceiveQueuedMessage` (pending input, controller starting, stopping
+  or closing) before and at dispatch, and wait during a quota delay, a review return or update maintenance.
+- Claim with compare-and-set in `beforeDispatch`; delete the row in the transaction that persists the chat event. An
+  interrupted or failed dispatch is `delivery_unknown` and is never sent again. A refusal before dispatch is retried
+  four times (`attempts` survives restarts), then rejected, so one message cannot block the others.
+- A keyed request stays `reserved` with a `queued` answer until its final outcome replaces it. Startup calls
+  `reconcileMessageRequests` before `reconcileQueuedMessages`, and the first must skip messages still waiting.
+- A message never restarts an agent in place of the user. A user or setup-script stop holds the queue
+  (`holdQueuedMessages`), and so does any session that ends with an unanswered question (`clearPendingForSession`) or a
+  restart of Kōbō. The confirmed start of a
+  working agent releases it; reviewers and handoffs do not. Archiving rejects what waits in the same transaction.
+- Every change of the queue goes through the store, which reports it after the transaction. The service broadcasts the
+  global `workspace:waiting-messages` (`count`, `held`, never a text). `stores/waiting-messages.ts` counts per
+  workspace and hydrates from `GET /api/workspace-messages/waiting` on reconnect; `WaitingMessagesPanel.vue` loads the
+  texts from `/waiting/:workspaceId` only when opened. Operator routes only, no MCP tool.
+- An auto-loop receives the message as a next-iteration instruction, unless it targets a session: it is then sent
+  to that session, which pauses the loop like any direct message. A group message instead keeps the mode of its receipt
+  and is rejected when the mode changed.
+- `settleQueuedMessage` is the only way to give up a message: it updates the group receipt and writes the text and the
+  reason in the conversation, because a sender without a key was told not to send it again.
+
 MCP messages and question answers include optional `source: { kind: 'mcp', clientName, transport }`; keep it across live, sync, history and conversation grouping paths without changing legacy `sender` behavior. Client names are display labels, not authorization identities. Unicode HTTP labels use URI encoding with `X-Kobo-Client-Name-Encoding: uri`; stdio forwards the initialization name or `KOBO_MCP_CLIENT_NAME` override.
 
 `update-check-service.ts` owns the single immediate/every-20-minute npm release check. It is explicitly started/stopped by the backend, coalesces route/poller calls, and broadcasts ephemeral global `kobo:update-checked` events. The client update store also refreshes at reconnect. Do not reintroduce a per-tab registry poll or automatically install updates.
@@ -566,7 +600,7 @@ When adding features touching `notion-service.ts`, remember: **no token = no fea
 
 See the "Notion integration" section of the README for the end-user setup guide.
 
-**Ticket groups** (operator guide: [CONFIGURATION.md](./CONFIGURATION.md#launch-a-ticket-group)). "Ticket group" is the neutral product term for an epic, project or any page linked to tickets; do not name code or UI after one team's vocabulary. `POST /api/notion/ticket-group` lists the relation properties of a page and the tickets of the selected ones (`notionGroupTicketProperties`, settings migration v81, when none are sent). `POST /api/workspaces` with `groupTickets` creates the master through the normal path, then `ticket-group-launch-service.ts` creates each sub-workspace sequentially by calling the same route in process, with `managedWorkspaceId` (parent) and `groupContext` (prompt section) passed as trusted bindings, never as body fields. It holds the update-maintenance admission for the whole batch, waits while the master's lifecycle is reserved, stops when Kōbō shuts down or the master is archived or deleted, and reports through persisted `setup:output` events. The queue is in memory only. Nothing is launched when the master's setup script fails. Auto-loop, final review and brainstorm model are validated up front, then apply to sub-workspaces, never to the master. A ticket Notion refuses to serve (rate limit, server error) fails the whole read; only missing or unshared pages count as `unreadable`. The master starts like a manual launch, exempt from `maxConcurrentAgents`; the first launch of a sub-workspace goes through `autoLoopService.queueInitialLaunch`, which waits for a slot ahead of parked loops. That queue is in memory: `initial_prompt` stays saved, a waiting workspace refuses chat messages (they would start it without its mission), and a loop whose workspace has no agent session yet starts from its saved prompt instead of resuming grooming. `startWorking: false` works for any creation: it appends `WAIT_BEFORE_WORK_PROMPT` last and is refused with `autoLoop`. It is an instruction to the agent, not an enforced permission. The MCP `create_workspace` tool does not expose these fields.
+**Ticket groups** (operator guide: [CONFIGURATION.md](./CONFIGURATION.md#launch-a-ticket-group)). "Ticket group" is the neutral product term for an epic, project or any page linked to tickets; do not name code or UI after one team's vocabulary. `POST /api/notion/ticket-group` lists the relation properties of a page and the tickets of the selected ones (`notionGroupTicketProperties`, settings migration v81, when none are sent). `POST /api/workspaces` with `groupTickets` creates the master through the normal path, then `ticket-group-launch-service.ts` creates each sub-workspace sequentially by calling the same route in process, with `managedWorkspaceId` (parent) and `groupContext` (prompt section) passed as trusted bindings, never as body fields. It holds the update-maintenance admission for the whole batch, waits while the master's lifecycle is reserved, stops when Kōbō shuts down or the master is archived or deleted, and reports through persisted `setup:output` events. The queue is in memory only. Nothing is launched when the master's setup script fails. Auto-loop, final review and brainstorm model are validated up front, then apply to sub-workspaces, never to the master. A ticket Notion refuses to serve (rate limit, server error) fails the whole read; only missing or unshared pages count as `unreadable`. The master starts like a manual launch, exempt from `maxConcurrentAgents`; the first launch of a sub-workspace goes through `autoLoopService.queueInitialLaunch`, which waits for a slot ahead of parked loops. That queue is in memory: `initial_prompt` stays saved, a waiting workspace refuses chat messages (they would start it without its mission), and a loop whose workspace has no agent session yet starts from its saved prompt instead of resuming grooming. `startWorking: false` works for any creation: it appends `WAIT_BEFORE_WORK_PROMPT` last and is refused with `autoLoop`. It is an instruction to the agent, not an enforced permission. `groupInstructions` (only with `groupTickets`) ends the group context of every sub-workspace and of the master; the description stays shared by all. The MCP `create_workspace` tool does not expose these fields.
 
 **Order between tickets** (`ticket-blocker-service.ts`, migration v73 `workspaces.ticket_block`, settings migration v83 `notionBlockedByProperties`). The "blocked by" relation name differs between Notion databases: never guess it, the operator picks it among the relations pointing to the tickets' own data source. `groupTickets[].blockedBy` is validated for loops (`findTicketLoop`, shared with the form) and reaches the creation route as the trusted binding `groupBlockers`. A blocked sub-workspace is created without setup script or agent; `ticket_block` (JSON, NULL = may start) holds the tickets, the first session's effort and whether setup must run. `getAutomaticAdmissionStatus` (reason `ticket`), `launchAgent`, chat delivery and `/start` all refuse it; only `releaseWorkspace` starts it, from the watcher or from `POST /:id/start-blocked` (operator only, no MCP tool). The pr-watcher records merges from the PR *state*, not from the OPEN → MERGED transition, which is lost on restart, matches blockers by Notion page id within the project, and requires the PR base to be the waiting workspace's source branch. A release fast-forwards only, runs setup on that code, and clears `ticket_block` at the very moment the agent starts, so a restart while preparing or queued prepares again instead of losing the launch. It holds the update-maintenance admission. `workspace:ticket-block` is a global broadcast.
 
@@ -595,8 +629,9 @@ Operator guide: [CONFIGURATION.md → Slack integration](./CONFIGURATION.md#slac
 `src/shared/launch-instructions.ts` composes application-owned MCP discovery,
 permissions, progress reporting and continuation rules for all three engines on every
 fresh/resumed launch. Prefer discovering the available tool schemas to embedding
-a duplicate catalogue. Keep Plan conversation-only, with one named exception: a
-Plan launch may call `slack_post_message` and `slack_close_buttons` to answer in its linked Slack channel
+a duplicate catalogue. Keep Plan conversation-only, with three named exceptions: a
+Plan launch may report progress, use the write tools of [Notes for the user and scratchpad](#notes-for-the-user-and-scratchpad),
+and call `slack_post_message` and `slack_close_buttons` to answer in its linked Slack channel
 (see [Slack integration](#slack-integration)); template approval cannot
 expand tool permissions. Initial writable auto-loop launches seed tasks and end;
 manual launches implement under the workflow policy. Preserve custom templates
@@ -650,7 +685,7 @@ Disabling the setting does not revert an already completed permission transition
 ### Agent engines
 
 **Mistral Vibe** (`mistral-vibe/`, engine id `mistral-vibe`) uses ACP v1 through
-SDK 2.12.0 and the server user's PATH-resolved `vibe-acp`. Native setup/authentication
+SDK 2.16.1 and the server user's PATH-resolved `vibe-acp`. Native setup/authentication
 belongs to that same user/environment, including Docker; Kōbō stores no Vibe key.
 Model/thinking choices come from validated native ACP `configOptions`, including
 model-specific thinking levels. `auto` omits setters; explicit launch selections
@@ -1005,7 +1040,7 @@ A corrupt template file aborts catalogue cleanup without replacing that file.
 
 ### Onboarding tours
 
-`src/client/src/tours/` declares one driver.js tour per zone (home, create, workspace, git-pr, settings, dashboard, split, health, search, changelog) as data, one file per zone (`small.ts` groups health, search and changelog) plus `registry.ts` whose order is the Help menu order: each step carries a stable id, a `data-tour` anchor, an i18n key prefix and optionally `when` (a run-time gate, `anchorPresent` from `dom.ts` for the steps whose anchor is rendered conditionally), `beforeShow` (open a tab, then the engine waits for the anchor to be visible) and `clickTarget` (the anchor `beforeShow` clicks). `composables/use-tours.ts` owns the single driver instance and the seen-state (`localStorage['kobo:tours']`, step ids per tour, marked as each step is shown so leaving mid-way only replays the rest); `migrateLegacyFlag` turns the pre-tours boolean flag into a fully seen home tour. `autoRun` shows unseen steps only, never stacks over a running tour and never navigates - it bails unless the current route is the tour's route - so the main layout and the pages arm it through `scheduleAutoRun`, which delays it past their first render and clears the timer on unmount; a run refused because another tour is running is queued and replayed in registry order, and a run refused because a dialog is open is retried once. `runTour`, used by the Help menu in the sidebar (which lists every tour with its status and can reset them all) and by the per-screen replay buttons, is the only path that navigates to the tour's route first. `waitForVisible` in `dom.ts` waits until the anchor intersects the viewport, not merely until it exists in the DOM; when an anchor never shows up the engine skips that step with a console warning and does not mark it seen, so it replays next time. `SETTINGS_GROUPS` in `tours/settings.ts` groups the Settings tabs into one step each. `tours-registry.test.ts` is a drift guard with a deliberately narrow scope: it fails when a step's anchor or `clickTarget` has no matching `data-tour` attribute in a Vue source, when an i18n key is missing in one of the five locales, when a Settings tab is not in exactly one group, or when a step id listed in its hand-maintained list of gated steps has lost its `when`. It does not detect a newly conditional anchor on its own - adding a `v-if` around an anchor means adding the step id to that list. A feature that adds a screen or a Settings tab adds its step or group; step ids are never renamed once shipped.
+`src/client/src/tours/` declares one driver.js tour per zone (home, create, workspace, git-pr, settings, dashboard, notes, split, health, search, changelog) as data, one file per zone (`small.ts` groups notes, health, search and changelog) plus `registry.ts` whose order is the Help menu order: each step carries a stable id, a `data-tour` anchor, an i18n key prefix and optionally `when` (a run-time gate, `anchorPresent` from `dom.ts` for the steps whose anchor is rendered conditionally), `beforeShow` (open a tab, then the engine waits for the anchor to be visible) and `clickTarget` (the anchor `beforeShow` clicks). `composables/use-tours.ts` owns the single driver instance and the seen-state (`localStorage['kobo:tours']`, step ids per tour, marked as each step is shown so leaving mid-way only replays the rest); `migrateLegacyFlag` turns the pre-tours boolean flag into a fully seen home tour. `autoRun` shows unseen steps only, never stacks over a running tour and never navigates - it bails unless the current route is the tour's route - so the main layout and the pages arm it through `scheduleAutoRun`, which delays it past their first render and clears the timer on unmount; a run refused because another tour is running is queued and replayed in registry order, and a run refused because a dialog is open is retried once. `runTour`, used by the Help menu in the sidebar (which lists every tour with its status and can reset them all) and by the per-screen replay buttons, is the only path that navigates to the tour's route first. `waitForVisible` in `dom.ts` waits until the anchor intersects the viewport, not merely until it exists in the DOM; when an anchor never shows up the engine skips that step with a console warning and does not mark it seen, so it replays next time. `SETTINGS_GROUPS` in `tours/settings.ts` groups the Settings tabs into one step each. `tours-registry.test.ts` is a drift guard with a deliberately narrow scope: it fails when a step's anchor or `clickTarget` has no matching `data-tour` attribute in a Vue source, when an i18n key is missing in one of the five locales, when a Settings tab is not in exactly one group, or when a step id listed in its hand-maintained list of gated steps has lost its `when`. It does not detect a newly conditional anchor on its own - adding a `v-if` around an anchor means adding the step id to that list. A feature that adds a screen or a Settings tab adds its step or group; step ids are never renamed once shipped.
 
 ### Git exclusions
 
@@ -1107,7 +1142,41 @@ keep inline expansion, ordinary links and image viewing available.
 Archive/worktree purge preserves pins; explicit workspace/session deletion
 cascades them. Retention deletes source events independently, leaving the saved
 copy readable. Do not change retention rules or retain entire sessions for a pin.
-Pins are manual UI bookmarks, not agent memory or an MCP capability.
+Pins are bookmarks, not agent memory. The HTTP routes stay operator-only; agents pin
+messages of their own conversation through the managed `pin_message` tool
+(`pinned_messages.pinned_by = 'agent'`, at most 50 per workspace) and can only remove
+pins made by agents.
+
+### Notes for the user and scratchpad
+
+Operator guide: [CONFIGURATION.md](./CONFIGURATION.md#notes-and-scratchpad). The twelve
+tools of `shared/user-content-tools.ts` (notes, pins, scratchpad) are managed and
+workspace-bound only, never in `EXTERNAL_TOOL_CATALOGUE` or global stdio: workspace and
+session always come from the launch capability. `userFacingWriteTools` in
+`internal-mcp-capability-service.ts` allows their writes in Plan, like the Slack ones, and
+refuses them to restricted launches. `USER_CONTENT_PROMPT` and the read-only sentence of
+`launch-instructions.ts` must both name this exception, otherwise Plan agents wait for an
+approval that never comes. Claude's `canUseTool` lets them through in Interactive too, except
+`create_share_link`: an approval would leave an absent user without the note.
+
+- An agent changes or deletes only notes and files saved from its own workspace; every
+  agent reads every scratchpad file, as untrusted data. The user cannot rewrite an agent's note.
+- An updated note is unread again. `updated_at` always increases, so it also identifies a version: "Mark all as
+  read" sends the latest one on screen, and marking one note sends the version shown (`seen`, 409 when it changed).
+- A pin made by an agent covers one message. It never stands for the user's pin of a larger block.
+- Scratchpad contents are stored one file per version (`<id>.<updated_at in ms>`): write the new version, commit the
+  row, then remove the old one. Never overwrite a stored version. After reading a worktree file, check that the
+  launch is still active before saving (`assertActive`), as `slack_post_message` does before posting.
+- `notes:changed` carries `note` only when an agent leaves or changes one. The client
+  notifies for `important` only, under the question settings and the workspace mute choices.
+- Worktree files are read through `utils/worktree-file.ts`, shared with Slack uploads (no
+  `..` or symlink escape). Keep the size and total limits of `shared/scratchpad.ts`.
+- A share token is returned once and stored as a sha256. One link per file; replacing the
+  file keeps the link. `/api/share/:token` is the only scratchpad route exempt from operator
+  authentication (GET and HEAD only). Serve contents with the sandbox CSP and `nosniff`, HTML and SVG
+  as plain text. Agents share through `create_share_link`: files and notes of their own workspace,
+  1, 7 or 30 days, never without a limit; a note is copied to the scratchpad first. The PWA denylist must keep `/api/`, or the
+  installed app would answer for a share link.
 
 ### Workspace attention indicators
 

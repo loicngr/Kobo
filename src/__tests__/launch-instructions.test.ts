@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { buildClaudeOptions } from '../server/services/agent/engines/claude-code/options-builder.js'
 import { buildCodexOptions } from '../server/services/agent/engines/codex/options-builder.js'
+import { buildKoboLaunchInstructions } from '../shared/launch-instructions.js'
 
 const env = { KOBO_PROGRESS_SESSION_TOKEN: 'private-progress-token' }
 const base = { prompt: 'Mission', agentPermissionMode: 'plan' as const, workingDir: '/tmp/project' }
@@ -171,5 +172,19 @@ describe('Slack launch instructions', () => {
     const unlinked = prompt({})
     expect(unlinked).not.toContain('slack_post_message')
     expect(unlinked).not.toContain('slack_read_thread')
+  })
+
+  it('lets Plan launches leave messages for the user, never restricted ones', () => {
+    const prompt = (context: object) => {
+      const built = buildKoboLaunchInstructions({ engine: 'claude-code', permissionMode: 'plan', ...context })
+      return built.promptPrefix
+    }
+    expect(prompt({})).toContain('Exceptions, usable now without approval')
+    expect(prompt({})).toContain('leave_note_for_user')
+    expect(prompt({ permissionMode: 'bypass' })).toContain('leave_note_for_user')
+    for (const restricted of ['readOnly', 'handoff', 'finalReview', 'reviewOnly']) {
+      expect(prompt({ [restricted]: true })).not.toContain('Exceptions, usable now')
+      expect(prompt({ [restricted]: true })).not.toContain('leave_note_for_user')
+    }
   })
 })

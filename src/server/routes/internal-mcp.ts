@@ -122,7 +122,12 @@ app.post('/', async (c) => {
       slackTool: async (tool, arguments_) => {
         const { executeSlackTool } = await import('../services/slack/slack-mcp-service.js')
         check()
-        return executeSlackTool(tool, arguments_, capability.workspaceId)
+        return executeSlackTool(tool, arguments_, capability.workspaceId, check)
+      },
+      userContentTool: async (tool, arguments_) => {
+        const { executeUserContentTool } = await import('../services/user-content-mcp-service.js')
+        check()
+        return executeUserContentTool(tool, arguments_, capability, check)
       },
     })
     if (input.method === 'list')

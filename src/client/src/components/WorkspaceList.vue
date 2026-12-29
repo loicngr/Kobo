@@ -23,7 +23,6 @@
             round
             dense
             icon="search"
-            class="q-ml-xs"
             size="sm"
             color="kobo-2"
             :aria-label="$t('search.tooltip')"
@@ -36,7 +35,6 @@
             round
             dense
             icon="dashboard"
-            class="q-ml-xs"
             size="sm"
             color="kobo-2"
             :aria-label="$t('dashboard.tooltip')"
@@ -49,8 +47,21 @@
             flat
             round
             dense
+            icon="sticky_note_2"
+            size="sm"
+            color="kobo-2"
+            data-tour="notes"
+            :aria-label="notes.unread ? $t('notes.tooltipUnread', { count: notes.unread }, notes.unread) : $t('notes.tooltip')"
+            @click="goToNotes"
+        >
+          <q-badge v-if="notes.unread" floating color="primary" :label="notes.unread > 99 ? '99+' : notes.unread" />
+          <q-tooltip>{{ notes.unread ? $t('notes.tooltipUnread', { count: notes.unread }, notes.unread) : $t('notes.tooltip') }}</q-tooltip>
+        </q-btn>
+        <q-btn
+            flat
+            round
+            dense
             icon="monitor_heart"
-            class="q-ml-xs"
             size="sm"
             color="kobo-2"
             data-tour="health"
@@ -64,7 +75,6 @@
             round
             dense
             icon="history_edu"
-            class="q-ml-xs"
             size="sm"
             color="kobo-2"
             :aria-label="$t('changelog.tooltip')"
@@ -77,7 +87,6 @@
             round
             dense
             icon="settings"
-            class="q-ml-xs"
             size="sm"
             color="kobo-2"
             data-tour="settings"
@@ -86,7 +95,7 @@
         >
           <q-tooltip>{{ $t('settings.title') }}</q-tooltip>
         </q-btn>
-        <HelpMenu class="q-ml-xs" />
+        <HelpMenu />
         <q-btn
             flat
             round
@@ -502,6 +511,7 @@ import { useDevServerStore } from 'src/stores/dev-server'
 import { useLayoutStore } from 'src/stores/layout'
 import { useSettingsStore } from 'src/stores/settings'
 import { ALL_SPRINTS, NO_SPRINT, useSprintStore, watchSprintDialog } from 'src/stores/sprints'
+import { useUserNotesStore } from 'src/stores/user-notes'
 import { useWebSocketStore } from 'src/stores/websocket'
 import type { Workspace } from 'src/stores/workspace'
 import { useWorkspaceStore } from 'src/stores/workspace'
@@ -529,6 +539,7 @@ import { isNavigationFailure, NavigationFailureType, useRouter } from 'vue-route
 const { t, locale } = useI18n()
 const $q = useQuasar()
 const store = useWorkspaceStore()
+const notes = useUserNotesStore()
 const sprints = useSprintStore()
 const { handleFamilyAction } = useWorkspaceFamilyActions()
 const { restoreWorktree } = useWorktreeRestore()
@@ -1417,6 +1428,10 @@ function goToDashboard() {
   router.push({ name: 'dashboard' })
 }
 
+function goToNotes() {
+  router.push({ name: 'notes' })
+}
+
 function goToHealth() {
   router.push({ name: 'health' })
 }
@@ -1445,6 +1460,7 @@ let listUnmounted = false
 onMounted(async () => {
   // Archives are secondary; neither they nor settings should delay live workspace data.
   void store.fetchArchivedWorkspaces()
+  void notes.refresh()
   void store.fetchPrSnapshots()
   void store.fetchAutoLoopStates()
   const settingsReady = settingsStore.fetchSettings()

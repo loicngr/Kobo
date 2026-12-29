@@ -58,7 +58,7 @@ export const WORKSPACE_GROUP_MESSAGE_TOOLS: Tool[] = [
   {
     name: 'send_workspace_group_message',
     description:
-      'Send one message to an explicit selection of 1–200 unique workspace IDs after previewing recipients. A workspace-bound agent cannot target its own workspace. Supply a unique request_id; retrying the same ID and identical payload observes the existing batch without resending. Different payloads with that ID fail. Returns a durable asynchronous batch receipt: use get_workspace_group_message to inspect per-recipient outcomes. Manual workspaces receive immediately; auto-loop workspaces queue for their next iteration. Ineligible targets are rejected individually. After interruption, not_sent and unknown outcomes are never automatically retried; inspect history before submitting a new request.',
+      'Send one message to an explicit selection of 1–200 unique workspace IDs after previewing recipients. A workspace-bound agent cannot target its own workspace. Supply a unique request_id; retrying the same ID and identical payload observes the existing batch without resending. Different payloads with that ID fail. Returns a durable asynchronous batch receipt: use get_workspace_group_message to inspect per-recipient outcomes. Manual workspaces receive immediately; auto-loop workspaces queue for their next iteration, and workspaces that wait for their user until they have an answer. Ineligible targets are rejected individually. After interruption, not_sent and unknown outcomes are never automatically retried; inspect history before submitting a new request.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -80,7 +80,7 @@ export const WORKSPACE_GROUP_MESSAGE_TOOLS: Tool[] = [
   {
     name: 'get_workspace_group_message',
     description:
-      'Read a persisted group-message receipt by request_id, including complete and each recipient state: pending, sending, sent, queued, rejected, unknown, or not_sent. This read never sends or retries messages. Queued means accepted for a future auto-loop iteration, not executed.',
+      'Read a persisted group-message receipt by request_id, including complete and each recipient state: pending, sending, sent, queued, rejected, unknown, or not_sent. This read never sends or retries messages. Queued means saved, not executed: for the next auto-loop iteration, or until a workspace that waits for its user can receive it.',
     inputSchema: {
       type: 'object',
       properties: { request_id: identifier },

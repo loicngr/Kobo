@@ -5,6 +5,7 @@ vi.mock('quasar', () => ({ Notify: { create: vi.fn() } }))
 vi.mock('src/utils/notifications', () => ({ notify: vi.fn() }))
 
 import { Notify } from 'quasar'
+import { useWaitingMessagesStore } from '../stores/waiting-messages'
 import { useWebSocketStore } from '../stores/websocket'
 import { useWorkspaceStore, type Workspace } from '../stores/workspace'
 
@@ -29,6 +30,14 @@ it('follows the tickets a workspace waits for without a word', () => {
   send({ status: 'extracting', ticketBlock: null })
   expect(useWorkspaceStore().workspaces[0]).toMatchObject({ status: 'extracting', ticketBlock: null })
   expect(Notify.create).not.toHaveBeenCalled()
+})
+
+it('counts the messages a workspace cannot receive yet, on every screen', () => {
+  useWebSocketStore()._routeMessage({
+    type: 'workspace:waiting-messages',
+    payload: { workspaceId: 'w2', count: 2, held: false },
+  } as never)
+  expect(useWaitingMessagesStore().waiting).toEqual({ w2: { count: 2, held: false } })
 })
 
 it('warns when a pull request it depends on is closed without being merged', () => {

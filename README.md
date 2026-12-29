@@ -1,218 +1,237 @@
 # Kōbō
 
-**Run coding agents in parallel. Review their changes. Preview the result.**
+**Run coding agents in parallel, review their changes and ship from one place.**
 
 [![npm version](https://img.shields.io/npm/v/@loicngr/kobo.svg)](https://www.npmjs.com/package/@loicngr/kobo)
 [![CI](https://github.com/loicngr/Kobo/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/loicngr/Kobo/actions/workflows/ci.yml)
 [![Node.js](https://img.shields.io/node/v/@loicngr/kobo.svg)](https://nodejs.org/)
 [![License](https://img.shields.io/npm/l/@loicngr/kobo.svg)](./LICENSE)
 
-Kōbō (工房, “workshop”) is a self-hosted workspace for **Claude Code, OpenAI Codex and Mistral Vibe**. Give each coding mission its own Git worktree, agent conversations and task list. Follow the work live, inspect the diff, test the application and manage the pull request from one browser interface.
+Kōbō (工房, "workshop") is a self-hosted web interface for **Claude Code**, **OpenAI Codex** and **Mistral Vibe**. Each mission gets its own Git worktree, branch, conversation and task list. You follow the agents live, answer their questions, review the diff, test the application and open the pull request without leaving the browser.
 
-Run it on your computer or on your own server. Use your existing provider accounts, repositories and development commands. Kōbō is designed for a single operator managing several missions, with manual control and optional automation.
+Kōbō runs on your computer or your own server, with your repositories and your provider accounts. One person operates it, by hand or with optional automation.
 
-[Quick start](#quick-start) · [Features](#features) · [Live preview](#live-preview) · [Documentation](#documentation) · [Contributing](#contributing)
+[Quick start](#quick-start) · [Features](#features) · [Agent engines](#agent-engines) · [Deployment](#deployment) · [Security](#security-and-data) · [Documentation](#documentation)
 
-![Kōbō workspace with live agent conversation, workspace list and Git panel](docs/assets/images/workspace-chat.png)
+![A Kōbō workspace: missions on the left, the agent conversation next to the running application, the Git panel on the right](docs/assets/images/workspace-chat.png)
 
 ## Quick start
 
-You need **Node.js 26.12.1 or later**, **Git**, **Bash**, a local Git repository and authentication for at least one supported engine. Mistral Vibe requires a separate installation; see [agent runtimes](#agent-runtimes).
+You need:
+
+- **Node.js 26.12.1 or later**, **Git** and **Bash**, on Linux or macOS;
+- a local Git repository with at least one commit;
+- a login or API key for one [supported engine](#agent-engines).
 
 ```bash
 npx @loicngr/kobo@latest
 ```
 
-Open **<http://localhost:3000>** and follow the first-run setup:
+Open <http://localhost:3000>, then:
 
-1. Choose an engine and a project folder, then check the environment.
-2. Create a mission with an objective and acceptance criteria.
-3. Review the plan, select the appropriate execution permissions and ask the agent to implement it.
-4. Review the changes, run the project and publish when ready.
+1. Choose an engine and a project folder, and check the environment.
+2. Describe the mission and its acceptance criteria.
+3. Review the plan, choose the execution permissions and ask the agent to implement it.
+4. Review the changes, run the project and publish.
 
-A basic mission needs no Docker, skill plugin, forge CLI or ticket integration. The first-run check does not launch an agent. New installations default to the **Standard** skill suite, manual Git publication preferences and Plan permissions for Claude Code/Codex, or Interactive permissions for Vibe.
+A first mission needs no Docker, plugin, forge CLI or ticket integration. By default, Claude Code and Codex start in Plan mode, Vibe asks before acting, and agents commit, push or open pull requests only when you ask.
 
-[Follow the first-mission guide →](./docs/getting-started.md)
+[Read the first-mission guide →](./docs/getting-started.md)
 
 > [!NOTE]
-> This README describes `develop`, which can be ahead of the latest npm release. Embedded previews are currently an unreleased feature. See the [changelog](./CHANGELOG.md) for published changes, or [run from source](./CONTRIBUTING.md#setup).
-
-## Why Kōbō
-
-Coding agents can implement a change, but parallel work also needs organization: which checkout belongs to which task, what is waiting for your input, what changed, and what is ready to review.
-
-Kōbō keeps those pieces together. A workspace follows a mission from its initial prompt through implementation, verification and review. You can move between missions without switching branches in your main checkout, continue with another model, or return later to the conversation and Git state.
-
-| Capability | What it gives you |
-|---|---|
-| **Parallel workspaces** | Separate worktrees and branches for coding missions, with their own sessions, tasks and dev servers. |
-| **Multiple agent engines** | Claude Code, Codex and experimental Mistral Vibe support, with engine-specific models and permissions. |
-| **Review and editing** | Live conversations, Monaco diffs, inline comments, file editing and conflict resolution. |
-| **Live application preview** | Chat beside the running application, or preview on its own, with resizable panels and mobile switching. |
-| **Optional automation** | Task-driven auto-loop, independent final review, schedules, quota waits and lifecycle hooks. |
-| **Persistent context** | Searchable conversations, pinned messages, handoffs and shared memory across engines. |
-
-Worktrees isolate checkouts. They do **not** isolate processes, credentials, ports or databases; configure each project's environment accordingly.
+> This README follows the `develop` branch and can describe features that the latest npm release does not include yet. See the [changelog](./CHANGELOG.md) for released changes, or [run Kōbō from source](./CONTRIBUTING.md#setup).
 
 ## Features
 
-### Follow several missions
+### Run several missions at once
 
-Create a workspace from a prompt, a Notion page, a Sentry issue or an existing pull/merge request. Add screenshots, text files or PDFs to the mission or chat. Organize workspaces into sprints, use tags and status filters, send group instructions, or compare two workspaces side by side. Each workspace belongs to at most one sprint.
+- **Isolated checkouts:** work on several branches without touching your main checkout.
+- **Several starting points:** a prompt, a Notion page, a Sentry issue or an existing pull request, with images and documents attached.
+- **Ticket groups:** launch a Notion epic as a parent workspace with one child per ticket. Kōbō can hold a ticket until the pull requests that block it are merged.
+- **Overview:** the workspace list brings pending questions, CI failures and requested changes to the top. Sort it with sprints, tags and filters, or open two workspaces side by side.
+- **Group actions:** message, review, update or archive [several workspaces](./CONFIGURATION.md#workspace-families-and-bulk-actions) together.
 
-When an agent uses its workspace's Kōbō MCP tool to create another workspace, the drawer groups the new workspace under its parent. Expand or collapse the child count below the parent's card. Each child keeps its own conversation, worktree and status. In the grouped view, each project has its own activity sections. A child that needs attention brings the family into **Needs attention** within the parent’s project. A child working in another project shows its own project badge. When archiving or deleting a parent in the UI, choose whether to include its descendants, even those outside the current filter. The default affects only the selection. Archiving only the parent keeps the relationship. Deleting only the parent detaches its direct children and keeps their own descendants together.
+![The dashboard: status, pull request and changes of every mission](docs/assets/images/dashboard.png)
 
-A child agent can call `get_workspace_info` to find its parent, then `list_workspaces` with that parent’s ID to discover its siblings. Use `send_workspace_message` to contact one by ID or `send_workspace_group_message` to address several together. Each recipient can verify the sender’s workspace ID in its message history and reply.
+<details>
+<summary><b>See how a Notion epic becomes a group of workspaces</b></summary>
+<br>
 
-Ctrl+click (Cmd+click on macOS), or hold the left mouse button or a finger on a workspace card for one second, to start selecting without opening it. Once selection is active, clicks/taps toggle cards; use the clear button to return to navigation. Moving or scrolling cancels a pending hold. Changing sprint or filters clears the selection. The bulk-actions bar can archive, free disk space, delete, export events as one CSV per workspace, run setup, launch reviews with shared settings and instructions, or fetch/pull/merge/rebase. Merge and rebase use each workspace's source branch, not its PR. Actions run sequentially; failures remain selected and are reported with the workspace name. Deletion requires typing the selected branch names and preserves Git branches. Browsers may request permission for multiple CSV downloads.
+![The creation form with four Notion tickets, two of them waiting for other tickets](docs/assets/images/ticket-group.png)
 
-The interface surfaces pending questions, CI failures, requested changes and merge readiness. Live output, reasoning, tool activity and agent-reported progress help you see what each session is doing. Search conversations globally, pin useful messages, and use the command palette to navigate.
+</details>
 
-### Review and deliver changes
+Worktrees separate files and branches. They do **not** separate processes, credentials, ports or databases: configure those for each project.
 
-Inspect changes side by side or inline in the Monaco diff viewer. Add review comments, edit files and resolve conflicts before using the Git panel to synchronize, push or open a pull request. GitHub, GitLab and Bitbucket Community integrations use the configured forge and credentials; repositories without a forge remain usable.
+### Review and publish
 
-Run an independent review session when you want another agent to inspect the work. Use the integrated terminal for project commands alongside the conversation.
+- **Diff viewer:** comment on lines, edit files and resolve conflicts.
+- **Independent review:** ask a second agent to inspect the work, with the engine and model you choose, and send its report back to the first one.
+- **Git panel:** commit, synchronize, push and open pull requests on GitHub, GitLab or Bitbucket. A repository without a forge works too.
+- **Live preview:** use the running application next to the chat, on your computer, with Docker or [through a secured VPS gateway](./docs/dev-server-preview.md).
 
-Git workflow preferences control requested commit, push and publication behavior. Engine permissions remain a separate control, and your explicit instructions still apply.
+![The diff viewer with a review comment on a line changed by the agent](docs/assets/images/diff-viewer.png)
 
-![Kōbō diff viewer with side-by-side code changes](docs/assets/images/diff-viewer.png)
+### Answer when an agent needs you
 
-### Live preview
+An agent that needs a decision shows its question and the possible answers in the chat. The workspace moves to the top of the list, and Kōbō can notify you.
 
-Start the workspace's dev server from **Tools**, then select **Preview** on its card or use the layout menu beside **Configure** in the workspace header. Preview controls appear while the server is running.
+![An agent asking whether a promo code applies to a discounted trip, with the possible answers](docs/assets/images/agent-question.png)
 
-| View | Use it to |
+### Come back to what matters
+
+- **Notes:** agents leave you messages that stay unread until you mark them as read, even days later.
+- **Scratchpad:** agents save documents, code and files that you can read, download or share with a link.
+- **Pinned messages and search:** find an answer again in any conversation.
+- **Waiting messages:** when an agent waits for your answer, Kōbō keeps the messages from other workspaces and delivers them after you reply.
+- **Shared memory:** agents reuse the facts and decisions saved for a workspace, a project or your whole installation, whatever the engine.
+- **Handoffs:** continue a mission in a fresh conversation, with another model or another engine.
+
+| Notes | Scratchpad |
 |---|---|
-| **Chat** | Work with the agent using the normal conversation layout. |
-| **Chat + preview** | Test the application while asking for changes; drag the divider to adjust the balance. |
-| **Preview** | Give the application the available workspace area while keeping access to the side drawers. |
+| ![Three unread notes left by agents](docs/assets/images/notes.png) | ![Files saved by agents, one of them shared with a link](docs/assets/images/scratchpad.png) |
 
-The workspace list and right drawer remain independent. Width preferences are saved in your browser. On mobile or in a narrow workspace, switch between Chat and Preview rather than squeezing them into columns. The **×** button restores the previous drawer layout without stopping the server or losing the chat draft. Stopping the server returns you to Chat.
+[Notes and scratchpad](./CONFIGURATION.md#notes-and-scratchpad) · [Persistent memory](./CONFIGURATION.md#persistent-memory) · [Handoffs](./CONFIGURATION.md#fresh-sessions-and-llm-handoffs)
 
-Local previews support native dev processes and Docker-published ports. For a VPS, an optional authenticated gateway and Traefik configuration make the server-side application reachable through HTTPS. Remote setup requires DNS/TLS configuration; a VPS `localhost` URL is not reachable directly from your home browser.
+### Work from your phone
 
-[Set up local, Docker or VPS previews →](./docs/dev-server-preview.md)
+The interface adapts to small screens. To reach Kōbō from another device, turn on [network access](./CONFIGURATION.md#network-access) or use a [VPS](./docs/deployment-vps.md). Over HTTPS, you can also [install it as an app](./CONFIGURATION.md#progressive-web-app).
 
-### Automate with explicit controls
+<table>
+<tr>
+<td width="20%"><a href="docs/assets/images/mobile-list.png"><img src="docs/assets/images/mobile-list.png" alt="Workspace list on a phone"></a></td>
+<td width="20%"><a href="docs/assets/images/mobile-chat.png"><img src="docs/assets/images/mobile-chat.png" alt="Agent conversation on a phone"></a></td>
+<td width="20%"><a href="docs/assets/images/mobile-question.png"><img src="docs/assets/images/mobile-question.png" alt="Agent question on a phone"></a></td>
+<td width="20%"><a href="docs/assets/images/mobile-diff.png"><img src="docs/assets/images/mobile-diff.png" alt="Commented diff on a phone"></a></td>
+<td width="20%"><a href="docs/assets/images/mobile-preview.png"><img src="docs/assets/images/mobile-preview.png" alt="Running application on a phone"></a></td>
+</tr>
+<tr>
+<td align="center">Missions</td>
+<td align="center">Chat</td>
+<td align="center">Questions</td>
+<td align="center">Review</td>
+<td align="center">Live preview</td>
+</tr>
+<tr>
+<td width="20%"><a href="docs/assets/images/mobile-git.png"><img src="docs/assets/images/mobile-git.png" alt="Git panel on a phone"></a></td>
+<td width="20%"><a href="docs/assets/images/mobile-tasks.png"><img src="docs/assets/images/mobile-tasks.png" alt="Task list on a phone"></a></td>
+<td width="20%"><a href="docs/assets/images/mobile-notes.png"><img src="docs/assets/images/mobile-notes.png" alt="Notes on a phone"></a></td>
+<td width="20%"><a href="docs/assets/images/mobile-scratchpad.png"><img src="docs/assets/images/mobile-scratchpad.png" alt="Scratchpad on a phone"></a></td>
+<td width="20%"><a href="docs/assets/images/mobile-dashboard.png"><img src="docs/assets/images/mobile-dashboard.png" alt="Dashboard on a phone"></a></td>
+</tr>
+<tr>
+<td align="center">Git and PR</td>
+<td align="center">Tasks</td>
+<td align="center">Notes</td>
+<td align="center">Scratchpad</td>
+<td align="center">Dashboard</td>
+</tr>
+</table>
 
-Auto-loop works through tasks and acceptance criteria, tracks progress and pauses when it needs input or cannot make progress. An optional independent final review sends findings back for correction. Cron schedules, one-shot wakeups and lifecycle scripts support recurring work and project-specific checks.
+### Automate, with limits you set
 
-Quota handling follows the selected engine's reported limits. Concurrency settings limit unattended starts. Manual sessions do not restart solely because a quota resets, and enabling automation does not silently elevate Plan permissions.
+- **Auto-loop:** an agent works through the task list and acceptance criteria. It pauses when it needs you or stops making progress.
+- **Final review:** a separate session checks the result and sends its findings back for correction.
+- **Schedules and hooks:** plan recurring prompts, and run your own scripts when a session ends or a pull request is merged.
+- **Concurrency and quotas:** limit unattended starts, and let the loop wait until the provider quota resets.
 
-[Automation and recovery](./CONFIGURATION.md#auto-loop-completion-and-recovery) · [Final review](./CONFIGURATION.md#final-review-for-auto-loop) · [Concurrent agents](./CONFIGURATION.md#concurrent-agents)
+Turning on automation never raises an agent's permissions.
 
-### Fresh sessions and LLM handoffs
+[Auto-loop](./CONFIGURATION.md#auto-loop-completion-and-recovery) · [Final review](./CONFIGURATION.md#final-review-for-auto-loop) · [Concurrent agents](./CONFIGURATION.md#concurrent-agents) · [Lifecycle hooks](./CONFIGURATION.md#lifecycle-hooks)
 
-Use **Continue in a fresh session** or **Change LLM** to continue a mission with a fresh conversation, another model or another engine. Keep the worktree, task list and history, and choose whether the current agent generates a handoff or Kōbō assembles context without another provider call.
+### Connect your tools
 
-[Handoff behavior, permissions and recovery →](./CONFIGURATION.md#fresh-sessions-and-llm-handoffs)
+Every integration is optional.
 
-### Context, tools and integrations
+| Integration | Use it to |
+|---|---|
+| [**Notion**](./CONFIGURATION.md#notion-integration) and [**Sentry**](./CONFIGURATION.md#sentry-integration) | Create workspaces from tickets, epics and issues. |
+| [**Slack**](./CONFIGURATION.md#slack-integration) | Let people you authorize talk to an agent from a channel, without a public URL. |
+| [**MCP**](./src/mcp-server/README.md) | Let external clients work with your workspaces, using credentials limited to the tools you choose. |
+| [**Skill suites**](./CONFIGURATION.md#skill-suites) | Use Superpowers, gstack or your own instructions with the agents. |
+| [**Voice**](./CONFIGURATION.md#voice-transcription) | Dictate messages with a local `whisper.cpp`. |
 
-- **Persistent memory:** global, project and workspace knowledge shared across engines, with Manual, Hybrid and Automatic modes. Hybrid asks for approval before shared project/global changes.
-- **MCP access:** managed agent tools and separately authorized external clients can work with tasks, conversations, workspace creation, lifecycle operations and progress reporting. For agents launched by Kōbō, workspace creation and lifecycle tools are off by default and enabled by one global switch.
-- **Slack channels (optional):** link a Slack channel to a workspace so allow-listed people can talk to its agent by mentioning the bot or replying in a thread, with attachments. The agent answers through its own tools, can attach buttons to a question, and can have its blocking questions mirrored to Slack. It uses Socket Mode with your own Slack app, so no public URL is needed.
-- **Optional integrations:** Notion, Sentry, Slack, forge tools and local voice transcription through `whisper.cpp`.
-- **Skill suites:** Standard works without extensions; optional Superpowers, gstack, ECC and custom instructions reuse skills installed for the chosen engine.
-- **Account controls:** optional `ccswap` integration switches Claude Code or Codex credentials; account changes are provider-wide, not isolated per workspace.
-- **Lifecycle and storage:** hooks, workspace presets, conversation retention, worktree purge/restore and session diagnostics help manage longer-running installations.
+## Agent engines
 
-[Configuration reference →](./CONFIGURATION.md) · [Slack integration →](./CONFIGURATION.md#slack-integration) · [MCP guide →](./src/mcp-server/README.md)
-
-## Agent runtimes
-
-| Engine | Runtime and authentication | Notes |
+| Engine | What you need | Good to know |
 |---|---|---|
-| **Claude Code** | Embedded SDK runtime; authenticate with `claude /login` or `ANTHROPIC_API_KEY`. | A separately installed Claude CLI is not required for Kōbō's runtime. |
-| **OpenAI Codex** | `codex app-server`; authenticate with `codex login` or `OPENAI_API_KEY`. | Each active workspace session uses its own native conversation. |
-| **Mistral Vibe** | Separately installed and authenticated Vibe, with `vibe-acp` on the server user's PATH. | Experimental ACP integration; native Interactive permissions by default, no Plan mode. |
+| **Claude Code** | `claude /login` or `ANTHROPIC_API_KEY` | Kōbō includes the runtime. |
+| **OpenAI Codex** | `codex login` or `OPENAI_API_KEY` | Kōbō includes the runtime. |
+| **Mistral Vibe** | Vibe installed and authenticated, with `vibe-acp` on the server's `PATH` | Experimental. It has no Plan mode, no messages during a turn and no sub-agent view. |
 
-All three engines use Kōbō's task tracking, memory and managed MCP tools. Permissions and capabilities differ: Vibe does not support live steering, managed skill suites, account/quota controls or sub-agent cards. A review prompt is not a filesystem sandbox.
+Kōbō includes no subscription or credits: your provider bills your usage. Sign in on the machine that runs the server, or inside the container with Docker.
 
-Kōbō does not include provider subscriptions or credits. Authenticate tools on the machine running the server, including inside the container for Docker installations.
-
-[Runtime setup](./CONFIGURATION.md#agent-runtimes) · [Permission modes](./CONFIGURATION.md#permission-modes)
+[Engine setup](./CONFIGURATION.md#agent-runtimes) · [Permission modes](./CONFIGURATION.md#permission-modes)
 
 ## Deployment
 
-| Mode | Where the work runs | Guide |
+| Where | Description | Guide |
 |---|---|---|
-| **Local** | On your computer, with loopback access by default. | [Quick start](#quick-start) |
-| **Docker** | Inside your configured container environment, with persistent data and project mounts. | [Docker configuration](./CONFIGURATION.md#docker-deployment) |
-| **Own VPS** | On your server, accessed from your browser over HTTPS through Traefik. | [VPS installation and updates](./docs/deployment-vps.md) |
-| **From source** | Backend and frontend development processes, with a separate development data home. | [Contributing](./CONTRIBUTING.md#setup) |
+| **Your computer** | Reachable from this machine only, by default. | [Quick start](#quick-start) |
+| **Docker** | Runs in a container, with persistent data and mounted projects. | [Docker deployment](./CONFIGURATION.md#docker-deployment) |
+| **Your VPS** | Runs behind Traefik over HTTPS, with guided installation and updates. | [VPS deployment](./docs/deployment-vps.md) |
 
-The production frontend is an installable PWA. The mobile interface uses the same server and workspaces; it does not move agent execution onto your phone.
+Most options are in **Settings**, with global defaults and per-project overrides. These environment variables cover the basics:
 
-### Configuration
-
-Settings support global defaults and per-project overrides for worktrees, dev-server commands, prompts, integrations and Git workflow preferences.
-
-| Environment variable | Default | Purpose |
+| Variable | Default | Purpose |
 |---|---|---|
-| `SERVER_PORT` / `PORT` | `3000` | Server port; `SERVER_PORT` takes precedence. |
-| `KOBO_HOME` | `$XDG_CONFIG_HOME/kobo` or `~/.config/kobo` | SQLite database, settings and other persistent state. |
-| `KOBO_PREVIEW_DOMAIN` | Unset | Enable the optional remote preview gateway; requires the documented HTTPS setup. |
+| `SERVER_PORT` or `PORT` | `3000` | Server port. `SERVER_PORT` takes precedence. |
+| `KOBO_HOME` | `$XDG_CONFIG_HOME/kobo` or `~/.config/kobo` | Folder of the database, settings and other data. |
 
 ```bash
 SERVER_PORT=9997 npx @loicngr/kobo@latest
 ```
 
-[Full settings and environment reference →](./CONFIGURATION.md)
+[Configuration reference →](./CONFIGURATION.md)
 
-### Security and data
+## Security and data
 
-Kōbō is a **single-user development tool**, not a multi-tenant service. It binds to `127.0.0.1` by default. Optional network access uses an operator token and browser sessions; internet-facing deployments require the documented reverse-proxy configuration.
+Kōbō is a **single-user tool**, not a multi-tenant service.
 
-Agents and project commands run with the server account's privileges and the selected engine's permissions. Conversations are stored locally, but agents send applicable context to their provider. When the Slack integration is enabled, everyone on its allow-list can drive the linked workspace's agent with that workspace's permissions: treat the list as operator access. Back up the data home and repositories before upgrading; database migrations do not replace a full backup.
+- **Network:** the server listens on `127.0.0.1` by default. Remote access is opt-in and requires a token. To expose Kōbō on the internet, use the documented [reverse-proxy setup](./docs/deployment-vps.md).
+- **Privileges:** agents and project commands run with the rights of the account that runs the server, within the permission mode you choose.
+- **Data:** conversations stay on your machine, but agents send the context they need to their provider.
+- **Shared access:** anyone on the Slack allow-list can drive the linked agent, and anyone with a scratchpad link can read that file.
+- **Backups:** back up `KOBO_HOME` and your repositories before an upgrade.
 
-[Security model and private vulnerability reporting →](./SECURITY.md)
+[Security model](./SECURITY.md) · [Report a vulnerability privately](./SECURITY.md#report-privately)
 
 ## Documentation
 
-| Guide | Covers |
+| Guide | Contents |
 |---|---|
-| [Getting started](./docs/getting-started.md) | Requirements, first-run setup and your first mission. |
-| [Configuration](./CONFIGURATION.md) | Settings, engines, integrations, automation and environment variables. |
-| [Dev-server previews](./docs/dev-server-preview.md) | Layouts, mobile behavior, local/Docker setup and authenticated remote previews. |
-| [VPS deployment](./docs/deployment-vps.md) | Installation, HTTPS, credentials, backups and updates, from a terminal or from the interface. |
-| [VPS projects and skills](./docs/vps-projects-and-skills.md) | Project environments, remote dev servers and container-side tools. |
-| [MCP](./src/mcp-server/README.md) | Agent tools, external clients and scoped authorization. |
-| [Troubleshooting](./docs/troubleshooting.md) | Environment checks, recovery and common problems. |
-| [Contributing](./CONTRIBUTING.md) | Development setup, quality checks and release workflow. |
-| [Architecture and agent guidance](./AGENTS.md) | Code organization, data model, migrations and engine contracts. |
-| [Changelog](./CHANGELOG.md) | Published release history. |
-
-## Architecture
-
-TypeScript throughout: **Hono** serves HTTP APIs, **Vue 3 + Quasar** provides the PWA, **SQLite in WAL mode** stores workspace state, and **WebSockets** carry live updates. Engine adapters manage native agent sessions; managed MCP tools call the backend's authorization and services.
-
-```text
-src/
-├── server/       # APIs, persistence, engine adapters and workspace services
-├── client/       # Vue + Quasar interface and client tests
-├── mcp-server/   # Workspace stdio bridge and managed tool handlers
-├── shared/       # Shared contracts, model catalogues and utilities
-└── __tests__/    # Backend tests and fixtures
-```
+| [Getting started](./docs/getting-started.md) | Requirements, first launch and first mission |
+| [Configuration](./CONFIGURATION.md) | Settings, engines, integrations and automation |
+| [Dev-server previews](./docs/dev-server-preview.md) | Local, Docker and remote previews |
+| [VPS deployment](./docs/deployment-vps.md) | Installation, HTTPS, backups and updates |
+| [VPS projects and skills](./docs/vps-projects-and-skills.md) | Project environments and tools inside the container |
+| [MCP](./src/mcp-server/README.md) | Agent tools, external clients and credentials |
+| [Troubleshooting](./docs/troubleshooting.md) | Environment checks and common problems |
+| [Changelog](./CHANGELOG.md) | Released versions |
 
 ## Contributing
 
-Development happens on `develop`. Start with the [contributing guide](./CONTRIBUTING.md) and [design system](./DESIGN.md), then run the local CI pipeline before opening a pull request:
+The backend uses **Hono**, **SQLite** and **WebSockets**, and the interface uses **Vue 3** and **Quasar**, all in TypeScript.
+
+```text
+src/
+├── server/       # API, database, agent engines and services
+├── client/       # Vue and Quasar interface, with its tests
+├── mcp-server/   # MCP tools for agents and external clients
+├── shared/       # Types, models and code used on both sides
+└── __tests__/    # Backend tests
+```
+
+Development happens on `develop`. Read the [contributing guide](./CONTRIBUTING.md), the [architecture guide](./AGENTS.md) and the [design system](./DESIGN.md), then run the full checks before you open a pull request:
 
 ```bash
 make ci
 ```
 
-It installs and audits all three dependency trees, checks formatting and types, builds the application, runs backend/client/deployment tests, and installs and smoke-tests the packaged tarball. Deployment tests require Python 3.10+ and OpenSSL; native dependencies may require a compiler toolchain.
+CI runs on Linux and macOS. Native Windows and WSL are not tested.
 
-Linux is locally exercised and CI includes Linux/macOS jobs. See the [compatibility notes](./docs/getting-started.md#requirements) for limits; do not assume native Windows support.
-
-## Community and support
-
-Use [GitHub Issues](https://github.com/loicngr/Kobo/issues) for reproducible bugs and feature requests. Follow the [Code of conduct](./CODE_OF_CONDUCT.md). Report vulnerabilities through the [private security channel](./SECURITY.md#report-privately), not public issues. Support is provided on a best-effort basis.
+Report bugs and suggest features in [GitHub Issues](https://github.com/loicngr/Kobo/issues). Support is best-effort, and the [code of conduct](./CODE_OF_CONDUCT.md) applies.
 
 ## License
 
-[GPL-3.0-or-later](./LICENSE). See [third-party notices](./THIRD_PARTY_NOTICES.md) for redistributed assets.
+[GPL-3.0-or-later](./LICENSE). Redistributed assets are listed in the [third-party notices](./THIRD_PARTY_NOTICES.md).

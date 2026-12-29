@@ -304,6 +304,39 @@ describe('orchestrator auto-loop integration', () => {
     }
   })
 
+  it('keeps held messages away from a reviewer', async () => {
+    const orch = await import('../server/services/agent/orchestrator.js')
+    const { _registerEngineForTest } = await import('../server/services/agent/engines/registry.js')
+    const engine = {
+      id: 'claude-code',
+      displayName: 'Mock',
+      capabilities: {
+        models: [],
+        permissionModes: [],
+        supportsResume: true,
+        supportsMcp: true,
+        supportsSkills: false,
+        supportsReadOnly: true,
+      },
+      async start() {
+        return { pid: 1, sendMessage() {}, interrupt() {}, async stop() {}, resolvePendingUserInput: () => false }
+      },
+    }
+    _registerEngineForTest(engine as never)
+    const store = await import('../server/services/workspace-message-queue-store.js')
+    store.insertQueuedMessage({ id: 'waiting', workspaceId: wsId, content: 'hello' })
+    store.holdQueuedMessages(wsId)
+    const review = { mcpEnv: { KOBO_REVIEW_ONLY: '1' } }
+    orch.startAgent(wsId, '/tmp/p', 'review', undefined, false, 'plan', undefined, undefined, undefined, review)
+    await flushControllerStart()
+    expect(orch.canReceiveQueuedMessage(wsId)).toBe(true)
+    expect(store.nextQueuedMessage(wsId)).toBeUndefined()
+    await orch.stopAgentAndWait(wsId, undefined, 'replacement')
+    orch.startAgent(wsId, '/tmp/p', 'work')
+    await flushControllerStart()
+    await vi.waitFor(() => expect(store.nextQueuedMessage(wsId)).toMatchObject({ id: 'waiting' }))
+  })
+
   it('isolates a replacement lifecycle from the stopped controller late session:ended', async () => {
     const orch = await import('../server/services/agent/orchestrator.js')
     const eventRouter = await import('../server/services/agent/event-router.js')
@@ -345,10 +378,19 @@ describe('orchestrator auto-loop integration', () => {
     const first = orch.startAgent(wsId, '/tmp/p', 'first')
     await flushControllerStart()
     emitters[0]?.({ kind: 'session:started', engineSessionId: 'engine-1' })
+    const { insertQueuedMessage, nextQueuedMessage } = await import(
+      '../server/services/workspace-message-queue-store.js'
+    )
+    insertQueuedMessage({ id: 'waiting', workspaceId: wsId, content: 'hello' })
+    await orch.stopAgentAndWait(wsId, undefined, 'replacement')
+    expect(nextQueuedMessage(wsId)).toBeDefined()
     await orch.stopAgentAndWait(wsId)
+    // Held: a message from another workspace never undoes the user's stop.
+    expect(nextQueuedMessage(wsId)).toBeUndefined()
 
     const replacement = orch.startAgent(wsId, '/tmp/p', 'replacement')
     await flushControllerStart()
+    await vi.waitFor(() => expect(nextQueuedMessage(wsId)).toMatchObject({ id: 'waiting' }))
     emitters[1]?.({ kind: 'session:started', engineSessionId: 'engine-2' })
     emitters[1]?.({
       kind: 'error',
@@ -449,6 +491,7 @@ describe('orchestrator auto-loop integration', () => {
       toolName: 'AskUserQuestion',
       payload: { question: 'Still active?' },
     })
+    expect(orch.canReceiveQueuedMessage(wsId)).toBe(false)
 
     expect(replacement.agentSessionId).toBe(first.agentSessionId)
     expect(orch._getPendingQueue().get(wsId)).toHaveLength(1)

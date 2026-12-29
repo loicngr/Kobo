@@ -27,6 +27,7 @@ const pin: PinnedMessage = {
   eventId: 'e1',
   itemKeys: ['text:m1'],
   speaker: 'agent',
+  pinnedBy: 'user',
   preview: '<script>Answer</script>',
   messageCreatedAt: '2026-10-28T10:00:00Z',
   createdAt: '2026-10-28T11:00:00Z',

@@ -37,6 +37,13 @@ export const workspaceTour: TourDefinition = {
       gate: 'dom',
     },
     {
+      id: 'ws-waiting-messages',
+      anchor: 'ws-waiting-messages',
+      i18nKey: 'tours.workspace.waitingMessages',
+      when: () => anchorPresent('ws-waiting-messages'),
+      gate: 'dom',
+    },
+    {
       id: 'ws-selectors',
       anchor: 'ws-selectors',
       i18nKey: 'tours.workspace.selectors',

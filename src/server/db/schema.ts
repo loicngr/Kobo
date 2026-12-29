@@ -4,6 +4,7 @@ import { initAutoLoopSchema } from './auto-loop-schema.js'
 import { initBrowserSessionSchema } from './browser-session-schema.js'
 import { initMcpMessageSchema } from './mcp-message-schema.js'
 import { initMemorySchema } from './memory-schema.js'
+import { initMessageQueueSchema } from './message-queue-schema.js'
 import { initParallelReviewSchema } from './parallel-review-schema.js'
 import { initPinnedMessageSchema } from './pinned-message-schema.js'
 import { initProgressBarSchema } from './progress-bar-schema.js'
@@ -18,6 +19,7 @@ import {
   initSlackQuestionsSchema,
   initSlackSchema,
 } from './slack-schema.js'
+import { initUserContentSchema } from './user-content-schema.js'
 import { initWorkflowRunSchema } from './workflow-run-schema.js'
 import { initWorkspaceMessageBatchSchema } from './workspace-message-batch-schema.js'
 import { initWorkspaceNotificationPrefsSchema } from './workspace-notification-schema.js'
@@ -301,4 +303,6 @@ export function initSchema(db: Database.Database): void {
   initSharedSlackChannels(db)
   initWorkflowRunSchema(db)
   initTicketBlockSchema(db)
+  initUserContentSchema(db)
+  initMessageQueueSchema(db)
 }

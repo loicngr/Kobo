@@ -35,6 +35,7 @@ import notionRouter from './routes/notion.js'
 import pinnedMessagesRouter from './routes/pinned-messages.js'
 import progressBarsRouter from './routes/progress-bars.js'
 import pullRequestsRouter from './routes/pull-requests.js'
+import scratchpadRouter, { shareRouter } from './routes/scratchpad.js'
 import searchRouter from './routes/search.js'
 import sentryRouter from './routes/sentry.js'
 import settingsRouter from './routes/settings.js'
@@ -43,6 +44,7 @@ import soundsRouter from './routes/sounds.js'
 import sprintsRouter from './routes/sprints.js'
 import templatesRouter from './routes/templates.js'
 import usageRoutes from './routes/usage.js'
+import userNotesRouter from './routes/user-notes.js'
 import voiceRouter from './routes/voice.js'
 import workspaceMessagesRouter from './routes/workspace-messages.js'
 import workspaceTemplatesRouter from './routes/workspace-templates.js'
@@ -90,6 +92,7 @@ import {
   resolveNetworkAccessEnvOverrides,
   resolveProxyHostname,
   resolveProxyOrigin,
+  setListeningHost,
 } from './services/network-access-service.js'
 import {
   consumeWebSocketTicket,
@@ -115,6 +118,8 @@ import * as wakeupService from './services/wakeup-service.js'
 import { handleConnection, setMessageHandler } from './services/websocket-service.js'
 import { reconcileWorkflowRuns } from './services/workflow-run-service.js'
 import { reconcileGroupMessageBatches, stopGroupMessageBatches } from './services/workspace-group-message-service.js'
+import { startMessageQueue, stopMessageQueue } from './services/workspace-message-queue-service.js'
+import { reconcileQueuedMessages } from './services/workspace-message-queue-store.js'
 import { deliverWorkspaceMessage } from './services/workspace-message-service.js'
 import { getWorkspace } from './services/workspace-service.js'
 import { resolveRetentionConfig } from './services/ws-events-retention-service.js'
@@ -153,6 +158,7 @@ try {
 runMigrations(db)
 initializeBrowserSessions(db)
 reconcileMessageRequests(db)
+reconcileQueuedMessages(db)
 reconcileGroupMessageBatches(db)
 reconcileMemoryContextsOnStartup()
 startSearchIndex()
@@ -248,6 +254,9 @@ app.route('/api/mcp', mcpRouter)
 app.route('/api/memory', memoryRouter)
 app.route('/api/progress-bars', progressBarsRouter)
 app.route('/api/pinned-messages', pinnedMessagesRouter)
+app.route('/api/notes', userNotesRouter)
+app.route('/api/scratchpad', scratchpadRouter)
+app.route('/api/share', shareRouter)
 app.route('/api/pull-requests', pullRequestsRouter)
 app.route('/api/workspaces', imagesRouter)
 app.route('/api/notion', notionRouter)
@@ -339,6 +348,7 @@ const server = serve(
   },
   (info) => {
     setBackendPort(info.port)
+    setListeningHost(bindHost)
     // Restored agents receive the actual listening endpoint, including an
     // ephemeral or SERVER_PORT-selected port. Quota ownership comes first.
     restoreRetryCountsFromDb()
@@ -352,6 +362,7 @@ const server = serve(
     startWatchdog()
     startUpdateChecker()
     void startSlack()
+    startMessageQueue()
     stopStartupSpinner()
     const settings = getGlobalSettings()
     console.log(
@@ -591,6 +602,7 @@ async function gracefulShutdown(signal: string, exitCode = 0): Promise<void> {
   stopUpdateChecker()
   const groupMessagesStopped = stopGroupMessageBatches()
   const slackStopped = stopSlack()
+  const messageQueueStopped = stopMessageQueue()
 
   console.log(`\n[kobo] Received ${signal}, shutting down gracefully…`)
 
@@ -672,6 +684,7 @@ async function gracefulShutdown(signal: string, exitCode = 0): Promise<void> {
       const stopped = await Promise.allSettled([
         groupMessagesStopped,
         slackStopped,
+        messageQueueStopped,
         stopWsEventsRetention(),
         stopSearchIndex(),
         dailyBackupScheduler.stop(),

@@ -3,7 +3,7 @@ import { dashboardTour } from './dashboard'
 import { gitPrTour } from './git-pr'
 import { homeTour } from './home'
 import { settingsTour } from './settings'
-import { changelogTour, healthTour, searchTour } from './small'
+import { changelogTour, healthTour, notesTour, searchTour } from './small'
 import { splitTour } from './split'
 import type { TourDefinition, TourId } from './types'
 import { workspaceTour } from './workspace'
@@ -17,6 +17,7 @@ export const TOURS: readonly TourDefinition[] = [
   gitPrTour,
   settingsTour,
   dashboardTour,
+  notesTour,
   healthTour,
   searchTour,
   changelogTour,

@@ -15,6 +15,7 @@ import { getKoboPromptCapabilities } from '../../../../../shared/launch-instruct
 import { PROGRESS_BAR_PROMPT } from '../../../../../shared/progress-bar-prompts.js'
 import { isProgressBarTool } from '../../../../../shared/progress-bar-tools.js'
 import { isSubagentTask } from '../../../../../shared/subagent-classification.js'
+import { isUserContentTool } from '../../../../../shared/user-content-tools.js'
 import { isWorkspacePermissionAllowed } from '../../../workspace-permission-policy-service.js'
 import { createStreamingBatcher } from '../../streaming-batcher.js'
 import { createTurnLiveness } from '../../turn-liveness.js'
@@ -339,6 +340,15 @@ export function createClaudeCodeEngine(): AgentEngine {
             interrupt: false,
           })
         }
+
+        // Notes, pins and scratchpad files are left for an absent user: an approval would block the agent.
+        // A share link gives access to others, so an Interactive user still approves it.
+        if (
+          toolName.startsWith('mcp__kobo-tasks__') &&
+          isUserContentTool(toolName.slice('mcp__kobo-tasks__'.length)) &&
+          toolName !== 'mcp__kobo-tasks__create_share_link'
+        )
+          return Promise.resolve<PermissionResult>({ behavior: 'allow', updatedInput: input })
 
         if (toolName === 'ExitPlanMode') {
           if (!ctx.signal.aborted && options.onExitPlanMode?.()) {

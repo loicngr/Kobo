@@ -24,7 +24,7 @@
             <q-item-section>
               <button type="button" class="pinned-open" :disabled="busy !== null" @click="open(pin)">
                 <span class="text-caption text-kobo-3">{{ pin.workspaceName }} · {{ pin.sessionName || t('pins.unnamedSession') }}<template v-if="pin.archived"> · {{ t('pins.archived') }}</template></span>
-                <span class="text-caption">{{ t(pin.speaker === 'user' ? 'chat.you' : 'chat.agent') }} · {{ new Date(pin.messageCreatedAt).toLocaleString() }}</span>
+                <span class="text-caption">{{ t(pin.speaker === 'user' ? 'chat.you' : 'chat.agent') }} · {{ new Date(pin.messageCreatedAt).toLocaleString() }}<template v-if="pin.pinnedBy === 'agent'"> · {{ t('pins.byAgent') }}</template></span>
                 <span class="pinned-preview">{{ pin.preview }}</span>
               </button>
               <div class="row q-gutter-xs">

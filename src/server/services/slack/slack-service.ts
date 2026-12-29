@@ -1,5 +1,3 @@
-import { constants as fsConstants } from 'node:fs'
-import fs from 'node:fs/promises'
 import path from 'node:path'
 import {
   attachmentFormat,
@@ -17,8 +15,8 @@ import {
 } from '../../../shared/slack-tools.js'
 import type { MessageSource } from '../../../shared/workspace-message-types.js'
 import { getDb } from '../../db/index.js'
-import { resolvePathInside } from '../../utils/safe-path.js'
 import { withWorkspaceLifecycleGuard } from '../../utils/workspace-lifecycle-guard.js'
+import { readWorktreeFile, WorktreeFileError } from '../../utils/worktree-file.js'
 import {
   answerPendingQuestion,
   getPendingInputs,
@@ -1240,9 +1238,6 @@ export class SlackFileError extends Error {}
 
 const SLACK_FILE_BYTES = 20 * 1024 * 1024
 const SLACK_FILES_BYTES = 50 * 1024 * 1024
-const READ_CHUNK = 1024 * 1024
-const NO_FOLLOW = fsConstants.O_NOFOLLOW ?? 0
-const NON_BLOCK = fsConstants.O_NONBLOCK ?? 0
 
 /** Reads worktree files for upload; a path escaping the worktree ('..' or a symlink) is "not found". */
 async function readWorktreeFiles(workspaceId: string, paths: string[]): Promise<{ name: string; data: Buffer }[]> {
@@ -1250,47 +1245,16 @@ async function readWorktreeFiles(workspaceId: string, paths: string[]): Promise<
   const out: { name: string; data: Buffer }[] = []
   let total = 0
   for (const p of paths) {
-    const notFound = () => new SlackFileError(`Slack file not found in the worktree: ${p}`)
-    const tooLarge = () => new SlackFileError(`Slack file is too large: ${p}`)
-    if (!root) throw notFound()
-    const limit = Math.min(SLACK_FILE_BYTES, SLACK_FILES_BYTES - total)
-    let fh: fs.FileHandle
     try {
-      // The resolved leaf is opened with O_NOFOLLOW (a leaf swapped for a symlink fails), O_NONBLOCK keeps
-      // a FIFO from blocking. A parent swapped for a symlink before the open is caught just below.
-      fh = await fs.open(resolvePathInside(root, p), fsConstants.O_RDONLY | NO_FOLLOW | NON_BLOCK)
-    } catch {
-      throw notFound()
+      const data = await readWorktreeFile(root, p, Math.min(SLACK_FILE_BYTES, SLACK_FILES_BYTES - total))
+      total += data.length
+      out.push({ name: path.basename(p), data })
+    } catch (err) {
+      if (!(err instanceof WorktreeFileError)) throw err
+      if (err.code === 'too-large') throw new SlackFileError(`Slack file is too large: ${p}`)
+      if (err.code === 'empty') throw new SlackFileError(`Slack file is empty: ${p}`)
+      throw new SlackFileError(`Slack file not found in the worktree: ${p}`)
     }
-    const chunks: Buffer[] = []
-    let size = 0
-    try {
-      const stat = await fh.stat().catch(() => null)
-      if (!stat?.isFile()) throw notFound()
-      // Guarantee: the opened file is the very file (same device and inode) that the path resolves to,
-      // inside the worktree, after the open. A hard link inside the worktree counts as a worktree file.
-      const resolved = await Promise.resolve()
-        .then(() => fs.stat(resolvePathInside(root, p)))
-        .catch(() => null)
-      if (resolved?.dev !== stat.dev || resolved.ino !== stat.ino) throw notFound()
-      if (stat.size > limit) throw tooLarge()
-      // Never more than limit + 1 bytes, whatever the stat said: the file may grow meanwhile.
-      for (;;) {
-        const chunk = Buffer.alloc(Math.min(READ_CHUNK, limit + 1 - size))
-        const { bytesRead } = await fh.read(chunk, 0, chunk.length, null).catch(() => {
-          throw notFound()
-        })
-        if (!bytesRead) break
-        chunks.push(chunk.subarray(0, bytesRead))
-        size += bytesRead
-        if (size > limit) throw tooLarge()
-      }
-    } finally {
-      await fh.close().catch(() => undefined)
-    }
-    if (!size) throw new SlackFileError(`Slack file is empty: ${p}`)
-    total += size
-    out.push({ name: path.basename(p), data: Buffer.concat(chunks, size) })
   }
   return out
 }
@@ -1337,6 +1301,8 @@ export function postSlackFromAgent(
   text: string,
   threadTs?: string,
   options?: { buttons: SlackButton[]; multiple: boolean } | { files: string[] },
+  /** Throws when the agent was stopped while its files or the card were read. */
+  assertActive?: () => void,
 ): Promise<{ ts: string; files?: number }> {
   return track(
     (async () => {
@@ -1375,6 +1341,7 @@ export function postSlackFromAgent(
         }
         if (!unchanged()) throw new Error('Slack is not available for this workspace')
       }
+      assertActive?.()
       const clean = neutralise(text)
       const buttons =
         options && 'buttons' in options ? options.buttons.map((b) => ({ ...b, label: neutralise(b.label) })) : undefined

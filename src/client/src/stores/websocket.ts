@@ -9,9 +9,12 @@ import { useAutoLoopReviewStore } from 'src/stores/auto-loop-review'
 import { useParallelReviewStore } from 'src/stores/parallel-review'
 import { usePinnedMessagesStore } from 'src/stores/pinned-messages'
 import { useProgressBarsStore } from 'src/stores/progress-bars'
+import { useScratchpadStore } from 'src/stores/scratchpad'
 import { useSessionHandoffStore } from 'src/stores/session-handoff'
 import { type GlobalSettings, useSettingsStore } from 'src/stores/settings'
 import { useUpdateStore } from 'src/stores/update'
+import { useUserNotesStore } from 'src/stores/user-notes'
+import { useWaitingMessagesStore } from 'src/stores/waiting-messages'
 import { useWorkflowRunsStore } from 'src/stores/workflow-runs'
 import type { AgentEvent } from 'src/types/agent-event'
 import type { ProviderId, UsageSnapshot } from 'src/types/usage'
@@ -31,7 +34,9 @@ import type { ReviewReturnStatus } from '../../../shared/review-return'
 import type { SessionHandoff } from '../../../shared/session-handoff'
 import { isSlackQuestionMirror } from '../../../shared/slack-question-mirror'
 import { ticketLabel } from '../../../shared/ticket-group'
+import type { NotesChangedPayload } from '../../../shared/user-notes'
 import { WORKFLOW_RUN_EVENT, type WorkflowRun } from '../../../shared/workflow-runs'
+import type { WaitingSummary } from '../../../shared/workspace-message-types'
 import { allowsToast, normalizeWorkspaceNotificationPrefs } from '../../../shared/workspace-notifications'
 import { parseMessageSource } from '../utils/message-source'
 import type { DevServerStatus } from './dev-server'
@@ -364,7 +369,8 @@ export function dispatchAgentEvent(
       // Questions get the dedicated question sound; permission requests keep the
       // general notification sound.
       const settings = useSettingsStore().global
-      const soundOverride = event.requestKind === 'question' ? settings.audioQuestionSound : undefined
+      const soundOverride =
+        event.requestKind === 'question' ? resolveNotificationSoundOverride(settings.audioQuestionSound) : undefined
       const volumeOverride = event.requestKind === 'question' ? settings.audioQuestionVolume : undefined
       notify(
         title,
@@ -763,6 +769,9 @@ export const useWebSocketStore = defineStore('websocket', {
         useProgressBarsStore().refresh(),
         useWorkflowRunsStore().refresh(),
         usePinnedMessagesStore().refresh(),
+        useUserNotesStore().refresh(),
+        useWaitingMessagesStore().refresh(),
+        useScratchpadStore().refresh(),
         useAutoLoopReviewStore().refreshKnown(),
         useParallelReviewStore().refreshKnown(),
         ...[...handoffWorkspaces].map((id) => handoffs.refresh(id)),
@@ -1046,6 +1055,49 @@ export const useWebSocketStore = defineStore('websocket', {
         case 'pins:changed': {
           if (typeof payload.workspaceId === 'string' && payload.workspaceId && !this._replaying)
             void usePinnedMessagesStore().refresh(payload.workspaceId)
+          break
+        }
+        case 'notes:changed': {
+          const p = payload as unknown as NotesChangedPayload
+          if (typeof p.unread !== 'number') break
+          const notes = useUserNotesStore()
+          notes.unread = p.unread
+          void notes.refresh()
+          const { workspaceId, workspaceName, importance, title } = p.note ?? {}
+          if (!workspaceId || importance !== 'important') break
+          const settings = useSettingsStore().global
+          const message = t('notification.importantNote', { name: workspaceName ?? '', title: title ?? '' })
+          notify(
+            message,
+            undefined,
+            workspaceId,
+            resolveNotificationSoundOverride(settings.audioQuestionSound),
+            settings.audioQuestionVolume,
+            settings.audioQuestionNotifications,
+            { page: 'notes' },
+          )
+          // As for reminders: `notify` stays silent on screen while the tab has the focus.
+          if (!isWorkspacePane && document.hasFocus() && toastAllowed(workspaceId)) {
+            Notify.create({
+              type: 'info',
+              position: 'top',
+              timeout: 10000,
+              message,
+              actions: [
+                {
+                  label: t('common.open'),
+                  color: 'white',
+                  handler: () => {
+                    openNotificationTarget({ page: 'notes' })
+                  },
+                },
+              ],
+            })
+          }
+          break
+        }
+        case 'scratchpad:changed': {
+          void useScratchpadStore().refresh()
           break
         }
         case 'progress:changed': {
@@ -1629,7 +1681,7 @@ export const useWebSocketStore = defineStore('websocket', {
             message,
             undefined,
             p.workspaceId,
-            settings.audioQuestionSound,
+            resolveNotificationSoundOverride(settings.audioQuestionSound),
             settings.audioQuestionVolume,
             settings.audioQuestionNotifications,
             undefined,
@@ -1682,6 +1734,10 @@ export const useWebSocketStore = defineStore('websocket', {
           }
           break
         }
+
+        case 'workspace:waiting-messages':
+          useWaitingMessagesStore().apply(payload as unknown as WaitingSummary & { workspaceId: string })
+          break
 
         case 'workspace:ticket-block': {
           // Global broadcast: the drawer of every tab shows the tickets a workspace waits for.
@@ -1932,7 +1988,11 @@ export const useWebSocketStore = defineStore('websocket', {
 
         case 'workspace:deleted': {
           if (!wid) break
-          if (!this._replaying) void usePinnedMessagesStore().refresh(wid)
+          if (!this._replaying) {
+            void usePinnedMessagesStore().refresh(wid)
+            // Its notes stay, without a conversation to open.
+            if (useUserNotesStore().loaded) void useUserNotesStore().refresh()
+          }
           useAutoLoopReviewStore().forget(wid)
           if (_subscribedWorkspaces.has(wid)) this.unsubscribe(wid)
           this._workspacesToRefreshAfterDrain.delete(wid)

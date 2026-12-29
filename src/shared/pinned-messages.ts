@@ -7,6 +7,7 @@ export interface PinnedMessage {
   eventId: string
   itemKeys: string[]
   speaker: 'user' | 'agent'
+  pinnedBy: 'user' | 'agent'
   preview: string
   messageCreatedAt: string
   createdAt: string

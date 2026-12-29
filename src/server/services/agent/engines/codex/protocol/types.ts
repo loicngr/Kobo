@@ -82,8 +82,7 @@ export type InitializeResponse = {
 
 export type TextElement = { byteRange: { start: number; end: number }; placeholder: string | null }
 export type UserInput =
-  | { type: 'text'; text: string; text_elements: TextElement[] }
-  | { type: 'localImage'; path: string }
+  { type: 'text'; text: string; text_elements: TextElement[] } | { type: 'localImage'; path: string }
 
 // ---------------------------------------------------------------------------
 // Thread / ThreadStart
@@ -239,13 +238,7 @@ export type WebSearchItem = {
 
 /** Status of a single sub-agent tracked by `collabAgentToolCall.agentsStates`. */
 export type CollabAgentStatus =
-  | 'pendingInit'
-  | 'running'
-  | 'interrupted'
-  | 'completed'
-  | 'errored'
-  | 'shutdown'
-  | 'notFound'
+  'pendingInit' | 'running' | 'interrupted' | 'completed' | 'errored' | 'shutdown' | 'notFound'
 
 /** Tool variant invoked by the parent agent (verb of the collab call). */
 export type CollabAgentTool = 'spawnAgent' | 'sendInput' | 'resumeAgent' | 'wait' | 'closeAgent'
@@ -274,8 +267,7 @@ export type CollabAgentToolCallItem = {
 export type DynamicToolCallStatus = 'inProgress' | 'completed' | 'failed'
 
 export type DynamicToolCallOutputContentItem =
-  | { type: 'inputText'; text: string }
-  | { type: 'inputImage'; imageUrl: string }
+  { type: 'inputText'; text: string } | { type: 'inputImage'; imageUrl: string }
 
 export type DynamicToolCallItem = {
   id: string

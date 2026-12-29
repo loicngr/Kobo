@@ -68,6 +68,13 @@ describe('notification worker click', () => {
     await worker.fire({ workspaceId: 'a/b', sessionId: 's?' })
     expect(worker.openWindow).toHaveBeenCalledWith('https://kobo.test/#/workspace/a%2Fb?session=s%3F')
   })
+  it('opens the notes page, and no other page', async () => {
+    const worker = setup(false, false)
+    expect(worker.fire({ page: 'settings' })).toBeUndefined()
+    expect(worker.fire({ page: 'notes', workspaceId: 'w' })).toBeUndefined()
+    await worker.fire({ page: 'notes' })
+    expect(worker.openWindow).toHaveBeenCalledWith('https://kobo.test/#/notes')
+  })
   it('rejects malformed targets and opens a cold window for valid targets', async () => {
     const worker = setup(false, false)
     expect(worker.fire({ workspaceId: 'w', url: 'https://evil.test' })).toBeUndefined()

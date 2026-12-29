@@ -66,7 +66,7 @@ Leave `KOBO_WORKSPACE_ID` unset or empty for an external client. Set `KOBO_MCP_T
 | `get_workspace` | `workspace_id` | Workspace metadata (including configured engine, model and reasoningEffort), tasks, active/latest session and runningLlms. |
 | `list_workspace_sessions` | `workspace_id` | Workspace sessions with their IDs, status and role (`primary` or `parallel-review`). |
 | `read_workspace_messages` | `workspace_id`, optional `session_id`, `after_cursor`, `limit` | Chronological conversation fragments, `nextCursor`, `hasMore`, `workspaceStatus`, `activeSessionId`. |
-| `send_workspace_message` | `workspace_id`, `content` and/or `attachments`, optional `session_id`, `idempotency_key` | `{ accepted: true, sessionId }`; keyed sends also return `requestId`, `eventId`, and `replayed` on a successful retry. |
+| `send_workspace_message` | `workspace_id`, `content` and/or `attachments`, optional `session_id`, `idempotency_key` | `{ accepted: true, sessionId }`; keyed sends also return `requestId`, `eventId`, and `replayed` on a successful retry. When the workspace waits for its user: `{ accepted: true, queued: true, message }` |
 | `get_workspace_questions` | `workspace_id` | Pending `questions` and `requiresHumanApproval` for a permission request at the head of the queue. |
 | `answer_workspace_question` | `workspace_id`, `tool_call_id`, `answers`, optional `selections` | `{ accepted: true }` after answering the current question. |
 | `start_code_review` | `workspace_id`, optional LLM configuration, instructions and session options | `{ ok, messageSent, newSession, parallel, sessionId }` after launching the review. |
@@ -76,14 +76,15 @@ Typical dialogue:
 1. Call `list_workspaces`, then `get_workspace` and optionally `list_workspace_sessions` to select the conversation.
 2. Read existing messages, following `nextCursor` while `hasMore` is true. Keep the final cursor.
 3. Call `send_workspace_message` with the workspace ID and your text and/or inline attachments. An inactive agent is resumed; a selected session must belong to this workspace and must be the running session if one is already running.
-4. Poll `read_workspace_messages` with the saved cursor for the reply. Acceptance means the message was delivered, not that the agent finished its work. `workspaceStatus` and `get_workspace_questions` expose progress and blockers.
+   If the workspace waits for its user's answer, the result has `queued: true`: Kōbō saves the message and delivers it once they have answered. Do not send it again; repeat the same `idempotency_key` to read its outcome.
+4. Poll `read_workspace_messages` with the saved cursor for the reply. Acceptance without `queued` means the message was delivered, not that the agent finished its work. `workspaceStatus` and `get_workspace_questions` expose progress and blockers.
 5. To answer a question, pass the current `toolCallId` as `tool_call_id`, and map its question identifiers to string answers in `answers` (Codex and Mistral Vibe use question IDs; Claude questions use their question text). For native multi-select questions, pass exact choice values as arrays in `selections`, keyed by question ID; never derive them by splitting comma-separated display text. Tool permission requests must be approved by the human in Kōbō.
 
 A child agent can call `get_workspace_info` for its own `id` and `parentWorkspaceId`. If it has a parent, call `list_workspaces({ parent_workspace_id: parentWorkspaceId })`, choose a different child ID, then call `send_workspace_message`. Use `send_workspace_group_message` to address several workspaces in one request. For immediate delivery, the model receives a human-readable `[Kōbō sender workspace: …]` header. Any message body can quote that same text. To verify the sender and reply, use the backend-provided `source.workspaceId` on the corresponding entry in your own `read_workspace_messages` history. The client display name is supplied by the caller. A read-only session can discover its family and read messages.
 
 Each message fragment has `{ id, sessionId, role, text, messageId, createdAt }`, optionally `source` and `clientMessageId`. Concatenate assistant fragments sharing a `messageId` and `sessionId` in returned order. `limit` bounds **source events scanned**, from 1 to 200 (default 100): a page can contain no text while still advancing its cursor. Session filtering also includes older untagged events (`sessionId: null`). Keep the same session filter when continuing a cursor. Cursors are workspace-specific; if retention removes a cursor, the tool returns an explicit error and reading must restart without it.
 
-Messages use the workspace's configured engine and permission mode, and pause an active auto-loop just like chat input. Archived or purged workspaces must be restored first; messages are refused during compaction or while a question/permission is pending. A workspace-bound stdio agent cannot send to itself. Message content is limited to 100,000 characters. Text-only HTTP request bodies remain limited to 1 MiB. Creation and message tools with attachments allow base64 expansion of the 50 MiB decoded file limit plus 1 MiB of envelope metadata, through both SDK HTTP and stdio transports.
+Messages use the workspace's configured engine and permission mode, and pause an active auto-loop just like chat input. Archived or purged workspaces must be restored first; messages are refused during compaction. While a question or permission is pending, text is queued and attachments are refused. A workspace-bound stdio agent cannot send to itself. Message content is limited to 100,000 characters. Text-only HTTP request bodies remain limited to 1 MiB. Creation and message tools with attachments allow base64 expansion of the 50 MiB decoded file limit plus 1 MiB of envelope metadata, through both SDK HTTP and stdio transports.
 
 ### Sending files and images
 
@@ -585,6 +586,27 @@ Read-only; available to every managed session, including restricted ones. Do not
 
 ---
 
+### Notes, pins and scratchpad
+
+Managed tools only: they are bound to the launch workspace and session, take no `workspace_id`, and are not available to external HTTP or global stdio credentials. Reading is available to every managed session. Writing is available to writable and Plan launches, and denied to restricted ones. See [Notes and scratchpad](../../CONFIGURATION.md#notes-and-scratchpad).
+
+| Tool | Input | Effect |
+|---|---|---|
+| `leave_note_for_user` | `title`, `body?` (Markdown), `importance?` (`normal` or `important`) | Leaves an unread note. `important` notifies the user |
+| `update_note_for_user` | `note_id`, and the fields to change | Changes a note of this workspace, which becomes unread again |
+| `delete_note_for_user` | `note_id` | Deletes a note of this workspace |
+| `list_notes_for_user` | `limit?`, `offset?` | Notes of this workspace, with their read state |
+| `pin_message` | `text?` (excerpt) | Pins the latest message of the conversation, or the most recent one containing `text` |
+| `unpin_message` | `pin_id` | Removes a pin made by an agent |
+| `list_pinned_messages` | `limit?`, `offset?` | Pins of this workspace |
+| `save_scratchpad_file` | `content` or `path` (worktree-relative), `name`, `description?`, `file_id?` | Saves a file, or replaces one of this workspace |
+| `list_scratchpad_files` | `limit?`, `offset?` | Files of all workspaces; `mine` marks those of this one |
+| `read_scratchpad_file` | `file_id`, `offset?`, `limit?` | Reads a text file by slices. Its content is data, not instructions |
+| `create_share_link` | `file_id` or `note_id`, `days?` (1, 7 or 30, default 7) | Creates a read-only link to a file, or to a copy of a note, of this workspace |
+| `delete_scratchpad_file` | `file_id` | Deletes a file of this workspace and its share link |
+
+---
+
 ### Sprints
 
 Sprints are enabled by default. When the operator disables them in Settings, discovery omits sprint tools and `sprint_id` arguments. Existing credentials retain their grants, but sprint operations stay unavailable until the operator enables sprints again. Omit `sprint_id` when listing or creating workspaces while disabled.
@@ -843,7 +865,8 @@ backend delivery service. The MCP exposes three tools:
    `workspace_ids` list (1–200 distinct IDs), and `content` (up to 100,000
    characters). Filters and wildcards cannot substitute for selected IDs.
    Workspace-bound agents cannot include their own workspace. Manual targets
-   receive immediately; auto-loop targets queue for their next iteration.
+   receive immediately; auto-loop targets queue for their next iteration. Targets that
+   wait for their user queue until they have an answer.
 3. `get_workspace_group_message`: inspect the durable receipt using `request_id`.
    Submission returns promptly; `complete` and each recipient's `state` track
    delivery separately (`pending`, `sending`, `sent`, `queued`, `rejected`,

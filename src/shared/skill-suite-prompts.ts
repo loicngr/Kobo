@@ -14,13 +14,7 @@
  *    initialised to the AGNOSTIC defaults below.
  */
 export type SkillSuite =
-  | 'standard'
-  | 'superpowers'
-  | 'gstack'
-  | 'ecc'
-  | 'superpowers+gstack'
-  | 'superpowers+gstack+ecc'
-  | 'custom'
+  'standard' | 'superpowers' | 'gstack' | 'ecc' | 'superpowers+gstack' | 'superpowers+gstack+ecc' | 'custom'
 
 export function isValidSkillSuite(value: unknown): value is SkillSuite {
   return (

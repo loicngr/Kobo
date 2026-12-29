@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { isProgressBarTool } from '../../shared/progress-bar-tools.js'
 import { SLACK_TOOLS } from '../../shared/slack-tools.js'
 import { MANAGED_SPRINT_TOOLS } from '../../shared/sprint-tools.js'
+import { USER_CONTENT_TOOLS } from '../../shared/user-content-tools.js'
 import { WORKSPACE_CREATION_TOOLS } from '../../shared/workspace-creation-tools.js'
 import { EXTERNAL_MCP_TOOLS } from '../../shared/workspace-dialogue-tools.js'
 import { WORKSPACE_GROUP_MESSAGE_TOOLS } from '../../shared/workspace-group-message-tools.js'
@@ -46,11 +47,11 @@ const readTools = new Set([
   ...EXTERNAL_MCP_TOOLS.filter((t) => t.annotations?.readOnlyHint).map((t) => t.name),
   ...WORKSPACE_GROUP_MESSAGE_TOOLS.filter((t) => t.annotations?.readOnlyHint).map((t) => t.name),
   ...WORKSPACE_CREATION_TOOLS.filter((t) => t.annotations?.readOnlyHint).map((t) => t.name),
-  ...SLACK_TOOLS.filter((t) => t.annotations?.readOnlyHint).map((t) => t.name),
+  ...[...SLACK_TOOLS, ...USER_CONTENT_TOOLS].filter((t) => t.annotations?.readOnlyHint).map((t) => t.name),
 ])
-/** Slack tools that write: allowed in Plan (they answer the person in the linked channel), never when restricted. */
-const slackWriteTools: ReadonlySet<string> = new Set(
-  SLACK_TOOLS.filter((t) => !t.annotations?.readOnlyHint).map((t) => t.name),
+/** Writes addressed to the user (Slack, notes, pins, scratchpad): allowed in Plan, never when restricted. */
+const userFacingWriteTools: ReadonlySet<string> = new Set(
+  [...SLACK_TOOLS, ...USER_CONTENT_TOOLS].filter((t) => !t.annotations?.readOnlyHint).map((t) => t.name),
 )
 const writeTools = new Set([
   ...MANAGED_SPRINT_TOOLS.filter((t) => !t.annotations?.readOnlyHint).map((t) => t.name),
@@ -79,7 +80,7 @@ const writeTools = new Set([
   ...WORKSPACE_CREATION_TOOLS.map((t) => t.name),
   ...WORKSPACE_LIFECYCLE_TOOLS.map((t) => t.name),
   ...WORKSPACE_GROUP_MESSAGE_TOOLS.map((t) => t.name),
-  ...slackWriteTools,
+  ...userFacingWriteTools,
 ])
 const externalTools = new Set([
   ...EXTERNAL_MCP_TOOLS.map((t) => t.name),
@@ -141,7 +142,7 @@ export function authorizeInternalMcpTool(
     (name === 'submit_session_handoff' && capability.env.KOBO_HANDOFF_TOKEN && capability.env.KOBO_HANDOFF_ID)
   const progress = isProgressBarTool(name) && capability.env.KOBO_PROGRESS_SESSION_TOKEN
   // Plan may interact with the operator; review and handoff launches may not.
-  const operatorInteraction = slackWriteTools.has(name) || name === 'ask_user_question'
+  const operatorInteraction = userFacingWriteTools.has(name) || name === 'ask_user_question'
   if (!report && !progress && !readTools.has(name) && !writeTools.has(name))
     throw new Error(`Unknown or unavailable tool: ${name}`)
   if (

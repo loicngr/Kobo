@@ -8,6 +8,7 @@ vi.mock('../utils/sprint-navigation', () => ({
 import type { Router } from 'vue-router'
 import {
   installNotificationNavigation,
+  openNotificationTarget,
   validNotificationTarget,
   workspaceTargetUrl,
 } from '../utils/notification-navigation'
@@ -63,5 +64,17 @@ describe('notification target reception', () => {
     receive({ ...message, source: {} } as MessageEvent)
     expect(port.postMessage).toHaveBeenCalledTimes(2)
     vi.unstubAllGlobals()
+  })
+
+  it('opens the notes page for a notification about a note', async () => {
+    expect(validNotificationTarget({ page: 'notes' })).toBe(true)
+    expect(validNotificationTarget({ page: 'settings' })).toBe(false)
+    expect(validNotificationTarget({ page: 'notes', workspaceId: 'w' })).toBe(false)
+    expect(workspaceTargetUrl({ page: 'notes' })).toMatch(/#\/notes$/)
+    const push = vi.fn()
+    installNotificationNavigation({ isReady: () => Promise.resolve(), push } as unknown as Router)
+    openNotificationTarget({ page: 'notes' })
+    expect(push).toHaveBeenCalledWith({ name: 'notes' })
+    expect(navigateToWorkspaceTarget).not.toHaveBeenCalled()
   })
 })

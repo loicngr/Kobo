@@ -4,6 +4,7 @@ import { initAutoLoopSchema } from './auto-loop-schema.js'
 import { initBrowserSessionSchema } from './browser-session-schema.js'
 import { initMcpMessageSchema } from './mcp-message-schema.js'
 import { migrateMemorySchema } from './memory-schema.js'
+import { initMessageQueueSchema } from './message-queue-schema.js'
 import { migrateMistralMemoryEngine } from './mistral-memory-migration.js'
 import { migrateParallelReviews } from './parallel-review-schema.js'
 import { initPinnedMessageSchema } from './pinned-message-schema.js'
@@ -20,6 +21,7 @@ import {
   initSlackQuestionsSchema,
   initSlackSchema,
 } from './slack-schema.js'
+import { initUserContentSchema } from './user-content-schema.js'
 import { initWorkflowRunSchema } from './workflow-run-schema.js'
 import { initWorkspaceMessageBatchSchema } from './workspace-message-batch-schema.js'
 import { initWorkspaceNotificationPrefsSchema } from './workspace-notification-schema.js'
@@ -930,6 +932,8 @@ export const migrations: Migration[] = [
     },
   },
   { version: 73, name: 'workspace-ticket-block', migrate: initTicketBlockSchema },
+  { version: 74, name: 'user-notes-and-scratchpad', migrate: initUserContentSchema },
+  { version: 75, name: 'workspace-message-queue', migrate: initMessageQueueSchema },
 ]
 
 /** Current schema version — always equals the highest migration version. */

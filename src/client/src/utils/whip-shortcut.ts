@@ -12,8 +12,7 @@ export { DEFAULT_WHIP_SHORTCUT, isValidWhipShortcut, parseWhipShortcut }
 export type WhipShortcutPlatform = 'mac' | 'other'
 
 export type ShortcutCaptureResult =
-  | { status: 'accepted'; shortcut: string }
-  | { status: 'cancelled' | 'pending' | 'reserved' }
+  { status: 'accepted'; shortcut: string } | { status: 'cancelled' | 'pending' | 'reserved' }
 
 const MODIFIER_KEYS = new Set(['control', 'meta', 'alt', 'shift'])
 

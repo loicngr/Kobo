@@ -3018,6 +3018,7 @@ import { apiFetchResponse, apiFetchResponseForStatus, apiResponseError } from 's
 import { authenticateBrowser } from 'src/utils/auth-token'
 import { formFieldsEqual } from 'src/utils/form-fields-equal'
 import { captureFormSnapshot } from 'src/utils/form-snapshot'
+import { formatBytes } from 'src/utils/formatters'
 import { closeNetworkLogin } from 'src/utils/network-login-bus'
 import {
   DEFAULT_NOTIFICATION_SOUND,
@@ -3547,11 +3548,7 @@ const globalCustomAutoLoopGroomingIntro = ref('')
 const globalCustomQaPromptTemplate = ref('')
 const globalCustomBrainstormingInstruction = ref('')
 type CustomPromptField =
-  | 'reviewTemplate'
-  | 'autoLoopReviewGate'
-  | 'autoLoopGroomingIntro'
-  | 'qaPromptTemplate'
-  | 'brainstormingInstruction'
+  'reviewTemplate' | 'autoLoopReviewGate' | 'autoLoopGroomingIntro' | 'qaPromptTemplate' | 'brainstormingInstruction'
 
 interface ImportedSuitePrompts {
   reviewTemplate: string
@@ -4983,19 +4980,6 @@ async function cancelVoiceDownload(name: string) {
   } catch {
     $q.notify({ type: 'negative', message: t('voice.cancelFailed'), position: 'top' })
   }
-}
-
-function formatBytes(bytes: number | undefined | null): string {
-  if (bytes === undefined || bytes === null || !Number.isFinite(bytes) || bytes < 0) return '—'
-  if (bytes < 1024) return `${bytes} B`
-  const units = ['KB', 'MB', 'GB', 'TB']
-  let value = bytes / 1024
-  let i = 0
-  while (value >= 1024 && i < units.length - 1) {
-    value /= 1024
-    i++
-  }
-  return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${units[i]}`
 }
 
 // 800 ms was ~75 requests per minute for the whole duration of a model

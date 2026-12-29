@@ -50,7 +50,10 @@ forwards to that endpoint using `KOBO_MCP_TOKEN`; it does not read the database 
 Managed workspace stdio uses a per-launch `KOBO_MCP_SESSION_TOKEN` through the local
 `/api/internal-mcp` dispatcher. The backend owns authorization and database writes;
 Plan and read-only review launches cannot invoke mutating managed tools even if the
-provider approves a tool. Launch capabilities are revoked when stopping begins.
+provider approves a tool. Plan launches have three exceptions, none of which touches the
+repository or tasks: progress reports, notes/pins/scratchpad files, and posts in the linked Slack
+channel. Restricted launches (reviews, handoffs) do not get the last two. Launch capabilities are
+revoked when stopping begins.
 Operational progress and narrowly scoped review/handoff reports retain their own
 capabilities. The global `agentWorkspaceLifecycleEnabled` switch (off by default)
 additionally withholds workspace create, delete, archive, unarchive, purge,
@@ -209,6 +212,24 @@ Git forge actions use your authenticated CLI/configuration. The update checker
 contacts the npm registry. Local history is not a promise that agent execution is
 offline. Review exports and attachments before sharing them: conversation content
 and personal paths may be sensitive even when known credential fields are redacted.
+
+## Scratchpad share links
+
+A scratchpad share link gives read access to one file to anyone who has it, without
+operator authentication. It contains a random 256-bit token; Kōbō stores only its hash,
+so the Notes page cannot display it again. Each file has at most one active link, which you can
+limit in time and disable.
+
+Agents can also create a link, valid for 1, 7 or 30 days, to a file or note of their own
+workspace. That link stays readable in the conversation until it expires or you disable it.
+The Scratchpad page shows which files are shared. If the agent that saved the
+file replaces it, the link serves the new content.
+
+`/api/share/<token>` accepts only GET and HEAD, and stays unreachable from other devices
+while network access is disabled. Files are served in a sandbox without scripts; HTML and
+SVG are sent as plain text. The token is in the address, so a reverse proxy may write it to its
+access logs. Notes and scratchpad files are plaintext in KOBO_HOME, and every workspace's
+agent can read every scratchpad file: do not store secrets there.
 
 ## Slack integration
 

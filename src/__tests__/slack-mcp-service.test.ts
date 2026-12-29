@@ -48,7 +48,7 @@ describe('executeSlackTool', () => {
   it('posts through the workspace bound by the caller and returns the ts', async () => {
     post.mockResolvedValue({ ts: '1731.0001' })
     const result = await executeSlackTool('slack_post_message', { text: 'hi' }, 'ws')
-    expect(post).toHaveBeenCalledWith('ws', 'hi', undefined)
+    expect(post).toHaveBeenCalledWith('ws', 'hi', undefined, undefined, undefined)
     expect(result.isError).toBeFalsy()
     expect(text(result)).toContain('1731.0001')
   })
@@ -56,7 +56,7 @@ describe('executeSlackTool', () => {
   it('forwards thread_ts', async () => {
     post.mockResolvedValue({ ts: '2' })
     await executeSlackTool('slack_post_message', { text: 'hi', thread_ts: '1.1' }, 'ws')
-    expect(post).toHaveBeenCalledWith('ws', 'hi', '1.1')
+    expect(post).toHaveBeenCalledWith('ws', 'hi', '1.1', undefined, undefined)
   })
 
   it('refuses over-long and empty text without posting', async () => {
@@ -178,15 +178,27 @@ describe('executeSlackTool', () => {
     it('forwards trimmed buttons and the multiple flag', async () => {
       post.mockResolvedValue({ ts: '4' })
       await call({ buttons: [{ label: ' A ', style: 'primary' }, { label: 'B' }], thread_ts: '1.1' })
-      expect(post).toHaveBeenCalledWith('ws', 'pick', '1.1', {
-        buttons: [{ label: 'A', style: 'primary' }, { label: 'B' }],
-        multiple: false,
-      })
+      expect(post).toHaveBeenCalledWith(
+        'ws',
+        'pick',
+        '1.1',
+        {
+          buttons: [{ label: 'A', style: 'primary' }, { label: 'B' }],
+          multiple: false,
+        },
+        undefined,
+      )
       await call({ buttons: [{ label: 'A', style: 'danger' }], multiple: true })
-      expect(post).toHaveBeenLastCalledWith('ws', 'pick', undefined, {
-        buttons: [{ label: 'A', style: 'danger' }],
-        multiple: true,
-      })
+      expect(post).toHaveBeenLastCalledWith(
+        'ws',
+        'pick',
+        undefined,
+        {
+          buttons: [{ label: 'A', style: 'danger' }],
+          multiple: true,
+        },
+        undefined,
+      )
     })
 
     it.each([
@@ -311,7 +323,7 @@ describe('slack_post_message files', () => {
   it('forwards worktree paths and returns the upload count', async () => {
     post.mockResolvedValue({ ts: '2', files: 2 })
     const result = await executeSlackTool('slack_post_message', { text: 'hi', files: ['a.txt', 'b/c.png'] }, 'ws')
-    expect(post).toHaveBeenCalledWith('ws', 'hi', undefined, { files: ['a.txt', 'b/c.png'] })
+    expect(post).toHaveBeenCalledWith('ws', 'hi', undefined, { files: ['a.txt', 'b/c.png'] }, undefined)
     expect(JSON.parse(text(result))).toEqual({ ts: '2', files: 2 })
   })
 

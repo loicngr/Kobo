@@ -4,12 +4,7 @@ import type { SlackIgnoreReason, SlackInboundOutcome, SlackReceipt } from '../..
 import type { SlackQuestionMirror } from '../../../shared/slack-question-mirror'
 
 export type SlackErrorCode =
-  | 'invalid_auth'
-  | 'missing_scope'
-  | 'not_in_channel'
-  | 'rate_limited'
-  | 'network'
-  | 'unknown'
+  'invalid_auth' | 'missing_scope' | 'not_in_channel' | 'rate_limited' | 'network' | 'unknown'
 
 export interface SlackStatus {
   configured: boolean

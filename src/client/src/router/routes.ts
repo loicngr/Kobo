@@ -40,6 +40,16 @@ const routes: RouteRecordRaw[] = [
         component: () => import('../pages/SearchPage.vue'),
       },
       {
+        path: 'notes',
+        name: 'notes',
+        component: () => import('../pages/NotesPage.vue'),
+      },
+      {
+        path: 'scratchpad',
+        name: 'scratchpad',
+        component: () => import('../pages/NotesPage.vue'),
+      },
+      {
         path: 'health',
         name: 'health',
         component: () => import('../pages/HealthPage.vue'),

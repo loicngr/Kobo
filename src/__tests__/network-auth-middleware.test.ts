@@ -17,6 +17,8 @@ app.use('/api/*', networkAuthMiddleware)
 app.get('/api/ping', (c) => c.json({ ok: true }))
 app.post('/api/mcp', (c) => c.json({ ok: true }))
 app.get('/api/health', (c) => c.json({ status: 'ok' }))
+app.get('/api/share/:token', (c) => c.json({ ok: true }))
+app.post('/api/share/:token', (c) => c.json({ ok: true }))
 
 function setup(address: string | undefined, enabled: boolean, token: string, behindProxy = false) {
   vi.mocked(getConnInfo).mockReturnValue({ remote: { address } } as never)
@@ -39,6 +41,19 @@ describe('networkAuthMiddleware', () => {
   it('keeps external MCP disabled for remote clients when network access is disabled', async () => {
     setup('192.168.1.5', false, 'secret')
     expect((await app.request('/api/mcp', { method: 'POST' })).status).toBe(403)
+  })
+  it('serves share links without an operator token, only where Kōbō is reachable and only for reads', async () => {
+    const token = 'a'.repeat(43)
+    setup('192.168.1.5', true, 'secret')
+    expect((await app.request(`/api/share/${token}`)).status).toBe(200)
+    expect((await app.request(`/api/share/${token}`, { method: 'POST' })).status).toBe(401)
+    expect((await app.request(`/api/share/${token}/other`)).status).toBe(401)
+    setup('192.168.1.5', false, 'secret')
+    expect((await app.request(`/api/share/${token}`)).status).toBe(403)
+    setup('127.0.0.1', false, 'secret', true)
+    expect((await app.request(`/api/share/${token}`)).status).toBe(403)
+    setup('127.0.0.1', false, 'secret')
+    expect((await app.request(`/api/share/${token}`)).status).toBe(200)
   })
   it.each(['Authorization', 'X-Kobo-Token'])(
     'never elevates a provided MCP key through the loopback exemption (%s)',

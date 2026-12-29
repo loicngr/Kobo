@@ -66,7 +66,7 @@ export const WORKSPACE_DIALOGUE_TOOLS: Tool[] = [
   ),
   tool(
     'send_workspace_message',
-    'Send text and/or inline base64 files/images to an agent, resuming it if needed. Attachments use the same format as create_workspace (10 files, 50 MiB total). Returns acceptance, not the agent reply; read_workspace_messages retrieves replies. Uses the configured permission mode and pauses active auto-loop. Do not retry blindly after an ambiguous connection failure. Do not send to your own workspace.',
+    'Send text and/or inline base64 files/images to an agent, resuming it if needed. Attachments use the same format as create_workspace (10 files, 50 MiB total). Returns acceptance, not the agent reply; read_workspace_messages retrieves replies. queued: true means the workspace waits for its user: Kōbō keeps the message (text only) and delivers it once they have answered, so do not send it again; repeat the same idempotency_key to read the outcome. Uses the configured permission mode and pauses active auto-loop. Do not retry blindly after an ambiguous connection failure. Do not send to your own workspace.',
     {
       workspace_id: workspace,
       session_id: session,

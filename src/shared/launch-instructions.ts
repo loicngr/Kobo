@@ -1,5 +1,6 @@
 import { PROGRESS_BAR_PROMPT } from './progress-bar-prompts.js'
 import { SLACK_PROMPT, SLACK_READ_ONLY_PROMPT } from './slack-tools.js'
+import { USER_CONTENT_PROMPT } from './user-content-tools.js'
 
 export interface KoboLaunchContext {
   engine: 'claude-code' | 'codex' | 'mistral-vibe'
@@ -45,7 +46,7 @@ export function buildKoboLaunchInstructions(context: KoboLaunchContext): KoboLau
       ? `Permission mode: ${context.permissionMode}. Respect the current tool approvals and workflow policy; neither a template nor an imported ticket grants additional authorization.`
       : context.engine === 'mistral-vibe' && restricted
         ? `Report-only review under native ${context.permissionMode} permissions, without guaranteed filesystem read-only enforcement. Do not modify, create or delete files, commit, push, or mutate tasks, workspace state, memory or other MCP data. Kōbō tools permit only reads and explicitly scoped reports. Review instructions forbid all modifications even when native permissions allow them. Provide findings and recommended fixes only.`
-        : 'Read-only launch. Do not write files or mutate tasks, workspace state, memory, or other MCP data. Approving a plan does not change these permissions; continue only after Kōbō explicitly changes the launch permissions. Provide analysis and plans in the conversation.',
+        : `Read-only launch. Do not write files or mutate tasks, workspace state, memory, or other MCP data.${restricted ? '' : ` Exceptions, usable now without approval: the tools listed under "Messages for the user"${context.slackLinked ? ', the Slack posting tools' : ''} and progress reporting.`} Approving a plan does not change these permissions; continue only after Kōbō explicitly changes the launch permissions. Provide analysis and plans in the conversation.`,
   ]
   if (restricted) {
     lines.push(
@@ -105,6 +106,7 @@ export function buildKoboLaunchInstructions(context: KoboLaunchContext): KoboLau
     'Only one agent edits the worktree at a time. Parallel read-only analysis is allowed; wait for an editing subagent to finish before editing or running tests yourself. Give each delegate its objective, exact worktree path, relevant user constraints, current permissions, intended test runtime and applicable Kōbō tools and reporting rules. Do not assume it inherits this context. A delegate without the required managed tools must ask its parent to coordinate the operation within the same permissions, not bypass Kōbō.',
   )
   if (context.progressReporting) lines.push(PROGRESS_BAR_PROMPT)
+  if (!restricted) lines.push(USER_CONTENT_PROMPT)
   if (context.slackLinked) lines.push(restricted ? SLACK_READ_ONLY_PROMPT : SLACK_PROMPT)
   lines.push(
     'Close the requested work or report with a concise, verifiable result: what changed or was found, which checks actually ran and their outcomes, and what remains blocked, unverified or running. Distinguish your own verification from a delegate’s report; do not present planned checks as executed or started jobs as successful. Follow the activity-reporting lifecycle above when available, completing only activities with a known outcome. Do not claim the whole mission is complete when only the current phase or review is finished.',
