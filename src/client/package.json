@@ -51,9 +51,12 @@
     "vue-tsc": "^3.4.5"
   },
   "overrides": {
+    "css-select": "^7.0.0",
+    "css-what": "^8.1.0",
     "dompurify": "^3.5.2",
     "esbuild": "0.28.2",
     "glob": "^15.0.3",
+    "html-minifier-terser": "npm:html-minifier@5.6.5",
     "minimatch": "^11.0.12"
   },
   "allowScripts": {

@@ -247,6 +247,7 @@ vi.mock('../server/utils/git-ops.js', async (importOriginal) => ({
   // The HTTP handlers moved to the async variants: execFileSync on a request
   // path blocked the event loop for up to the 60 s git timeout.
   pushBranchAsync: vi.fn(),
+  getRemoteBranchShaAsync: vi.fn(async (): Promise<string | null> => 'abc'),
   pullBranchAsync: vi.fn(),
   fetchAllBranchesAsync: vi.fn(),
   rebaseBranchAsync: vi.fn(),
@@ -1012,6 +1013,47 @@ describe('POST /api/workspaces', () => {
     expect(res.status).not.toBe(400)
   })
 
+  it('gives the outcome of a creation to a browser whose request was cut', async () => {
+    vi.mocked(workspaceService.createWorkspace).mockReturnValue(fakeWorkspace)
+    vi.mocked(workspaceService.listTasks).mockReturnValue([])
+    vi.mocked(workspaceService.getWorkspaceWithTasks).mockReturnValue(fakeWorkspaceWithTasks)
+    let finish = () => {}
+    vi.mocked(worktreeService.createWorktreeUnlocked).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ worktreePath: '/tmp/worktree', base: 'origin', branchCreated: true })
+        }),
+    )
+    const outcome = (id: string) => app.request(`/api/workspaces/creations/${id}`)
+    const create = (body: object) =>
+      app.request('/api/workspaces', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'W', projectPath: '/tmp/p', sourceBranch: 'main', workingBranch: 'f/x', ...body }),
+      })
+    expect((await outcome('create-cut')).status).toBe(404)
+
+    const creating = create({ creationId: 'create-cut' })
+    await vi.waitFor(() => expect(worktreeService.createWorktreeUnlocked).toHaveBeenCalled())
+    const running = await outcome('create-cut')
+    expect(running.status).toBe(202)
+    expect(await running.json()).toMatchObject({ creationId: 'create-cut', step: 'create-worktree' })
+
+    finish()
+    const created = await creating
+    expect(created.status).toBe(201)
+    const replay = await outcome('create-cut')
+    expect(replay.status).toBe(201)
+    expect(await replay.json()).toEqual(await created.json())
+    expect(workspaceService.createWorkspace).toHaveBeenCalledTimes(1)
+
+    // A failure keeps its status, its reason and its step.
+    const refused = await create({ creationId: 'create-refused', engine: 'nope' })
+    const refusedAgain = await outcome('create-refused')
+    expect(refusedAgain.status).toBe(refused.status)
+    expect(await refusedAgain.json()).toEqual(await refused.json())
+  })
+
   it('emits one named progress beat per creation step on the creationId channel', async () => {
     vi.mocked(workspaceService.createWorkspace).mockReturnValue(fakeWorkspace)
     vi.mocked(worktreeService.createWorktreeUnlocked).mockResolvedValue({
@@ -1676,6 +1718,46 @@ describe('POST /api/workspaces', () => {
       }
     })
 
+    describe('source branch of the sub-workspaces', () => {
+      const sources = () =>
+        vi.mocked(workspaceService.createWorkspace).mock.calls.map(([data]) => [data.workingBranch, data.sourceBranch])
+      const bases = () => vi.mocked(worktreeService.createWorktreeUnlocked).mock.calls.map(([, , baseRef]) => baseRef)
+
+      it('is the one of the master by default', async () => {
+        expect((await post({ groupTickets, groupFromParentBranch: false })).status).toBe(201)
+        await vi.waitFor(() => expect(prompts()).toHaveLength(3))
+        expect(sources().map(([, source]) => source)).toEqual(['main', 'main', 'main'])
+        expect(bases()).toEqual(['origin/main', 'origin/main', 'origin/main'])
+        for (const prompt of prompts()) expect(prompt).not.toContain('branch of the master workspace')
+      })
+
+      it('is the local branch of the master on request, under its final name', async () => {
+        // Its current name: it can be created under another one, or renamed while the launch goes on.
+        const named = (workingBranch: string) => ({ ...fakeWorkspace, workingBranch })
+        vi.mocked(workspaceService.getWorkspace).mockImplementation(() =>
+          named(
+            vi.mocked(workspaceService.createWorkspace).mock.calls.length < 2 ? 'feature/my-group-a1b2' : 'feature/v2',
+          ),
+        )
+        expect((await post({ groupTickets, groupFromParentBranch: true })).status).toBe(201)
+        await vi.waitFor(() => expect(prompts()).toHaveLength(3))
+        expect(sources()).toEqual([
+          ['feature/my-group', 'main'],
+          ['feature/TK-1--first', 'feature/my-group-a1b2'],
+          ['feature/TK-2--second', 'feature/v2'],
+        ])
+        // Not pushed yet: nothing to fetch, the sub-workspaces start from the branch in this repository.
+        expect(bases()).toEqual(['origin/main', 'feature/my-group-a1b2', 'feature/v2'])
+        expect(gitOps.fetchSourceBranchOrThrowAsync).toHaveBeenCalledTimes(1)
+        const [master, first, second] = prompts()
+        expect(second).toContain('target the source branch feature/v2')
+        expect(second).not.toContain('a1b2')
+        expect(master).toContain('push it before they open their pull requests')
+        expect(first).toContain('target the source branch feature/my-group-a1b2')
+        expect(first).toContain('Your source branch is the branch of the master workspace')
+      })
+    })
+
     it('asks every agent to stop after its initial prompt when work must not start', async () => {
       expect((await post({ groupTickets, startWorking: false })).status).toBe(201)
       await vi.waitFor(() => expect(agentManager.startAgent).toHaveBeenCalledTimes(3))
@@ -1691,6 +1773,8 @@ describe('POST /api/workspaces', () => {
       [{ startWorking: 'no' }],
       [{ groupTickets, groupInstructions: 12 }],
       [{ groupInstructions: 'Without a group' }],
+      [{ groupTickets, groupFromParentBranch: 'yes' }],
+      [{ groupFromParentBranch: true }],
     ])('rejects an invalid launch before creating anything: %j', async (body) => {
       expect((await post(body)).status).toBe(400)
       expect(workspaceService.createWorkspace).not.toHaveBeenCalled()
@@ -5063,6 +5147,25 @@ describe('POST /api/workspaces/:id/open-pr', () => {
     expect(data.error).toContain('auth required')
   })
 
+  it('names the target branch when the pull request fails because origin does not have it', async () => {
+    createPrMock.mockRejectedValue(new Error('Base ref must be a branch'))
+    vi.mocked(gitOps.getRemoteBranchShaAsync).mockResolvedValueOnce(null)
+    const missing = await app.request('/api/workspaces/ws-1/open-pr', { method: 'POST' })
+    expect(missing.status).toBe(409)
+    expect(await missing.json()).toEqual({
+      error: 'Failed to open PR: Base ref must be a branch',
+      code: 'base_not_pushed',
+    })
+
+    // Present, or origin did not answer: the error of the forge says more.
+    vi.mocked(gitOps.getRemoteBranchShaAsync).mockResolvedValueOnce('abc').mockRejectedValueOnce(new Error('offline'))
+    for (const _ of [1, 2]) {
+      const other = await app.request('/api/workspaces/ws-1/open-pr', { method: 'POST' })
+      expect(other.status).toBe(500)
+      expect((await other.json()).error).toContain('Base ref must be a branch')
+    }
+  })
+
   it('returns 409 forge_unsupported when canCreatePr is false', async () => {
     vi.mocked(getForgeProvider).mockReturnValueOnce({
       id: 'github',
@@ -8405,6 +8508,19 @@ describe('POST /api/workspaces/:id/change-source-branch', () => {
     expect(res.status).toBe(400)
     expect(((await res.json()) as { error: string }).error).toContain('Invalid source branch name')
     expect(changeSourceBranchMock).not.toHaveBeenCalled()
+  })
+
+  it('change-source-branch answers 400 when the current source branch is not on origin', async () => {
+    const message =
+      "The current source branch 'feature/epic' is not on origin, so the commits to keep cannot be determined."
+    changeSourceBranchMock.mockRejectedValueOnce(new Error(message))
+    const res = await app.request('/api/workspaces/ws-1/change-source-branch', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ newBase: 'develop' }),
+    })
+    expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({ error: message })
   })
 
   it('change-source-branch maps too-many to a 409', async () => {

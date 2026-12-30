@@ -634,6 +634,22 @@ describe('POST /api/workspaces/:id/start-review', () => {
     )
   })
 
+  it('reviews against the local source branch when origin does not have it', async () => {
+    execFilePromiseMock.mockImplementation(async (cmd: string, args: string[]) => {
+      if (cmd === 'git' && args[0] === 'rev-parse') {
+        if (args[1] === 'refs/heads/main') return { stdout: 'local5678\n', stderr: '' }
+        throw new Error("fatal: ambiguous argument 'origin/main': unknown revision")
+      }
+      return { stdout: '', stderr: '' }
+    })
+    const res = await app.request('/api/workspaces/ws-1/start-review', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    })
+    expect(res.status).toBe(200)
+  })
+
   it('returns 500 with explicit message when git rev-parse fails', async () => {
     execFilePromiseMock.mockImplementation(async (cmd: string, args: string[]) => {
       if (cmd === 'git' && args[0] === 'fetch') {

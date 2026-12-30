@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const state = vi.hoisted(() => ({
   prs: {} as Record<string, Record<string, unknown>>,
@@ -245,6 +245,35 @@ it('does not start on outdated code: it says why once, then retries', async () =
   g(project, 'remote', 'set-url', 'origin', join(root, 'origin.git'))
   await settle()
   expect(startAgent).toHaveBeenCalledTimes(1)
+})
+
+describe('when the source branch was rewritten after the ticket was created', () => {
+  const rewriteOnOrigin = () => {
+    g(project, 'commit', '-q', '--amend', '-m', 'base, rewritten')
+    commit(project, 'from-blocker')
+    g(project, 'push', '-qf', 'origin', 'main')
+    pr('feature/1', 'MERGED')
+  }
+
+  it('starts again from it, because nobody committed on the waiting branch', async () => {
+    writeFileSync(join(root, 'w2', 'untracked'), 'kept')
+    rewriteOnOrigin()
+    await settle()
+    expect(startAgent).toHaveBeenCalledTimes(1)
+    expect(g(join(root, 'w2'), 'rev-parse', 'HEAD')).toBe(g(project, 'rev-parse', 'main'))
+    expect(g(join(root, 'w2'), 'branch', '--show-current')).toBe('feature/2')
+    expect(existsSync(join(root, 'w2', 'untracked'))).toBe(true)
+  })
+
+  it('leaves a branch that has commits of its own alone, and says so', async () => {
+    commit(join(root, 'w2'), 'by-hand')
+    const head = g(join(root, 'w2'), 'rev-parse', 'HEAD')
+    rewriteOnOrigin()
+    await settle()
+    expect(startAgent).not.toHaveBeenCalled()
+    expect(g(join(root, 'w2'), 'rev-parse', 'HEAD')).toBe(head)
+    expect(outputs().some(([id, text]) => id === waiting && text?.includes('could not be updated'))).toBe(true)
+  })
 })
 
 it('starts at once when the user asks, even without the merge or the network', async () => {

@@ -1112,6 +1112,10 @@ export default {
     'Por ejemplo: abre una PR en borrador, escribe pruebas, no toques la base de datos...',
   'ticketGroup.instructionsHint':
     'Se envían a cada subworkspace, además de su ticket y de la descripción de la misión de arriba.',
+  'ticketGroup.fromParentBranch': 'Los subworkspaces parten de la rama del workspace maestro',
+  'ticketGroup.fromParentBranchHint':
+    'Sus PR apuntan a esa rama y el grupo se fusiona después con la PR del maestro. La rama del maestro debe estar en el remoto antes de la primera PR.',
+  'ticketGroup.fromSourceBranchHint': 'Parten de {branch}, como el maestro, y sus PR apuntan a esa rama.',
   'ticketGroup.startWorking': 'Los agentes empiezan a trabajar tras la creación',
   'ticketGroup.startWorkingHint':
     'El maestro inicia su misión de inmediato. Cada subworkspace empieza en cuanto queda una plaza de agente libre («Agentes automáticos simultáneos» en los ajustes).',
@@ -1192,6 +1196,8 @@ export default {
   'createPage.progress.rollback': 'Deshaciendo la creación fallida…',
   'createPage.progress.done': 'Listo',
   'createPage.progress.step': 'Paso {index} de {total}',
+  'createPage.connectionLost':
+    'Se perdió la conexión con Kōbō durante la creación y se desconoce el resultado. Revisa la lista de workspaces antes de volver a intentarlo, para evitar un duplicado.',
   'createPage.errorAtStep': 'La creación falló en el paso «{step}»: {message}',
   'createPage.override.title': 'Dos de tus opciones fueron sustituidas',
   'createPage.override.setup-script-forced':
@@ -2080,6 +2086,7 @@ export default {
   'git.openEditorFailed': 'No se pudo abrir el editor',
   'git.branchPushed': 'Rama enviada',
   'git.pushFirst': 'La rama no está en el remoto. Haz Push primero.',
+  'git.pushBaseFirst': 'La rama de destino {branch} no está en el remoto. Haz Push primero desde su workspace.',
   'git.unpushedCommits': 'Los commits locales no están enviados. Haz Push primero.',
   'git.from': 'desde',
   'git.aheadBehindTooltip': '{ahead} commits por delante, {behind} por detrás de {source}',

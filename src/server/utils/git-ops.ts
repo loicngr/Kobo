@@ -430,7 +430,7 @@ export function rebaseBranch(repoPath: string, baseBranch: string, opts?: { auto
   try {
     const args = ['rebase']
     if (opts?.autostash) args.push('--autostash')
-    args.push(`origin/${baseBranch}`)
+    args.push(resolveBase(repoPath, baseBranch))
     git(repoPath, args)
   } catch (err) {
     const conflicted = getConflictedFiles(repoPath)
@@ -460,7 +460,7 @@ export function mergeBranch(repoPath: string, baseBranch: string, opts?: { autos
   try {
     const args = ['merge', '--no-ff', '--no-edit']
     if (opts?.autostash) args.push('--autostash')
-    args.push(`origin/${baseBranch}`)
+    args.push(resolveBase(repoPath, baseBranch))
     git(repoPath, args)
   } catch (err) {
     const conflicted = getConflictedFiles(repoPath)
@@ -472,7 +472,7 @@ export function mergeBranch(repoPath: string, baseBranch: string, opts?: { autos
       throw new DirtyWorktreeError('merge', status)
     }
     const message = err instanceof Error ? err.message : String(err)
-    throw new Error(`Merge of 'origin/${baseBranch}' failed: ${message}`)
+    throw new Error(`Merge of '${baseBranch}' failed: ${message}`)
   }
 }
 
@@ -569,7 +569,7 @@ export async function rebaseBranchAsync(
   try {
     const args = ['rebase']
     if (opts?.autostash) args.push('--autostash')
-    args.push(`origin/${baseBranch}`)
+    args.push(await resolveBaseAsync(repoPath, baseBranch))
     await gitNetworkAsync(repoPath, args)
   } catch (err) {
     const conflicted = getConflictedFiles(repoPath)
@@ -599,7 +599,7 @@ export async function mergeBranchAsync(
   try {
     const args = ['merge', '--no-ff', '--no-edit']
     if (opts?.autostash) args.push('--autostash')
-    args.push(`origin/${baseBranch}`)
+    args.push(await resolveBaseAsync(repoPath, baseBranch))
     await gitNetworkAsync(repoPath, args)
   } catch (err) {
     const conflicted = getConflictedFiles(repoPath)
@@ -611,7 +611,7 @@ export async function mergeBranchAsync(
       throw new DirtyWorktreeError('merge', status)
     }
     const message = err instanceof Error ? err.message : String(err)
-    throw new Error(`Merge of 'origin/${baseBranch}' failed: ${message}`)
+    throw new Error(`Merge of '${baseBranch}' failed: ${message}`)
   }
 }
 
@@ -1993,10 +1993,19 @@ export async function fetchSourceBranchOrThrowAsync(
   }
 }
 
-/** Bring a branch without commits of its own to the current source branch; throws rather than merge or rewrite. */
+/** Bring a branch without commits of its own to the current source branch; throws rather than merge or lose a commit. */
 export async function fastForwardToSourceAsync(worktreePath: string, sourceBranch: string): Promise<void> {
   await fetchSourceBranchOrThrowAsync(worktreePath, sourceBranch)
-  await gitAsync(worktreePath, ['merge', '--ff-only', 'FETCH_HEAD'], 60_000)
+  try {
+    await gitAsync(worktreePath, ['merge', '--ff-only', 'FETCH_HEAD'], 60_000)
+  } catch (err) {
+    // The source was rewritten meanwhile. A branch that never moved since its creation holds nobody's work.
+    const branch = await getCheckedOutBranchAsync(worktreePath)
+    const moves = branch ? await gitAsync(worktreePath, ['reflog', 'show', '--format=%H', `refs/heads/${branch}`]) : ''
+    if (new Set(moves.split('\n').filter(Boolean)).size !== 1) throw err
+    // Unlike --hard, refuses to overwrite uncommitted or untracked files.
+    await gitAsync(worktreePath, ['reset', '--keep', 'FETCH_HEAD'], 60_000)
+  }
 }
 
 const missingSourceBranches = new Map<string, number>()

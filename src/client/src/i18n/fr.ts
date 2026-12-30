@@ -1119,6 +1119,10 @@ export default {
     'Par exemple : ouvre une PR en brouillon, écris les tests, ne touche pas à la base...',
   'ticketGroup.instructionsHint':
     'Envoyées à chaque sous-workspace, en plus de son ticket et de la description de la mission ci-dessus.',
+  'ticketGroup.fromParentBranch': 'Les sous-workspaces partent de la branche du workspace maître',
+  'ticketGroup.fromParentBranchHint':
+    'Leurs PR visent cette branche, puis le groupe est mergé avec la PR du maître. La branche du maître doit être poussée avant la première PR.',
+  'ticketGroup.fromSourceBranchHint': 'Ils partent de {branch}, comme le maître, et leurs PR visent cette branche.',
   'ticketGroup.startWorking': 'Les agents commencent à travailler dès la création',
   'ticketGroup.startWorkingHint':
     "Le maître démarre sa mission immédiatement. Chaque sous-workspace démarre dès qu'une place d'agent se libère (« Agents automatiques simultanés » dans les paramètres).",
@@ -1199,6 +1203,8 @@ export default {
   'createPage.progress.rollback': 'Annulation de la création échouée…',
   'createPage.progress.done': 'Terminé',
   'createPage.progress.step': 'Étape {index} sur {total}',
+  'createPage.connectionLost':
+    'La connexion à Kōbō a été perdue pendant la création, et son résultat est inconnu. Vérifiez la liste des workspaces avant de réessayer, pour éviter un doublon.',
   'createPage.errorAtStep': 'La création a échoué à l’étape « {step} » : {message}',
   'createPage.override.title': 'Deux de vos choix ont été remplacés',
   'createPage.override.setup-script-forced':
@@ -2090,6 +2096,8 @@ export default {
   'git.openEditorFailed': "Impossible d'ouvrir l'éditeur",
   'git.branchPushed': 'Branche pushée',
   'git.pushFirst': "La branche n'est pas sur le dépôt distant. Cliquez d'abord sur Push.",
+  'git.pushBaseFirst':
+    "La branche cible {branch} n'est pas sur le dépôt distant. Poussez-la d'abord depuis son workspace.",
   'git.unpushedCommits': "Les commits locaux ne sont pas pushés. Cliquez d'abord sur Push.",
   'git.from': 'depuis',
   'git.aheadBehindTooltip': '{ahead} commits en avance, {behind} en retard sur {source}',

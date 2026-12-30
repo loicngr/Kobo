@@ -81,6 +81,8 @@ export function buildGroupMasterContext(
   group: NotionPageContent,
   groupUrl: string,
   tickets: GroupTicketInput[],
+  /** Set when the sub-workspaces start from the master's own branch. */
+  base?: { branch: string; target: string },
 ): string {
   return `## Ticket group: you are the master workspace
 
@@ -93,7 +95,12 @@ ${groupHeader(group, groupUrl, tickets)}${groupOrder(tickets)}
 - Kōbō creates the sub-workspaces in the background, one after another. Find them with \`list_workspaces\`, passing your own workspace ID (from \`get_workspace_info\`) as \`parent_workspace_id\`. Creation can take a while: do not conclude too early that one is missing. Creation errors are shown to the user, not to you: if a ticket still has no sub-workspace once the others are at work, ask the user. Do not create it yourself.
 - Work out the order and dependencies between tickets, settle shared decisions, and give each sub-workspace what it needs with \`send_workspace_message\` when the session permits it.
 - Follow their progress with \`read_workspace_messages\`, check that their results fit together, and report progress, blockers and conflicts to the user. Do not poll repeatedly: only a limited number of agents run at once and yours takes one of the places, so end your turn instead of waiting for them. A sub-workspace whose agent has not started yet refuses messages; send them later.
-- Do not implement the tickets in this worktree. Where a later section asks for a plan or an implementation, it means planning and carrying out this coordination.`
+- Do not implement the tickets in this worktree. Where a later section asks for a plan or an implementation, it means planning and carrying out this coordination.${
+    base
+      ? `
+- The sub-workspaces start from your branch \`${base.branch}\`, and their pull requests target it. Origin does not have it until someone pushes it: push it before they open their pull requests if your permissions and Git instructions allow it, otherwise ask the user to. Pull it after each merge. The work of the group then reaches \`${base.target}\` through the pull request of your branch.`
+      : ''
+  }`
 }
 
 export function buildGroupTicketContext(
@@ -102,6 +109,7 @@ export function buildGroupTicketContext(
   tickets: GroupTicketInput[],
   ticket: GroupTicketInput,
   master: Pick<Workspace, 'id' | 'name'>,
+  fromMasterBranch = false,
 ): string {
   return `## Ticket group: you are a sub-workspace
 
@@ -117,7 +125,12 @@ ${groupHeader(group, groupUrl, tickets, ticket.url)}${
 
 - Handle only your own ticket. The other tickets have their own sub-workspace.
 - Follow the coordination instructions of the master workspace, within your current permissions and the user's instructions.
-- When the session permits it, tell the master with \`send_workspace_message\` when you are blocked, when you depend on another ticket, when a decision affects the group, and when your ticket is finished.`
+- When the session permits it, tell the master with \`send_workspace_message\` when you are blocked, when you depend on another ticket, when a decision affects the group, and when your ticket is finished.${
+    fromMasterBranch
+      ? `
+- Your source branch is the branch of the master workspace. Your pull request targets it. While origin does not have it, compare your work with the local branch, and ask the master to push it before you open the pull request: do not push it yourself or target another branch.`
+      : ''
+  }`
 }
 
 /** Ends the group context of the sub-workspaces, and of the master so it coordinates with them in mind. */

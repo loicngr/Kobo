@@ -183,7 +183,10 @@ const app = new Hono<{
     groupContext?: string
     /** In-process ticket group launches only: tickets to wait for before the first launch. */
     groupBlockers?: TicketRef[]
+    /** In-process ticket group launches only: start from the parent's branch, whatever `sourceBranch` says. */
+    groupFromParentBranch?: boolean
   }
+  Variables: { creationId?: string }
 }>()
 
 app.post('/family-preview', async (c) => {
@@ -335,6 +338,16 @@ export const CREATE_WORKSPACE_STEPS = [
 export type CreateWorkspaceStep = (typeof CREATE_WORKSPACE_STEPS)[number]
 
 /**
+ * Creations in progress, then their response for a while: the request stays open during the whole
+ * setup script, and a browser that lost it meanwhile asks for the outcome here.
+ */
+const recentCreations = new Map<
+  string,
+  { progress: object } | { response: { status: number; headers: [string, string][]; body: string } }
+>()
+const CREATION_OUTCOME_TTL_MS = 10 * 60_000
+
+/**
  * Emit one creation-progress beat.
  *
  * The channel is the client-supplied `creationId`, NOT a workspace id: while
@@ -347,13 +360,15 @@ export type CreateWorkspaceStep = (typeof CREATE_WORKSPACE_STEPS)[number]
  */
 function emitCreateProgress(creationId: string | undefined, step: CreateWorkspaceStep): void {
   if (!creationId) return
+  const progress = {
+    creationId,
+    step,
+    index: CREATE_WORKSPACE_STEPS.indexOf(step),
+    total: CREATE_WORKSPACE_STEPS.length,
+  }
+  recentCreations.set(creationId, { progress })
   try {
-    wsService.emitEphemeral(creationId, 'workspace:create-progress', {
-      creationId,
-      step,
-      index: CREATE_WORKSPACE_STEPS.indexOf(step),
-      total: CREATE_WORKSPACE_STEPS.length,
-    })
+    wsService.emitEphemeral(creationId, 'workspace:create-progress', progress)
   } catch (err) {
     // Best-effort: a broken progress beat must never fail workspace creation.
     console.error(`[workspaces] emitCreateProgress failed for step '${step}':`, err)
@@ -732,6 +747,8 @@ interface CreateWorkspaceBody {
   groupTickets?: GroupTicketInput[]
   /** The user's instructions for every sub-workspace of the group, on top of the shared description. */
   groupInstructions?: string
+  /** Ticket group: the sub-workspaces start from the master's branch instead of `sourceBranch`. */
+  groupFromParentBranch?: boolean
   /** Explicit false: the agent reads its initial prompt, then stops and waits. */
   startWorking?: boolean
 }
@@ -739,6 +756,25 @@ interface CreateWorkspaceBody {
 const creationBodyLimit = bodyLimit({
   maxSize: MAX_ATTACHMENT_REQUEST_BYTES,
   onError: (c) => c.json({ error: 'Workspace creation request is too large', step: 'validate' }, 413),
+})
+
+// Before the `/:id` routes, which would read "creations" as a workspace id.
+app.get('/creations/:creationId', (c) => {
+  const creation = recentCreations.get(c.req.param('creationId'))
+  if (!creation) return c.json({ error: 'Unknown creation' }, 404)
+  if ('progress' in creation) return c.json(creation.progress, 202)
+  const { body, ...init } = creation.response
+  return new Response(body, init)
+})
+
+app.post('/', async (c, next) => {
+  await next()
+  const creationId = c.get('creationId')
+  if (!creationId) return
+  recentCreations.set(creationId, {
+    response: { status: c.res.status, headers: [...c.res.headers], body: await c.res.clone().text() },
+  })
+  setTimeout(() => recentCreations.delete(creationId), CREATION_OUTCOME_TTL_MS).unref()
 })
 
 app.post('/', workspaceCreationMaintenance, migrationGuard, creationBodyLimit, async (c) => {
@@ -773,12 +809,18 @@ app.post('/', workspaceCreationMaintenance, migrationGuard, creationBodyLimit, a
       return c.json({ error: 'Auto-loop cannot be combined with agents that wait before working' }, 400)
     if (body.groupInstructions !== undefined && (typeof body.groupInstructions !== 'string' || !body.groupTickets))
       return c.json({ error: 'groupInstructions must be a text sent with groupTickets' }, 400)
+    if (
+      body.groupFromParentBranch !== undefined &&
+      (typeof body.groupFromParentBranch !== 'boolean' || !body.groupTickets)
+    )
+      return c.json({ error: 'groupFromParentBranch must be a boolean sent with groupTickets' }, 400)
     const groupInstructions = groupInstructionsSection(body.groupInstructions)
     let groupTickets: GroupTicketInput[] | null = null
     // What each sub-workspace inherits, captured before this handler adapts the body to the master.
     const {
       groupTickets: _tickets,
       groupInstructions: _instructions,
+      groupFromParentBranch = false,
       creationId: _creationId,
       name: _name,
       ...groupTicketBase
@@ -841,6 +883,7 @@ app.post('/', workspaceCreationMaintenance, migrationGuard, creationBodyLimit, a
     }
 
     creationId = typeof body.creationId === 'string' && body.creationId.length > 0 ? body.creationId : undefined
+    c.set('creationId', creationId)
     currentStep = 'validate'
     emitCreateProgress(creationId, currentStep)
 
@@ -969,7 +1012,8 @@ app.post('/', workspaceCreationMaintenance, migrationGuard, creationBodyLimit, a
     let baseRef = `origin/${body.sourceBranch}`
     let usedLocalFallback = false
     try {
-      await gitOps.fetchSourceBranchOrThrowAsync(body.projectPath, body.sourceBranch)
+      // Otherwise the local branch of the parent replaces it below: origin usually does not have it yet.
+      if (!c.env?.groupFromParentBranch) await gitOps.fetchSourceBranchOrThrowAsync(body.projectPath, body.sourceBranch)
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       if (isReuseRequest) {
@@ -1288,6 +1332,8 @@ app.post('/', workspaceCreationMaintenance, migrationGuard, creationBodyLimit, a
           emitCreateFailed(creationId, 'create-record', message)
           return c.json({ error: message, step: 'create-record' }, 409)
         }
+        // Read under the repository lock: it may have been renamed since the launch began.
+        if (c.env?.groupFromParentBranch) baseRef = body.sourceBranch = parent.workingBranch
       }
       let workspace = workspaceService.createWorkspace({
         parentWorkspaceId,
@@ -1735,7 +1781,12 @@ app.post('/', workspaceCreationMaintenance, migrationGuard, creationBodyLimit, a
         brainstormPrompt += `\nUse get_workspace_info to identify the parent of this workspace. Pass its parentWorkspaceId to list_workspaces as parent_workspace_id to find siblings. When coordination is needed and the session permits it, use send_workspace_message with the recipient's workspace ID.\n`
       const groupContext =
         groupTickets && notionContent && body.notionUrl
-          ? buildGroupMasterContext(notionContent, body.notionUrl, groupTickets) + groupInstructions
+          ? buildGroupMasterContext(
+              notionContent,
+              body.notionUrl,
+              groupTickets,
+              groupFromParentBranch ? { branch: workspace.workingBranch, target: body.sourceBranch } : undefined,
+            ) + groupInstructions
           : c.env?.groupContext
       if (groupContext) brainstormPrompt += `\n${groupContext}\n`
 
@@ -2026,8 +2077,11 @@ Once the brainstorming + planning steps above are complete and you have a saved 
             },
             {
               managedWorkspaceId: workspace.id,
-              groupContext: buildGroupTicketContext(group, groupUrl, tickets, ticket, workspace) + groupInstructions,
+              groupContext:
+                buildGroupTicketContext(group, groupUrl, tickets, ticket, workspace, groupFromParentBranch) +
+                groupInstructions,
               groupBlockers: ticket.blockedBy,
+              groupFromParentBranch,
             },
           ),
       })
@@ -5633,7 +5687,7 @@ app.post('/:id/change-source-branch', async (c) => {
     if (/agent is running/i.test(message)) {
       return c.json({ error: message, code: 'agent_running' }, 409)
     }
-    if (/does not exist|already '|is required/i.test(message)) {
+    if (/does not exist|is not on origin|already '|is required/i.test(message)) {
       return c.json({ error: message }, 400)
     }
     // A custom script (or the built-in reconstruct) may have left a partial
@@ -5813,7 +5867,10 @@ app.post('/:id/open-pr', async (c) => {
       }
       const message = err instanceof Error ? err.message : String(err)
       const stderr = (err as { stderr?: string | Buffer }).stderr?.toString() ?? ''
-      return c.json({ error: `Failed to open PR: ${message} ${stderr}`.trim() }, 500)
+      const error = `Failed to open PR: ${message} ${stderr}`.trim()
+      // A likely cause, never the only one: the target may live elsewhere, for example upstream of a fork.
+      const base = await gitOps.getRemoteBranchShaAsync(worktreePath, workspace.sourceBranch).catch(() => undefined)
+      return base === null ? c.json({ error, code: 'base_not_pushed' }, 409) : c.json({ error }, 500)
     }
 
     // ── From here on, PR exists. No more 5xx responses. ──

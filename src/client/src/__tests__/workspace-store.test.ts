@@ -1,4 +1,5 @@
 import { createPinia, setActivePinia } from 'pinia'
+import { CreationConnectionLostError } from 'src/utils/creation-outcome'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { computed, nextTick, ref, watch } from 'vue'
 import type { WorkspaceNotificationPrefs } from '../../../shared/workspace-notifications'
@@ -231,6 +232,83 @@ describe('workspace store', () => {
       expect(init.body.getAll('attachments').map((file: File) => file.name)).toEqual(['screen.png', 'brief.md'])
     }
     expect(files).toEqual([file, document])
+  })
+
+  describe('when the connection drops during a creation', () => {
+    const input = {
+      name: 'Long',
+      projectPath: '/repo',
+      sourceBranch: 'main',
+      workingBranch: 'feature/long',
+      creationId: 'create-1',
+    }
+    const cut = () => Promise.reject(new TypeError('Failed to fetch'))
+    const answers = (...replies: Array<() => Response | Promise<Response>>) => {
+      const fetchMock = vi.fn((_url: string, _init?: RequestInit) => {
+        const reply = replies.length > 1 ? replies.shift() : replies[0]
+        return Promise.resolve().then(reply)
+      })
+      vi.stubGlobal('fetch', fetchMock)
+      return fetchMock
+    }
+    const running = () =>
+      Response.json({ creationId: 'create-1', step: 'setup-script', index: 12, total: 16 }, { status: 202 })
+    const unknown = () => Response.json({ error: 'Unknown creation' }, { status: 404 })
+    beforeEach(() => void vi.useFakeTimers())
+    afterEach(() => void vi.useRealTimers())
+    const settle = async <T>(work: Promise<T>) => {
+      const result = work.then(
+        (value) => ({ value }),
+        (error: unknown) => ({ error }),
+      )
+      await vi.advanceTimersByTimeAsync(180_000)
+      return result
+    }
+
+    it.each([
+      ['a cut request', cut],
+      ['a gateway timeout', () => new Response('<html>', { status: 504 })],
+    ])('waits for the outcome after %s, and never creates twice', async (_name, first) => {
+      const store = useWorkspaceStore()
+      const fetchMock = answers(first, cut, running, () =>
+        Response.json(makeWorkspace({ id: 'made' }), { status: 201 }),
+      )
+      const progress: string[] = []
+      watch(
+        () => store.creationProgress?.step,
+        (step) => step && progress.push(step),
+        { flush: 'sync' },
+      )
+      expect(await settle(store.createWorkspace(input))).toMatchObject({ value: { id: 'made' } })
+      expect(progress).toEqual(['setup-script'])
+      expect(store.workspaces.map((workspace) => workspace.id)).toEqual(['made'])
+      expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1)
+      expect(fetchMock).toHaveBeenLastCalledWith('/api/workspaces/creations/create-1', expect.anything())
+    })
+
+    it('reports the failure of the creation itself, with its step', async () => {
+      answers(cut, () => Response.json({ error: 'Setup broke', step: 'setup-script' }, { status: 500 }))
+      expect(await settle(useWorkspaceStore().createWorkspace(input))).toMatchObject({
+        error: { message: 'Setup broke', code: 'setup-script' },
+      })
+    })
+
+    it.each([
+      ['Kōbō does not know the creation any more', unknown],
+      ['Kōbō stays unreachable', cut],
+    ])('says that the outcome is unknown when %s', async (_name, then) => {
+      answers(cut, then)
+      const { error } = (await settle(useWorkspaceStore().createWorkspace(input))) as { error: unknown }
+      expect(error).toBeInstanceOf(CreationConnectionLostError)
+    })
+
+    it('keeps the plain error of a request it cannot follow', async () => {
+      answers(cut)
+      const { creationId: _id, ...untracked } = input
+      expect(await settle(useWorkspaceStore().createWorkspace(untracked))).toMatchObject({
+        error: { message: 'Failed to fetch' },
+      })
+    })
   })
 
   describe('restoreWorktree', () => {

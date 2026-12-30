@@ -327,6 +327,8 @@ custom script. A configured script **replaces** that built-in flow.
 When the script is set, Kōbō:
 
 - still refuses if the agent is running (corruption risk, non-negotiable);
+- refuses a script that reads `origin/$KOBO_OLD_BASE` when origin does not have the
+  current source branch: push that branch first;
 - spawns `bash -c "<your script>"` from the worktree as cwd;
 - waits up to 5 minutes;
 - on exit `0` → updates the workspace's `source_branch` metadata to the new
@@ -2749,7 +2751,10 @@ selected ticket.
 4. Optionally write **Instructions for the sub-workspaces**. Each of them receives
    this text on top of its ticket and of the mission description. The master sees it
    too, as the instructions given to the sub-workspaces.
-5. Choose whether agents start working right after creation. When this is off,
+5. Choose the branch the sub-workspaces start from: the source branch of the form,
+   like the master (default), or the branch of the master workspace. See
+   [Start from the master's branch](#start-from-the-masters-branch).
+6. Choose whether agents start working right after creation. When this is off,
    every agent is told to read its initial prompt, confirm, and wait for a
    message. Auto-loop is unavailable in that mode. The master
    starts at once, like any manual start. In both modes, the agent of a
@@ -2760,8 +2765,8 @@ selected ticket.
 Every workspace receives the usual initial prompt, the top-level text of the
 group page (with a link to the full page) and its ticket list. The master is told to coordinate the sub-workspaces without
 implementing their tickets; it needs a permission mode other than Plan to send
-them messages. Sub-workspaces inherit the project, source branch, agent settings,
-tags, sprint and description. Auto-loop applies to them only, and attached files
+them messages. Sub-workspaces inherit the project, source branch (unless they start from the
+master's branch), agent settings, tags, sprint and description. Auto-loop applies to them only, and attached files
 go to the master only.
 
 Sub-workspaces are created one after another in the background, and the result of
@@ -2773,6 +2778,27 @@ sub-workspace still waiting for a slot keeps its initial prompt: after a restart
 auto-loop resumes it, otherwise click **Start** in its banner. If the setup
 script fails for the master, no sub-workspace is created. The status and assignee automations above
 apply to the group page and to each launched ticket.
+
+#### Start from the master's branch
+
+With **Sub-workspaces start from the master workspace's branch**, the group is
+collected on one branch: the source branch of every sub-workspace is the branch of
+the master, so their pull requests target it, and the pull request of the master
+then brings the whole group into the project's source branch.
+
+- The sub-workspaces start from the branch as it is in the local repository, even
+  when it is not on origin.
+- Push the master's branch before the first pull request: a forge refuses a target
+  branch it does not have, and Kōbō then says which branch to push. Kōbō does not
+  push it by itself; the agents are told to follow the project's Git instructions.
+- Until then, **Rebase**, **Merge** and reviews of a sub-workspace use the local
+  branch of the master. Changing its source branch with the default script is
+  refused, because the script could not tell which commits to keep.
+- Renaming the master's branch during the launch is safe: the sub-workspaces still
+  to come start from the new name.
+- Tickets that wait for others are released by pull requests merged into the
+  master's branch.
+- The choice applies to the whole launch and is not saved in presets.
 
 #### Order between tickets
 
@@ -2787,6 +2813,8 @@ refuses messages meanwhile. Its Notion status changes when its agent starts.
 - **Start anyway** starts it immediately, without waiting for the merges.
 - A pull request closed without being merged leaves the ticket waiting and shows
   a warning.
+- If the source branch was rewritten meanwhile, a waiting branch without commits of
+  its own starts again from it.
 - If the branch cannot be updated, the conversation says why once and Kōbō keeps
   trying. If the setup script fails, fix it and click **Start**.
 - Blocking tickets already in Notion's *Complete* group are ignored. The order is

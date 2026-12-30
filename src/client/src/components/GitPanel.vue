@@ -2271,6 +2271,16 @@ async function handleOpenPr() {
       })
       return
     }
+    if (e instanceof WorkspaceActionError && e.code === 'base_not_pushed') {
+      $q.notify({
+        type: 'warning',
+        message: t('git.pushBaseFirst', { branch: props.workspace.sourceBranch }),
+        caption: e.message,
+        position: 'top',
+        timeout: 0,
+      })
+      return
+    }
     if (e instanceof WorkspaceActionError && e.code === 'unpushed_commits') {
       $q.notify({
         type: 'warning',

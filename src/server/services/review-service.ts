@@ -175,11 +175,16 @@ export async function startWorkspaceReview(
     }
     let baseCommit: string
     try {
-      const { stdout } = await execFileAsync('git', ['rev-parse', `origin/${workspace.sourceBranch}`], {
-        cwd: worktreePath,
-        timeout: 15_000,
-        env: gitOps.buildNonInteractiveGitEnv(),
-      })
+      const revParse = (ref: string) =>
+        execFileAsync('git', ['rev-parse', ref], {
+          cwd: worktreePath,
+          timeout: 15_000,
+          env: gitOps.buildNonInteractiveGitEnv(),
+        })
+      // Like the other Git reads: the local branch when origin does not have it.
+      const { stdout } = await revParse(`origin/${workspace.sourceBranch}`).catch(() =>
+        revParse(`refs/heads/${workspace.sourceBranch}`),
+      )
       baseCommit = stdout.trim()
     } catch (err) {
       throw new Error(

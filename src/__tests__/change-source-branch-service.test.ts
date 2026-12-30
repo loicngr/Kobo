@@ -91,6 +91,7 @@ const SCRIPT_TIMEOUT_MS = 5 * 60 * 1000
 
 import { execFileSync } from 'node:child_process'
 import { changeSourceBranch } from '../server/services/change-source-branch-service.js'
+import { DEFAULT_CHANGE_SOURCE_BRANCH_SCRIPT } from '../server/services/settings-defaults.js'
 import { withGitRepoLock } from '../server/utils/git-repo-lock.js'
 
 function g(repo: string, args: string[]): string {
@@ -459,6 +460,34 @@ describe('changeSourceBranch', () => {
     expect(opts.env.KOBO_FORGE).toBe('none')
     // No PR open by default → empty value, never undefined.
     expect(opts.env.KOBO_PR_NUMBER).toBe('')
+  })
+
+  it('refuses a script that compares with a source branch origin does not have, before it can drop commits', async () => {
+    g(repo, ['branch', 'epic'])
+    g(repo, ['checkout', '-q', '-b', 'feature'])
+    getEffectiveSettingsMock.mockReturnValue({ changeSourceBranchScript: DEFAULT_CHANGE_SOURCE_BRANCH_SCRIPT })
+    spawnMock.mockImplementation(() => fakeChildProcess(0))
+    getWorkspaceMock.mockReturnValue({
+      id: 'w1',
+      name: 'TK-1',
+      sourceBranch: 'epic',
+      workingBranch: 'feature',
+      worktreePath: repo,
+      projectPath: repo,
+    })
+    await expect(changeSourceBranch('w1', 'develop')).rejects.toThrow("'epic' is not on origin")
+    expect(spawnMock).not.toHaveBeenCalled()
+    expect(updateSourceMock).not.toHaveBeenCalled()
+
+    // A script that never reads that ref is not concerned.
+    getEffectiveSettingsMock.mockReturnValue({ changeSourceBranchScript: 'echo mine' })
+    expect((await changeSourceBranch('w1', 'develop')).status).toBe('done')
+
+    // Pushed from another clone: it only has to be fetched.
+    const sha = g(repo, ['rev-parse', 'epic']).trim()
+    execFileSync('git', ['update-ref', 'refs/heads/epic', sha], { cwd: bare })
+    getEffectiveSettingsMock.mockReturnValue({ changeSourceBranchScript: DEFAULT_CHANGE_SOURCE_BRANCH_SCRIPT })
+    expect((await changeSourceBranch('w1', 'develop')).status).toBe('done')
   })
 
   it('spawns the custom script detached so a background child does not outlive the timeout kill', async () => {

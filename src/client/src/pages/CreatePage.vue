@@ -339,6 +339,10 @@
                       @keydown.ctrl.enter.prevent="handleCreate"
                       @keydown.meta.enter.prevent="handleCreate"
                     />
+                    <q-toggle v-model="groupFromParentBranch" dense color="primary" icon="call_split" :label="$t('ticketGroup.fromParentBranch')" :disable="submitting" />
+                    <div class="text-caption text-kobo-3">
+                      {{ groupFromParentBranch ? $t('ticketGroup.fromParentBranchHint') : $t('ticketGroup.fromSourceBranchHint', { branch: branch || '...' }) }}
+                    </div>
                     <q-toggle v-model="groupStartWorking" dense color="primary" icon="play_arrow" :label="$t('ticketGroup.startWorking')" :disable="submitting" />
                     <div class="text-caption text-kobo-3">
                       {{ groupStartWorking ? $t('ticketGroup.startWorkingHint') : $t('ticketGroup.waitHint') }}
@@ -975,6 +979,7 @@ import { useWorkspaceTemplatesStore } from 'src/stores/workspace-templates'
 import { ApiError, apiFetchResponse, apiFetchStatus, apiResponseError } from 'src/utils/api'
 import { resolveCreateOverrides } from 'src/utils/create-overrides'
 import { loadCreatePagePrefs, saveCreatePagePrefs } from 'src/utils/create-page-prefs'
+import { CreationConnectionLostError } from 'src/utils/creation-outcome'
 import { buildTemplateVars, expandTemplate } from 'src/utils/expand-template'
 import { createLatestRequest } from 'src/utils/latest-request'
 import { playNotificationSound } from 'src/utils/notifications'
@@ -1581,6 +1586,7 @@ const useSentry = ref(false)
 const launchGroup = ref(false)
 const groupTickets = ref<GroupTicketInput[]>([])
 const groupInstructions = ref('')
+const groupFromParentBranch = ref(false)
 const groupStartWorking = ref(true)
 const groupActive = computed(
   () =>
@@ -2505,6 +2511,7 @@ async function handleCreate() {
       launchGroup,
       groupTickets,
       groupInstructions,
+      groupFromParentBranch,
       groupStartWorking,
     ],
     () => {
@@ -2533,7 +2540,12 @@ async function handleCreate() {
     // could not reach. The step name is the whole point: "it failed" is what
     // the page said before.
     const step = (err as { code?: string })?.code
-    const message = err instanceof Error && err.message ? err.message : t('createPage.errorCreating')
+    const message =
+      err instanceof CreationConnectionLostError
+        ? t('createPage.connectionLost')
+        : err instanceof Error && err.message
+          ? err.message
+          : t('createPage.errorCreating')
     $q.notify({
       type: 'negative',
       position: 'top',
@@ -2577,6 +2589,7 @@ async function handleCreate() {
     launchGroup.value = false
     groupTickets.value = []
     groupInstructions.value = ''
+    groupFromParentBranch.value = false
     groupStartWorking.value = true
     selectedTemplateId.value = null
     duplicatedFrom.value = null
@@ -2672,6 +2685,7 @@ async function createOneWorkspace(
         ? {
             groupTickets: groupTickets.value,
             groupInstructions: groupInstructions.value.trim() || undefined,
+            groupFromParentBranch: groupFromParentBranch.value,
             startWorking: groupStartWorking.value,
           }
         : {}),

@@ -1117,6 +1117,11 @@ export default {
     'Zum Beispiel: Entwurfs-PR öffnen, Tests schreiben, Datenbank nicht anfassen...',
   'ticketGroup.instructionsHint':
     'Wird an jeden Unter-Workspace gesendet, zusätzlich zu seinem Ticket und zur Missionsbeschreibung oben.',
+  'ticketGroup.fromParentBranch': 'Unter-Workspaces starten vom Branch des Master-Workspace',
+  'ticketGroup.fromParentBranchHint':
+    'Ihre PRs zielen auf diesen Branch, danach wird die Gruppe mit der PR des Masters gemergt. Der Branch des Masters muss vor der ersten PR gepusht sein.',
+  'ticketGroup.fromSourceBranchHint':
+    'Sie starten von {branch}, wie der Master, und ihre PRs zielen auf diesen Branch.',
   'ticketGroup.startWorking': 'Agenten beginnen direkt nach der Erstellung',
   'ticketGroup.startWorkingHint':
     'Der Master startet seine Mission sofort. Jeder Unter-Workspace startet, sobald ein Agentenplatz frei ist („Gleichzeitige automatische Agenten“ in den Einstellungen).',
@@ -1198,6 +1203,8 @@ export default {
   'createPage.progress.rollback': 'Fehlgeschlagene Erstellung wird rückgängig gemacht…',
   'createPage.progress.done': 'Fertig',
   'createPage.progress.step': 'Schritt {index} von {total}',
+  'createPage.connectionLost':
+    'Die Verbindung zu Kōbō ging während der Erstellung verloren, das Ergebnis ist unbekannt. Prüfen Sie die Workspace-Liste, bevor Sie es erneut versuchen, um ein Duplikat zu vermeiden.',
   'createPage.errorAtStep': 'Erstellung im Schritt „{step}“ fehlgeschlagen: {message}',
   'createPage.override.title': 'Zwei deiner Einstellungen wurden überschrieben',
   'createPage.override.setup-script-forced':
@@ -2094,6 +2101,7 @@ export default {
   'git.openEditorFailed': 'Editor konnte nicht geöffnet werden',
   'git.branchPushed': 'Branch gepusht',
   'git.pushFirst': 'Der Branch ist nicht auf dem Remote. Klicken Sie zuerst auf Push.',
+  'git.pushBaseFirst': 'Der Ziel-Branch {branch} ist nicht auf dem Remote. Pushen Sie ihn zuerst aus seinem Workspace.',
   'git.unpushedCommits': 'Lokale Commits sind nicht gepusht. Klicken Sie zuerst auf Push.',
   'git.from': 'von',
   'git.aheadBehindTooltip': '{ahead} commits voraus, {behind} hinterher gegenüber {source}',

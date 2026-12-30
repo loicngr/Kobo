@@ -5,12 +5,14 @@ import { disposeTerminalEntry } from 'src/services/terminal-registry'
 import { getWorkspaceQueueHost } from 'src/services/workspace-queue-bridge'
 import {
   ApiError,
+  ApiTimeoutError,
   apiFetch,
   apiFetchOk,
   apiFetchResponse,
   apiFetchResponseForStatus,
   apiResponseError,
 } from 'src/utils/api'
+import { awaitCreationOutcome, CreationConnectionLostError } from 'src/utils/creation-outcome'
 import { isAbortError } from 'src/utils/latest-request'
 import { isWorkspacePane } from 'src/utils/split-workspace'
 import { effectScope, watch } from 'vue'
@@ -168,6 +170,7 @@ export interface CreateWorkspaceInput {
   autoLoopFinalReview?: AutoLoopReviewConfiguration | null
   groupTickets?: GroupTicketInput[]
   groupInstructions?: string
+  groupFromParentBranch?: boolean
   startWorking?: boolean
   // Client-generated channel id the caller subscribed to (via
   // websocketStore.subscribeChannel) *before* this call, so it can receive
@@ -1198,11 +1201,19 @@ export const useWorkspaceStore = defineStore('workspace', {
         // X-Kobo-Branch-Adjusted / X-Kobo-Source-Fallback response headers,
         // which apiFetch deliberately does not expose. The error path below
         // already reads the server message, so F43 does not apply here.
-        const res = await apiFetchResponse('/api/workspaces', {
+        let res = await apiFetchResponse('/api/workspaces', {
           method: 'POST',
           ...(typeof body === 'string' ? { headers: { 'Content-Type': 'application/json' } } : {}),
           body,
+        }).catch((err: unknown) => {
+          // fetch reports every network failure as a TypeError.
+          if (input.creationId && (err instanceof TypeError || err instanceof ApiTimeoutError)) return null
+          throw err
         })
+        // Never sent again: Kōbō may well be creating it.
+        if (input.creationId && (!res || res.status === 502 || res.status === 504))
+          res = (await awaitCreationOutcome(input.creationId, (progress) => this.setCreationProgress(progress))) ?? res
+        if (!res) throw new CreationConnectionLostError('The connection dropped during the creation')
         if (!res.ok) {
           // The server destroys what it created when a creation step fails —
           // every step past `create-record`, not just a couple of them — so

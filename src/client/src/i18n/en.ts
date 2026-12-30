@@ -1099,6 +1099,10 @@ export default {
   'ticketGroup.instructionsPlaceholder': 'For example: open a draft PR, write tests, do not touch the database...',
   'ticketGroup.instructionsHint':
     'Sent to every sub-workspace, on top of its ticket and of the mission description above.',
+  'ticketGroup.fromParentBranch': "Sub-workspaces start from the master workspace's branch",
+  'ticketGroup.fromParentBranchHint':
+    'Their pull requests target that branch, and the group is then merged with the pull request of the master. Push the branch of the master before the first pull request.',
+  'ticketGroup.fromSourceBranchHint': 'They start from {branch}, like the master, and their pull requests target it.',
   'ticketGroup.startWorking': 'Agents start working right after creation',
   'ticketGroup.startWorkingHint':
     'The master starts its mission immediately. Each sub-workspace starts as soon as an agent slot is free ("Concurrent automatic agents" in Settings).',
@@ -1179,6 +1183,8 @@ export default {
   'createPage.progress.rollback': 'Undoing the failed creation…',
   'createPage.progress.done': 'Done',
   'createPage.progress.step': 'Step {index} of {total}',
+  'createPage.connectionLost':
+    'The connection to Kōbō was lost during the creation, and its outcome is unknown. Check the workspace list before trying again, to avoid a duplicate.',
   'createPage.errorAtStep': 'Creation failed at step "{step}": {message}',
   'createPage.override.title': 'Two of your choices were overridden',
   'createPage.override.setup-script-forced':
@@ -2053,6 +2059,7 @@ export default {
   'git.openEditorFailed': 'Failed to open editor',
   'git.branchPushed': 'Branch pushed',
   'git.pushFirst': 'Branch is not on remote. Click Push first.',
+  'git.pushBaseFirst': 'The target branch {branch} is not on the remote. Push it from its own workspace first.',
   'git.unpushedCommits': 'Local commits are not pushed. Click Push first.',
   'git.from': 'from',
   'git.aheadBehindTooltip': '{ahead} commits ahead, {behind} behind {source}',

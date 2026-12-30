@@ -115,6 +115,14 @@ async function changeSourceBranchGuarded(workspaceId: string, newBase: string): 
     // script SIGKILLed at its timeout during a commit. Both paths hold the lock.
     gitOps.assertNoIndexLock(worktreePath)
     gitOps.assertCurrentBranch(worktreePath, workingBranch)
+    // The default script lists the commits to keep against this ref, and reads a missing one as "nothing to keep".
+    if (/origin\/\$\{?KOBO_OLD_BASE\b/.test(customScript)) {
+      await gitOps.fetchAllBranchesAsync(worktreePath)
+      if (!gitOps.commitExists(worktreePath, `refs/remotes/origin/${oldBase}`))
+        throw new Error(
+          `The current source branch '${oldBase}' is not on origin, so the commits to keep cannot be determined. Push that branch first.`,
+        )
+    }
     return runCustomScript(workspace, oldBase, trimmedNew, effective.changeSourceBranchScript)
   }
 

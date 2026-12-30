@@ -41,11 +41,13 @@ import {
   listRemoteBranches,
   localBranchExists,
   mergeBranch,
+  mergeBranchAsync,
   parsePushPorcelain,
   pullBranch,
   pushBranch,
   pushBranchAsync,
   rebaseBranch,
+  rebaseBranchAsync,
   rollbackFile,
   slugifyBranchSegment,
   stashPop,
@@ -1180,6 +1182,35 @@ describe('rebaseBranch dirty-worktree handling', () => {
     expect(readFileSync(path.join(repo, 'file.txt'), 'utf-8')).toBe('uncommitted edit\n')
     rmSync(repo, { recursive: true, force: true })
     rmSync(bare, { recursive: true, force: true })
+  })
+})
+
+describe('rebase and merge with a source branch that was never pushed', () => {
+  it.each([
+    ['rebaseBranch', async (repo: string) => rebaseBranch(repo, 'epic')],
+    ['mergeBranch', async (repo: string) => mergeBranch(repo, 'epic')],
+    ['rebaseBranchAsync', (repo: string) => rebaseBranchAsync(repo, 'epic')],
+    ['mergeBranchAsync', (repo: string) => mergeBranchAsync(repo, 'epic')],
+  ])('%s takes the local branch', async (_name, run) => {
+    const root = mkdtempSync(path.join(tmpdir(), 'at-local-source-'))
+    const repo = path.join(root, 'repo')
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, stdio: 'pipe' })
+    execFileSync('git', ['init', '-q', '--bare', '-b', 'main', path.join(root, 'origin.git')])
+    execFileSync('git', ['init', '-q', '-b', 'main', repo])
+    git('remote', 'add', 'origin', path.join(root, 'origin.git'))
+    git('config', 'user.email', 'test@test.com')
+    git('config', 'user.name', 'test')
+    git('commit', '-q', '--allow-empty', '-m', 'init')
+    git('push', '-q', 'origin', 'main')
+    git('checkout', '-q', '-b', 'epic')
+    git('branch', 'child')
+    writeFileSync(path.join(repo, 'from-master.txt'), 'shared\n')
+    git('add', '.')
+    git('commit', '-qm', 'work of the master')
+    git('checkout', '-q', 'child')
+    await run(repo)
+    expect(fs.existsSync(path.join(repo, 'from-master.txt'))).toBe(true)
+    rmSync(root, { recursive: true, force: true })
   })
 })
 

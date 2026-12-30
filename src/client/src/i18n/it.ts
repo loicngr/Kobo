@@ -1112,6 +1112,10 @@ export default {
   'ticketGroup.instructionsPlaceholder': 'Per esempio: apri una PR in bozza, scrivi i test, non toccare il database...',
   'ticketGroup.instructionsHint':
     'Inviate a ogni sotto-workspace, oltre al suo ticket e alla descrizione della missione qui sopra.',
+  'ticketGroup.fromParentBranch': 'I sotto-workspace partono dal branch del workspace principale',
+  'ticketGroup.fromParentBranchHint':
+    'Le loro PR puntano a quel branch, poi il gruppo viene unito con la PR del principale. Il branch del principale va inviato al remoto prima della prima PR.',
+  'ticketGroup.fromSourceBranchHint': 'Partono da {branch}, come il principale, e le loro PR puntano a quel branch.',
   'ticketGroup.startWorking': 'Gli agenti iniziano a lavorare subito dopo la creazione',
   'ticketGroup.startWorkingHint':
     'Il principale avvia subito la sua missione. Ogni sotto-workspace parte appena si libera un posto per un agente («Agenti automatici simultanei» nelle impostazioni).',
@@ -1193,6 +1197,8 @@ export default {
   'createPage.progress.rollback': 'Annullamento della creazione fallita…',
   'createPage.progress.done': 'Fatto',
   'createPage.progress.step': 'Passo {index} di {total}',
+  'createPage.connectionLost':
+    "La connessione a Kōbō si è interrotta durante la creazione e l'esito è sconosciuto. Controlla l'elenco dei workspace prima di riprovare, per evitare un duplicato.",
   'createPage.errorAtStep': 'Creazione fallita al passo «{step}»: {message}',
   'createPage.override.title': 'Due delle tue scelte sono state sostituite',
   'createPage.override.setup-script-forced':
@@ -2076,6 +2082,7 @@ export default {
   'git.openEditorFailed': "Impossibile aprire l'editor",
   'git.branchPushed': 'Branch pushato',
   'git.pushFirst': 'Il branch non è sul remoto. Fai Push prima.',
+  'git.pushBaseFirst': 'Il branch di destinazione {branch} non è sul remoto. Fai prima Push dal suo workspace.',
   'git.unpushedCommits': 'I commit locali non sono pushati. Fai Push prima.',
   'git.from': 'da',
   'git.aheadBehindTooltip': '{ahead} commits avanti, {behind} indietro rispetto a {source}',
